@@ -481,6 +481,53 @@ def patch_signing_details_smali(smali_text: str) -> Tuple[str, List[str], List[s
     )
 
 
+def patch_freeform_limit_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch HyperOS MiuiFreeForm* getMaxMiuiFreeFormStackCount* methods to allow up to 8
+    simultaneous freeform windows when persist.sys.nezha.freeform_unlimited=1.
+    """
+    def matcher(name: str, params: str, ret: str, access: str) -> bool:
+        return ret == "I" and name.startswith("getMaxMiuiFreeFormStackCount")
+
+    def builder(name: str, params: str, ret: str, access: str) -> List[str]:
+        label = f":nezha_orig_{name}"
+        return [
+            f"invoke-static {{}}, {HOOK_CLASS}->isUnlockFreeformLimit()Z",
+            "move-result v0",
+            f"if-eqz v0, {label}",
+            "const/16 v0, 0x8",
+            "return v0",
+            label,
+        ]
+
+    return inject_into_smali_methods(
+        smali_text, matcher, builder, marker_tag="freeformLimit", min_locals=1
+    )
+
+
+def patch_cross_window_blur_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch android/view/CrossWindowBlurListeners.smali -> isCrossWindowBlurEnabled()Z
+    to keep real-time glass blur active when persist.sys.nezha.force_high_blur=1.
+    """
+    def matcher(name: str, params: str, ret: str, access: str) -> bool:
+        return name == "isCrossWindowBlurEnabled" and params == "" and ret == "Z"
+
+    def builder(name: str, params: str, ret: str, access: str) -> List[str]:
+        return [
+            f"invoke-static {{}}, {HOOK_CLASS}->isForceHighBlur()Z",
+            "move-result v0",
+            "if-eqz v0, :nezha_orig_highBlur",
+            "const/4 v0, 0x1",
+            "return v0",
+            ":nezha_orig_highBlur",
+        ]
+
+    return inject_into_smali_methods(
+        smali_text, matcher, builder, marker_tag="highBlur", min_locals=1
+    )
+
+
 # ==============================================================================
 # ART Cache Cleanup
 # ==============================================================================
@@ -561,11 +608,13 @@ def _dex_may_contain_targets(dex_bytes: bytes, target_kind: str) -> bool:
         return (
             b"Landroid/util/apk/ApkSignatureVerifier;" in dex_bytes
             or b"Landroid/content/pm/SigningDetails;" in dex_bytes
+            or b"Landroid/view/CrossWindowBlurListeners;" in dex_bytes
         )
     if target_kind == "services":
         return (
             b"Lcom/android/server/wm/WindowState;" in dex_bytes
             or b"Lcom/android/server/pm/" in dex_bytes
+            or b"getMaxMiuiFreeFormStackCount" in dex_bytes
         )
     return True
 
@@ -585,7 +634,20 @@ def _apply_smali_dir_patches(smali_dir: Path, target_kind: str) -> List[PatchRes
             if applied or skipped:
                 results.append(PatchResult(str(ws_path), applied, skipped))
 
-        # 2. PackageManagerServiceUtils / InstallPackageHelper / PreparePackageHelper
+        # 2. HyperOS Freeform simultaneous window limit unlock
+        wm_dir = smali_dir / "com/android/server/wm"
+        if wm_dir.is_dir():
+            for ff_smali in sorted(wm_dir.rglob("*FreeForm*.smali")):
+                text = ff_smali.read_text(encoding="utf-8")
+                if "getMaxMiuiFreeFormStackCount" not in text:
+                    continue
+                patched, applied, skipped = patch_freeform_limit_smali(text)
+                if applied:
+                    ff_smali.write_text(patched, encoding="utf-8")
+                if applied or skipped:
+                    results.append(PatchResult(str(ff_smali), applied, skipped))
+
+        # 3. PackageManagerServiceUtils / InstallPackageHelper / PreparePackageHelper
         pm_dir = smali_dir / "com/android/server/pm"
         if pm_dir.is_dir():
             for pm_smali in sorted(pm_dir.rglob("*.smali")):
@@ -620,6 +682,16 @@ def _apply_smali_dir_patches(smali_dir: Path, target_kind: str) -> List[PatchRes
                 sd_path.write_text(patched, encoding="utf-8")
             if applied or skipped:
                 results.append(PatchResult(str(sd_path), applied, skipped))
+
+        # 3. CrossWindowBlurListeners.smali (High-tier blur lock)
+        blur_path = smali_dir / "android/view/CrossWindowBlurListeners.smali"
+        if blur_path.is_file():
+            orig = blur_path.read_text(encoding="utf-8")
+            patched, applied, skipped = patch_cross_window_blur_smali(orig)
+            if applied:
+                blur_path.write_text(patched, encoding="utf-8")
+            if applied or skipped:
+                results.append(PatchResult(str(blur_path), applied, skipped))
 
     return results
 

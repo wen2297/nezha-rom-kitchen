@@ -1,8 +1,23 @@
 # ==============================================================================
 # 個人額外精簡清單範本（複製為 config/debloat_custom.list 即生效，不會被 git pull 覆蓋）
-# 說明：於預設 debloat_cn.list / debloat_global.list 之外，額外想要一併精簡的套件名稱。
+# 說明：於預設 debloat_cn.list / debloat_global.list 之外，依個人習慣決定是否移除的系統 App。
+#       （註：com.xiaomi.joyose 建議保留，於 NezhaControl 內透過「遊戲滿血模式」隨時開關！）
 # ==============================================================================
 
-# 範例：
+# --- 若您完全不用小米雲服務 / 雲備份（僅用 Google 備份）可取消註解 ---
+# com.miui.cloudservice
+# com.miui.cloudbackup
+# com.miui.micloudsync
+
+# --- 若您不使用 Android Auto 車機連線 ---
+# com.google.android.projection.gearhead
+
+# --- 若您不使用 Google 雲端硬碟 / 文件 / Chrome ---
+# com.google.android.apps.docs
+# com.android.chrome
+
+# --- 其他可選精簡的小米內建工具 ---
 # com.miui.compass
 # com.miui.weather2
+# com.miui.notes
+# com.mi.health

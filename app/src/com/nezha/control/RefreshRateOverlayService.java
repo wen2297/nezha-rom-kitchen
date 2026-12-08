@@ -24,9 +24,12 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.TextView;
 
+import java.util.Locale;
+
 /**
- * Floating real-time display refresh rate (Hz) & rendered FPS overlay service.
- * Tracks LTPO dynamic switching (1-120 Hz) via DisplayManager + Choreographer.
+ * Floating real-time performance monitor pill:
+ *   - Panel refresh rate (Hz) + rendered FPS
+ *   - Optional battery temperature (°C) + live charging/discharging power (W)
  */
 public class RefreshRateOverlayService extends Service {
 
@@ -46,6 +49,9 @@ public class RefreshRateOverlayService extends Service {
     private int mFrameCount = 0;
     private long mLastWindowNs = 0L;
     private int mMeasuredFps = 0;
+    private int mTickCounter = 0;
+    private float mBatteryTempC = 0f;
+    private float mBatteryWatts = 0f;
 
     public static boolean isRunning() {
         return sRunning;
@@ -78,11 +84,16 @@ public class RefreshRateOverlayService extends Service {
             }
             mFrameCount++;
             long elapsedNs = frameTimeNanos - mLastWindowNs;
-            if (elapsedNs >= 500_000_000L) { // refresh display every 0.5s
+            if (elapsedNs >= 500_000_000L) {
                 mMeasuredFps = Math.round(mFrameCount * 1_000_000_000f / elapsedNs);
                 mFrameCount = 0;
                 mLastWindowNs = frameTimeNanos;
                 updatePanelHz();
+                mTickCounter++;
+                // Refresh battery telemetry every ~1.5s to stay ultra-lightweight
+                if (mTickCounter % 3 == 1) {
+                    updateBatteryTelemetry();
+                }
                 renderBadge();
             }
             Choreographer.getInstance().postFrameCallback(this);
@@ -100,6 +111,7 @@ public class RefreshRateOverlayService extends Service {
         startForegroundNotification();
         createOverlayView();
         updatePanelHz();
+        updateBatteryTelemetry();
         renderBadge();
 
         if (mDisplayManager != null) {
@@ -150,8 +162,8 @@ public class RefreshRateOverlayService extends Service {
             nm.createNotificationChannel(ch);
         }
         Notification notif = new Notification.Builder(this, CHANNEL_ID)
-                .setContentTitle("即時更新率監控中")
-                .setContentText("可拖曳螢幕浮動標籤調整位置")
+                .setContentTitle("即時效能監控疊層運行中")
+                .setContentText("顯示即時更新率 Hz / FPS / 電池溫度與功耗，可拖曳調整位置")
                 .setSmallIcon(R.drawable.ic_nezha_launcher)
                 .setOngoing(true)
                 .build();
@@ -165,7 +177,7 @@ public class RefreshRateOverlayService extends Service {
     private void createOverlayView() {
         mBadgeView = new TextView(this);
         mBadgeView.setTextColor(Color.parseColor("#22C55E"));
-        mBadgeView.setTextSize(13f);
+        mBadgeView.setTextSize(12f);
         mBadgeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         int padH = dp(10);
         int padV = dp(5);
@@ -189,7 +201,6 @@ public class RefreshRateOverlayService extends Service {
         mParams.x = dp(16);
         mParams.y = dp(48);
 
-        // Allow dragging badge anywhere on screen
         mBadgeView.setOnTouchListener(new View.OnTouchListener() {
             private int startX, startY;
             private float touchX, touchY;
@@ -229,6 +240,12 @@ public class RefreshRateOverlayService extends Service {
         }
     }
 
+    private void updateBatteryTelemetry() {
+        BatteryChargeHelper.BatteryStats st = BatteryChargeHelper.readStats(this);
+        mBatteryTempC = st.tempC;
+        mBatteryWatts = st.watts;
+    }
+
     private void renderBadge() {
         if (mBadgeView == null) return;
         int hz = Math.round(mPanelHz);
@@ -239,7 +256,16 @@ public class RefreshRateOverlayService extends Service {
         } else {
             mBadgeView.setTextColor(Color.parseColor("#22D3EE"));
         }
-        mBadgeView.setText(hz + " Hz · " + mMeasuredFps + " FPS");
+
+        boolean detailed = PrivilegedHelper.getPropBool(NezhaProps.PROP_OVERLAY_DETAIL, true);
+        if (detailed) {
+            mBadgeView.setText(String.format(
+                    Locale.US, "%dHz · %dFPS | %.1f°C · %s",
+                    hz, mMeasuredFps, mBatteryTempC, BatteryChargeHelper.formatWatts(mBatteryWatts)
+            ));
+        } else {
+            mBadgeView.setText(hz + " Hz · " + mMeasuredFps + " FPS");
+        }
     }
 
     private int dp(int v) {

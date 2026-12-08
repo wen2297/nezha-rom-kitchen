@@ -397,6 +397,7 @@ fi
 # Step 3: Debloat via aapt2 Package Name Matching
 # ==============================================================================
 DEBLOAT_COUNT=0
+DEBLOAT_FREED_BYTES=0
 DEBLOAT_REPORT="${WORK_DIR}/meta/debloat_report.txt"
 : > "${DEBLOAT_REPORT}"
 
@@ -406,7 +407,7 @@ if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
         log_err "Debloat list not found: ${DEBLOAT_LIST}"
         exit 1
     fi
-    log_info "Step 3: Debloating using ${DEBLOAT_LIST} via aapt2..."
+    log_info "Step 3: Debloating using ${DEBLOAT_LIST} via $(basename "${AAPT2_BIN}")..."
 
     # Compute effective debloat set: (base U debloat_custom) - keep_custom
     CUSTOM_DEBLOAT="${CONFIG_DIR}/debloat_custom.list"
@@ -425,6 +426,7 @@ if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
         [[ ! -d "${part_root}" ]] && continue
 
         while IFS= read -r -d '' apk_file; do
+            [[ ! -f "${apk_file}" ]] && continue
             pkg_name="$("${AAPT2_BIN}" dump badging "${apk_file}" 2>/dev/null \
                 | sed -nE "s/^package: name='([^']+)'.*/\1/p" | head -n 1 || true)"
             [[ -z "${pkg_name}" ]] && continue
@@ -434,18 +436,24 @@ if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
                 parent_base="$(basename "${apk_dir}")"
                 # Remove the app's own subdirectory (never delete top-level app/ or priv-app/)
                 if [[ "${parent_base}" != "app" && "${parent_base}" != "priv-app" && "${parent_base}" != "data-app" && "${parent_base}" != "preinstall" ]]; then
+                    item_bytes="$(du -sb "${apk_dir}" 2>/dev/null | awk '{print $1}' || echo 0)"
                     rm -rf "${apk_dir}"
-                    echo "${pkg_name} -> removed dir: ${apk_dir#${WORK_DIR}/extracted/}" >> "${DEBLOAT_REPORT}"
+                    echo "${pkg_name} (-$(( item_bytes / 1024 )) KB) -> removed dir: ${apk_dir#${WORK_DIR}/extracted/}" >> "${DEBLOAT_REPORT}"
                 else
+                    item_bytes="$(stat -c%s "${apk_file}" 2>/dev/null || echo 0)"
                     rm -f "${apk_file}"
-                    echo "${pkg_name} -> removed apk: ${apk_file#${WORK_DIR}/extracted/}" >> "${DEBLOAT_REPORT}"
+                    echo "${pkg_name} (-$(( item_bytes / 1024 )) KB) -> removed apk: ${apk_file#${WORK_DIR}/extracted/}" >> "${DEBLOAT_REPORT}"
                 fi
+                DEBLOAT_FREED_BYTES=$((DEBLOAT_FREED_BYTES + item_bytes))
                 DEBLOAT_COUNT=$((DEBLOAT_COUNT + 1))
             fi
         done < <(find "${part_root}" -type f -name '*.apk' -print0)
     done
-    log_ok "Debloat complete: removed ${DEBLOAT_COUNT} bloatware APK(s)."
+    DEBLOAT_FREED_MB="$("${PYTHON3_BIN}" -c "print(f'{${DEBLOAT_FREED_BYTES}/1048576:.1f}')")"
+    echo "# Total removed: ${DEBLOAT_COUNT} APK(s), freed ${DEBLOAT_FREED_MB} MB" >> "${DEBLOAT_REPORT}"
+    log_ok "Debloat complete: removed ${DEBLOAT_COUNT} bloatware APK(s), freed ${DEBLOAT_FREED_MB} MB."
 else
+    DEBLOAT_FREED_MB="0.0"
     log_warn "Step 3: Skipping debloat (--skip-debloat)."
 fi
 
@@ -717,7 +725,7 @@ Edition          : Nezha ROM Kitchen - Plan B Custom Stock (HyperOS 3/4)
 Source ROM       : ${ROM_BASENAME}
 Region Profile   : ${REGION}
 Build Timestamp  : ${BUILD_TS}
-Debloated APKs   : ${DEBLOAT_COUNT}
+Debloated APKs   : ${DEBLOAT_COUNT} (freed ${DEBLOAT_FREED_MB} MB)
 Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (services.jar + framework.jar + nezha_hooks.dex)" || echo "Skipped")
 NezhaControl APK : $([[ ${SKIP_APP} -eq 0 ]] && echo "Preinstalled (priv-app)" || echo "Skipped")
 KernelSU (LKM)   : $([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped")

@@ -20,6 +20,9 @@ persist.sys.nezha.disable_sig_verify=0
 persist.sys.nezha.allow_sig_mismatch=0
 persist.sys.nezha.screenshot_mode=0
 persist.sys.nezha.ss_list_cnt=0
+persist.sys.nezha.freeform_unlimited=0
+persist.sys.nezha.force_high_blur=0
+persist.sys.nezha.charge_limit=0
 
 # --- HyperOS 流暢度與動畫體驗微調 ---
 persist.sys.miui_optimization=1

@@ -19,6 +19,8 @@ public final class NezhaHooks {
     public static final String PROP_SS_LIST = "persist.sys.nezha.ss_list";
     public static final String PROP_SS_LIST_CNT = "persist.sys.nezha.ss_list_cnt";
     public static final String PROP_SS_LIST_PREFIX = "persist.sys.nezha.ss_list_";
+    public static final String PROP_FREEFORM_UNLIMITED = "persist.sys.nezha.freeform_unlimited";
+    public static final String PROP_FORCE_HIGH_BLUR = "persist.sys.nezha.force_high_blur";
 
     public static final int SCREENSHOT_MODE_OFF = 0;
     public static final int SCREENSHOT_MODE_GLOBAL = 1;
@@ -58,6 +60,28 @@ public final class NezhaHooks {
     public static boolean isAllowSigMismatch() {
         try {
             return "1".equals(SystemProperties.get(PROP_ALLOW_SIG_MISMATCH, "0"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * HyperOS Enhancement: Unlock simultaneous Freeform (小窗) window count limit (2 -> 8).
+     */
+    public static boolean isUnlockFreeformLimit() {
+        try {
+            return "1".equals(SystemProperties.get(PROP_FREEFORM_UNLIMITED, "0"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * HyperOS Enhancement: Keep high-tier real-time cross-window glass blur enabled.
+     */
+    public static boolean isForceHighBlur() {
+        try {
+            return "1".equals(SystemProperties.get(PROP_FORCE_HIGH_BLUR, "0"));
         } catch (Throwable ignored) {
             return false;
         }

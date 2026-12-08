@@ -344,10 +344,14 @@ def test_compiled_nezha_hooks_dex_is_valid():
         b"isAllowDowngrade",
         b"isDisableSigVerify",
         b"isAllowSigMismatch",
+        b"isUnlockFreeformLimit",
+        b"isForceHighBlur",
         b"persist.sys.nezha.allow_downgrade",
         b"persist.sys.nezha.disable_sig_verify",
         b"persist.sys.nezha.allow_sig_mismatch",
         b"persist.sys.nezha.screenshot_mode",
+        b"persist.sys.nezha.freeform_unlimited",
+        b"persist.sys.nezha.force_high_blur",
     ):
         assert symbol in raw, f"Missing expected symbol in nezha_hooks.dex: {symbol!r}"
 
@@ -356,6 +360,40 @@ def test_compiled_nezha_hooks_dex_is_valid():
     if dexdump.is_file():
         out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
         assert "class_defs_size     : 1" in out
+
+
+def test_patch_freeform_limit_and_cross_window_blur():
+    ff_smali = """\
+.class public Lcom/android/server/wm/MiuiFreeFormStackDisplayStrategy;
+.super Ljava/lang/Object;
+
+.method public getMaxMiuiFreeFormStackCount(Ljava/lang/String;Lcom/android/server/wm/MiuiFreeFormActivityStack;)I
+    .locals 0
+
+    const/4 v0, 0x2
+    return v0
+.end method
+"""
+    patched_ff, app_ff, _ = pf.patch_freeform_limit_smali(ff_smali)
+    assert len(app_ff) == 1
+    assert "Lcom/nezha/hooks/NezhaHooks;->isUnlockFreeformLimit()Z" in patched_ff
+    assert "const/16 v0, 0x8" in patched_ff
+
+    blur_smali = """\
+.class public final Landroid/view/CrossWindowBlurListeners;
+.super Ljava/lang/Object;
+
+.method public isCrossWindowBlurEnabled()Z
+    .locals 0
+
+    const/4 v0, 0x0
+    return v0
+.end method
+"""
+    patched_blur, app_blur, _ = pf.patch_cross_window_blur_smali(blur_smali)
+    assert app_blur == ["isCrossWindowBlurEnabled()Z"]
+    assert "Lcom/nezha/hooks/NezhaHooks;->isForceHighBlur()Z" in patched_blur
+    assert "const/4 v0, 0x1" in patched_blur
 
 
 def test_build_tweaks_prop_has_no_conflicting_gms_spoof_props():

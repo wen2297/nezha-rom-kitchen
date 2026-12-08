@@ -17,11 +17,17 @@ public final class NezhaProps {
     public static final String PROP_SS_LIST = "persist.sys.nezha.ss_list";
     public static final String PROP_SS_LIST_CNT = "persist.sys.nezha.ss_list_cnt";
     public static final String PROP_SS_LIST_PREFIX = "persist.sys.nezha.ss_list_";
+    public static final String PROP_FREEFORM_UNLIMITED = "persist.sys.nezha.freeform_unlimited";
+    public static final String PROP_FORCE_HIGH_BLUR = "persist.sys.nezha.force_high_blur";
 
     public static final String PROP_LOCK_120HZ = "persist.sys.nezha.lock_120hz";
     public static final String PROP_PHANTOM_UNLOCK = "persist.sys.nezha.phantom_unlock";
     public static final String PROP_BLOCK_ADS = "persist.sys.nezha.block_ads";
     public static final String PROP_BLOCK_OTA = "persist.sys.nezha.block_ota";
+    public static final String PROP_GAME_TURBO = "persist.sys.nezha.game_turbo";
+    public static final String PROP_OVERLAY_DETAIL = "persist.sys.nezha.overlay_detail";
+    public static final String PROP_BYPASS_CHARGE = "persist.sys.nezha.bypass_charge";
+    public static final String PROP_CHARGE_LIMIT = "persist.sys.nezha.charge_limit";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;
