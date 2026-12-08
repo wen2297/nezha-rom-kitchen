@@ -76,6 +76,17 @@ nezha-rom-kitchen/
 
 ## 快速開始
 
+### Windows 一鍵懶人版（拖曳即可自動優化）
+
+1. 下載本倉庫並解壓縮。
+2. 直接將小米 17 Ultra (`nezha`) 官方線刷包（`.tgz`）或卡刷包（`.zip`）**拖曳到 `OneClick_Build_Nezha.bat` 上**（或放入 `input\` 資料夾後雙擊 `OneClick_Build_Nezha.bat`）。
+3. 腳本將自動透過 WSL2 下載工具鏈並完成所有優化，完成後會自動打開輸出資料夾 `out\nezha_<時間>\`。
+4. 手機進入 Fastboot 後雙擊輸出資料夾內的 **`flash_rom.bat`** 安全線刷；開機後雙擊 **`install_ksu_modules.bat`** 依序安裝自備的 ZygiskNext/ReZygisk 與 Integrity-Box。
+
+---
+
+### Linux / WSL 指令列方式
+
 ### 1. 安裝工具鏈
 
 ```bash

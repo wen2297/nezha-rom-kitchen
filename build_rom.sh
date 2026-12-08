@@ -177,7 +177,11 @@ require_tool() {
     echo "${path}"
 }
 
-AAPT2_BIN="$(require_tool aapt2)"
+AAPT2_BIN="$(find_tool aapt2 || find_tool aapt || true)"
+if [[ -z "${AAPT2_BIN}" ]]; then
+    log_err "Neither aapt2 nor aapt found! Install aapt or Android SDK build-tools."
+    exit 1
+fi
 MKFS_EROFS_BIN="$(require_tool mkfs.erofs)"
 LPMAKE_BIN="$(require_tool lpmake)"
 PYTHON3_BIN="$(require_tool python3)"
@@ -709,6 +713,8 @@ cp -a "${REPO_ROOT}/flash_rom.sh" "${OUT_DIR}/flash_rom.sh"
 chmod +x "${OUT_DIR}/flash_rom.sh"
 cp -a "${SCRIPTS_DIR}/install_ksu_modules.sh" "${OUT_DIR}/install_ksu_modules.sh"
 chmod +x "${OUT_DIR}/install_ksu_modules.sh"
+[[ -f "${REPO_ROOT}/flash_rom.bat" ]] && cp -a "${REPO_ROOT}/flash_rom.bat" "${OUT_DIR}/flash_rom.bat"
+[[ -f "${REPO_ROOT}/install_ksu_modules.bat" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.bat" "${OUT_DIR}/install_ksu_modules.bat"
 [[ -f "${DEBLOAT_REPORT}" ]] && cp -a "${DEBLOAT_REPORT}" "${OUT_DIR}/debloat_report.txt"
 
 cat > "${OUT_DIR}/BUILD_INFO.txt" << EOF

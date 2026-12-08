@@ -211,7 +211,7 @@ if [[ "${INSTALL_APT}" -eq 1 ]]; then
         android-sdk-libsparse-utils \
         adb \
         fastboot \
-        aapt2 \
+        aapt \
         unzip \
         zip \
         tar \
