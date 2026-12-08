@@ -24,20 +24,31 @@ if [[ -z "${ROM_INPUT_RAW}" ]]; then
     exit 1
 fi
 
-# Convert Windows path (e.g. C:\Users\...\rom.tgz) to WSL path if needed
-if [[ "${ROM_INPUT_RAW}" =~ ^[A-Za-z]:\\ || "${ROM_INPUT_RAW}" == *\\* ]]; then
-    if command -v wslpath >/dev/null 2>&1; then
-        ROM_WSL="$(wslpath -u "${ROM_INPUT_RAW}")"
-    else
-        log_err "找不到 wslpath 指令，無法轉換 Windows 路徑: ${ROM_INPUT_RAW}"
-        exit 1
+# Convert Windows path (X:/... or X:\...) to WSL path reliably
+convert_win_to_wsl() {
+    local p="$1"
+    if [[ "${p}" =~ ^([A-Za-z]):[/\\](.*)$ ]]; then
+        local drv="${BASH_REMATCH[1],,}"
+        local rest="${BASH_REMATCH[2]//\\//}"
+        if command -v wslpath >/dev/null 2>&1; then
+            local converted
+            converted="$(wslpath -u "${drv^^}:\\${rest//\//\\}" 2>/dev/null || true)"
+            if [[ -n "${converted}" && -e "${converted}" ]]; then
+                echo "${converted}"
+                return 0
+            fi
+        fi
+        echo "/mnt/${drv}/${rest}"
+        return 0
     fi
-else
-    ROM_WSL="${ROM_INPUT_RAW}"
-fi
+    echo "${p}"
+}
+
+ROM_WSL="$(convert_win_to_wsl "${ROM_INPUT_RAW}")"
 
 if [[ ! -f "${ROM_WSL}" ]]; then
     log_err "找不到官方底包檔案: ${ROM_WSL}"
+    log_err "（原始傳入參數: ${ROM_INPUT_RAW}）"
     exit 1
 fi
 

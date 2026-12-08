@@ -116,8 +116,9 @@ INPUT_EXT=""
 case "${INPUT_ROM}" in
     *.tgz|*.tar.gz) INPUT_EXT="tgz" ;;
     *.zip)          INPUT_EXT="zip" ;;
+    *.bin)          INPUT_EXT="bin" ;;
     *)
-        log_err "Unsupported ROM format: ${INPUT_ROM} (expected .tgz, .tar.gz, or .zip)"
+        log_err "Unsupported ROM format: ${INPUT_ROM} (expected .tgz, .tar.gz, .zip, or payload.bin)"
         exit 1
         ;;
 esac
@@ -299,15 +300,21 @@ if [[ "${INPUT_EXT}" == "tgz" ]]; then
     "${LPUNPACK_BIN}" "${SUPER_RAW}" "${WORK_DIR}/partitions"
     rm -f "${SUPER_RAW}"
 else
-    log_info "Step 1: Extracting Recovery .zip (payload.bin)..."
-    unzip -q -o "${INPUT_ROM}" payload.bin -d "${WORK_DIR}/raw_rom"
-    if [[ ! -f "${WORK_DIR}/raw_rom/payload.bin" ]]; then
-        log_err "payload.bin not found inside ${INPUT_ROM}."
-        exit 1
+    PAYLOAD_BIN_SRC="${WORK_DIR}/raw_rom/payload.bin"
+    if [[ "${INPUT_EXT}" == "bin" ]]; then
+        log_info "Step 1: Using direct payload.bin input..."
+        PAYLOAD_BIN_SRC="${INPUT_ROM}"
+    else
+        log_info "Step 1: Extracting Recovery .zip (payload.bin)..."
+        unzip -q -o "${INPUT_ROM}" payload.bin -d "${WORK_DIR}/raw_rom"
+        if [[ ! -f "${PAYLOAD_BIN_SRC}" ]]; then
+            log_err "payload.bin not found inside ${INPUT_ROM}."
+            exit 1
+        fi
     fi
 
     log_info "Dumping partitions from payload.bin using payload-dumper-go..."
-    "${PDG_BIN}" -o "${WORK_DIR}/raw_rom/dumped" "${WORK_DIR}/raw_rom/payload.bin"
+    "${PDG_BIN}" -o "${WORK_DIR}/raw_rom/dumped" "${PAYLOAD_BIN_SRC}"
 
     # Separate logical dynamic partitions from direct flash images
     DYNAMIC_CANDIDATES=(

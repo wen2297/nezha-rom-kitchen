@@ -41,7 +41,7 @@ $RomWin = $RomPath.Trim().Trim('"')
 if ([string]::IsNullOrWhiteSpace($RomWin)) {
     $candidates = @(
         Get-ChildItem -Path $InputDir -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '\.(tgz|tar\.gz|zip)$' } |
+        Where-Object { $_.Name -match '\.(tgz|tar\.gz|zip|bin)$' } |
         Sort-Object LastWriteTime -Descending
     )
     if ($candidates.Count -eq 1) {
@@ -153,9 +153,16 @@ if (Test-Path $LastOutFile) {
     Remove-Item -Path $LastOutFile -Force -ErrorAction SilentlyContinue
 }
 
+# 將 Windows 反斜線轉成 POSIX 正斜線（若位於倉庫內則傳相對路徑），徹底避免 WSL 吃掉反斜線
+$RomForWsl = $RomWin -replace '\\', '/'
+$RepoPrefix = ($RepoWin.TrimEnd('\') -replace '\\', '/') + '/'
+if ($RomForWsl.StartsWith($RepoPrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+    $RomForWsl = $RomForWsl.Substring($RepoPrefix.Length)
+}
+
 Push-Location $RepoWin
 try {
-    & wsl.exe -- bash ./scripts/wsl_oneclick.sh $RomWin $RegionArg $KsuMode
+    & wsl.exe -- bash ./scripts/wsl_oneclick.sh $RomForWsl $RegionArg $KsuMode
     $exitCode = $LASTEXITCODE
 } finally {
     Pop-Location
