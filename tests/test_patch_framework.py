@@ -571,16 +571,30 @@ def test_dirty_upgrade_cache_cleaner_script_syntax():
 
 def test_flash_scripts_never_lock_bootloader_and_support_wipe_choice():
     forbidden_lock_cmds = ("oem lock", "flashing lock", "flashing lock_critical")
+    dangerous_bl_parts = ("xbl", "abl", "uefi", "tz", "hyp", "keymaster", "keymint", "aop", "shrm")
     for fname in ("flash_rom.sh", "flash_rom.ps1"):
         text = (REPO_ROOT / fname).read_text(encoding="utf-8-sig")
         low = text.lower()
         for bad in forbidden_lock_cmds:
             assert bad not in low, f"Dangerous bootloader lock command '{bad}' found in {fname}!"
+        # Ensure non-comment executable lines NEVER flash Qualcomm Fastboot/EDL bootloader partitions
+        code_lines = [
+            ln.lower()
+            for ln in text.splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        code_body = "\n".join(code_lines)
+        for bl_part in dangerous_bl_parts:
+            assert f'"{bl_part}"' not in code_body and f" {bl_part} " not in code_body, (
+                f"Dangerous Qualcomm bootloader partition '{bl_part}' must not be flashed in {fname}!"
+            )
         assert "nezha" in text
         assert "unlocked" in low
+        assert "SHA256SUMS.txt" in text
         assert "三清" in text
         assert "保留資料" in text
         assert "init_boot_stock.img" in text
+        assert "set_active" in text
 
 
 def test_windows_bat_safety_and_wsl_driver():
