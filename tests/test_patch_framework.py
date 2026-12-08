@@ -450,3 +450,75 @@ def test_prebuilt_nezha_control_apk_and_privapp_xml():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
 
+
+def test_merge_stock_selinux_file_contexts(tmp_path: Path):
+    import selinux_merge as sm
+
+    plat = tmp_path / "system" / "system" / "etc" / "selinux" / "plat_file_contexts"
+    sys_ext = tmp_path / "system_ext" / "etc" / "selinux" / "system_ext_file_contexts"
+    plat.parent.mkdir(parents=True)
+    sys_ext.parent.mkdir(parents=True)
+
+    plat.write_text(
+        "# comment\n/system/bin/init u:object_r:init_exec:s0\n/system/bin/vold u:object_r:vold_exec:s0\n",
+        encoding="utf-8",
+    )
+    sys_ext.write_text(
+        "/system_ext/priv-app(/.*)? u:object_r:system_file:s0\n",
+        encoding="utf-8",
+    )
+
+    out_ctx = tmp_path / "merged_file_contexts"
+    count, sources = sm.merge_file_contexts(tmp_path, "system", out_ctx)
+    text = out_ctx.read_text(encoding="utf-8")
+    assert len(sources) == 2
+    assert count >= 5
+    assert "/system/bin/init u:object_r:init_exec:s0" in text
+    assert "/system/bin/vold u:object_r:vold_exec:s0" in text
+    assert "/system_ext/priv-app/NezhaControl(/.*)? u:object_r:system_file:s0" in text
+
+
+def test_resolve_debloat_packages_with_custom_keep_and_extra(tmp_path: Path):
+    import selinux_merge as sm
+
+    base = tmp_path / "base.list"
+    custom_del = tmp_path / "debloat_custom.list"
+    custom_keep = tmp_path / "keep_custom.list"
+
+    base.write_text("com.miui.analytics\ncom.miui.voiceassist # comment\ncom.miui.player\n", encoding="utf-8")
+    custom_del.write_text("com.miui.compass\ncom.miui.analytics\n", encoding="utf-8")
+    custom_keep.write_text("com.miui.voiceassist\ncom.miui.compass\n", encoding="utf-8")
+
+    resolved = sm.resolve_debloat_packages(base, custom_del, custom_keep)
+    assert resolved == ["com.miui.analytics", "com.miui.player"]
+
+
+def test_extract_anti_ver_from_stock_rom_scripts(tmp_path: Path):
+    import selinux_merge as sm
+
+    rom_dir = tmp_path / "nezha_images"
+    rom_dir.mkdir()
+    (rom_dir / "flash_all.sh").write_text(
+        "#!/bin/sh\nCURRENT_ANTI_VER=2\nfastboot flash super images/super.img\n",
+        encoding="utf-8",
+    )
+    assert sm.extract_anti_ver_from_rom_dir(rom_dir) == 2
+
+    rom_dir2 = tmp_path / "nezha_bat_only"
+    rom_dir2.mkdir()
+    (rom_dir2 / "flash_all.bat").write_text(
+        "@echo off\r\nset CURRENT_ANTI_VER=3\r\n",
+        encoding="utf-8",
+    )
+    assert sm.extract_anti_ver_from_rom_dir(rom_dir2) == 3
+
+
+def test_dirty_upgrade_cache_cleaner_script_syntax():
+    cleaner = REPO_ROOT / "scripts" / "ksu_boot" / "nezha_upgrade_cleaner.sh"
+    assert cleaner.is_file()
+    subprocess.check_call(["sh", "-n", str(cleaner)])
+    text = cleaner.read_text(encoding="utf-8")
+    assert "/data/system/package_cache/*" in text
+    assert "ro.build.version.incremental" in text
+
+

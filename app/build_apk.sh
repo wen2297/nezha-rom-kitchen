@@ -11,9 +11,9 @@ APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${APP_DIR}/.." && pwd)"
 BUILD_DIR="${APP_DIR}/build"
 OUT_APK="${REPO_ROOT}/extras/apks/NezhaControl.apk"
-KEYSTORE="${APP_DIR}/nezha-release.keystore"
-KEY_ALIAS="nezha_control"
-KEY_PASS="nezha17ultra"
+KEYSTORE="${NEZHA_KEYSTORE:-${HOME}/.nezha-kitchen/nezha-release.keystore}"
+KEY_ALIAS="${NEZHA_KEY_ALIAS:-nezha_control}"
+KEY_PASS="${NEZHA_KEY_PASS:-nezha17ultra}"
 
 SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk}}"
 BUILD_TOOLS_DIR="$(find "${SDK_ROOT}/build-tools" -maxdepth 1 -mindepth 1 -type d 2>/dev/null | sort -V | tail -n 1 || true)"
@@ -84,7 +84,8 @@ echo "[build_apk] Aligning APK with zipalign..."
 
 # 7. Ensure signing keystore exists
 if [[ ! -f "${KEYSTORE}" ]]; then
-    echo "[build_apk] Generating release signing keystore: ${KEYSTORE}"
+    mkdir -p "$(dirname "${KEYSTORE}")"
+    echo "[build_apk] Generating persistent release signing keystore: ${KEYSTORE}"
     keytool -genkeypair -v \
         -keystore "${KEYSTORE}" \
         -storepass "${KEY_PASS}" \

@@ -73,10 +73,21 @@ adb shell "su -c '/data/adb/ksud module install /data/local/tmp/nezha_zygisk.zip
 adb shell "rm -f /data/local/tmp/nezha_zygisk.zip"
 
 echo.
-echo [步驟 2/2] 安裝 Integrity-Box 模組...
+echo [步驟 2/3] 安裝 Integrity-Box 模組...
 adb push "%INTEGRITY_ZIP%" /data/local/tmp/nezha_integrity.zip || goto :fail
 adb shell "su -c '/data/adb/ksud module install /data/local/tmp/nezha_integrity.zip'" || goto :fail
 adb shell "rm -f /data/local/tmp/nezha_integrity.zip"
+
+set "CLEANER_SH="
+if exist "%BASE_DIR%\ksu_boot\nezha_upgrade_cleaner.sh" set "CLEANER_SH=%BASE_DIR%\ksu_boot\nezha_upgrade_cleaner.sh"
+if "%CLEANER_SH%"=="" if exist "%BASE_DIR%\scripts\ksu_boot\nezha_upgrade_cleaner.sh" set "CLEANER_SH=%BASE_DIR%\scripts\ksu_boot\nezha_upgrade_cleaner.sh"
+if not "%CLEANER_SH%"=="" (
+    echo.
+    echo [步驟 3/3] 安裝無痛升級自動清快取腳本 ^(post-fs-data.d^)...
+    adb push "%CLEANER_SH%" /data/local/tmp/nezha_upgrade_cleaner.sh >nul
+    adb shell "su -c 'mkdir -p /data/adb/post-fs-data.d && cp -f /data/local/tmp/nezha_upgrade_cleaner.sh /data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh && chmod 0755 /data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh && getprop ro.build.version.incremental > /data/adb/nezha_last_build.ver && rm -f /data/local/tmp/nezha_upgrade_cleaner.sh'"
+    echo [完成] 未來免三清升級新版本時將自動清除舊版系統快取！
+)
 
 echo.
 echo [清單] 目前已安裝的 KernelSU 模組：

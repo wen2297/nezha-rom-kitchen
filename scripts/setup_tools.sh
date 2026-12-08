@@ -4,7 +4,8 @@
 #
 # Usage:
 #   ./scripts/setup_tools.sh                    # Check tools only
-#   AUTO_INSTALL=1 ./scripts/setup_tools.sh     # Auto-download baksmali, smali, ksud, payload-dumper-go
+#   AUTO_INSTALL=1 ./scripts/setup_tools.sh     # Auto-download baksmali, smali, ksud,
+#                                               # payload-dumper-go, extract.erofs, lpmake/lpunpack/lpdump
 #   ./scripts/setup_tools.sh --auto-install     # Same as AUTO_INSTALL=1
 #   ./scripts/setup_tools.sh --install-apt      # Also install system apt packages (sudo)
 # ==============================================================================
@@ -18,12 +19,13 @@ AUTO_INSTALL="${AUTO_INSTALL:-0}"
 INSTALL_APT=0
 FORCE_DOWNLOAD=0
 
-# Pinned fallback URLs when GitHub API rate-limits or returns unexpected assets
-FALLBACK_BAKSMALI_URL="https://github.com/google/smali/releases/download/v3.0.9/baksmali-3.0.9-fat.jar"
-FALLBACK_SMALI_URL="https://github.com/google/smali/releases/download/v3.0.9/smali-3.0.9-fat.jar"
+# Live-verified fallback URLs when GitHub API rate-limits
+FALLBACK_BAKSMALI_URL="https://github.com/baksmali/smali/releases/download/3.0.10/baksmali-3.0.10-fat.jar"
+FALLBACK_SMALI_URL="https://github.com/baksmali/smali/releases/download/3.0.10/smali-3.0.10-fat.jar"
 FALLBACK_KSUD_X86_URL="https://github.com/tiann/KernelSU/releases/latest/download/ksud-x86_64-unknown-linux-musl"
 FALLBACK_KSUD_ARM_URL="https://github.com/tiann/KernelSU/releases/latest/download/ksud-aarch64-unknown-linux-musl"
-FALLBACK_PDG_VERSION="1.2.2"
+FALLBACK_PDG_VERSION="2.1.0"
+LPTOOLS_RAW_BASE="https://raw.githubusercontent.com/ravindu644/android-lptools-static-x86_64/main"
 
 log_info() { printf '\033[1;34m[setup]\033[0m %s\n' "$*"; }
 log_ok()   { printf '\033[1;32m[  OK ]\033[0m %s\n' "$*"; }
@@ -35,7 +37,8 @@ usage() {
 Usage: scripts/setup_tools.sh [options]
 
 Options:
-  --auto-install      Download baksmali.jar, smali.jar, ksud, payload-dumper-go into tools/
+  --auto-install      Download baksmali.jar, smali.jar, ksud, payload-dumper-go,
+                      extract.erofs, lpmake, lpunpack, and lpdump into tools/
                       (also enabled by setting AUTO_INSTALL=1)
   --install-apt       Install required Ubuntu/Debian packages via sudo apt-get
   --force             Re-download tools even if already present in tools/
@@ -62,11 +65,13 @@ case "${HOST_ARCH}" in
     x86_64|amd64)
         PDG_ARCH="linux_amd64"
         KSUD_ARCH="x86_64"
+        EROFS_ARCH="Linux_x86_64"
         FALLBACK_KSUD_URL="${FALLBACK_KSUD_X86_URL}"
         ;;
     aarch64|arm64)
         PDG_ARCH="linux_arm64"
         KSUD_ARCH="aarch64"
+        EROFS_ARCH="Linux_aarch64"
         FALLBACK_KSUD_URL="${FALLBACK_KSUD_ARM_URL}"
         ;;
     *)
@@ -75,7 +80,6 @@ case "${HOST_ARCH}" in
         ;;
 esac
 
-# Resolve latest GitHub release asset URL matching a regex via Python (no jq dependency required)
 gh_latest_asset_url() {
     local repo="$1"
     local pattern="$2"
@@ -116,13 +120,17 @@ download_file() {
     return 1
 }
 
+verify_elf() {
+    python3 -c 'import sys; d=open(sys.argv[1],"rb").read(4); sys.exit(0 if d==b"\x7fELF" else 1)' "$1"
+}
+
 install_baksmali_and_smali() {
     local bak_dest="${TOOLS_DIR}/baksmali.jar"
     local sma_dest="${TOOLS_DIR}/smali.jar"
 
     if [[ "${FORCE_DOWNLOAD}" -eq 1 || ! -s "${bak_dest}" ]]; then
         local url
-        url="$(gh_latest_asset_url "google/smali" '^baksmali-.*-fat\.jar$')"
+        url="$(gh_latest_asset_url "baksmali/smali" '^baksmali-.*-fat\.jar$')"
         [[ -z "${url}" ]] && url="${FALLBACK_BAKSMALI_URL}"
         download_file "${url}" "${bak_dest}"
     else
@@ -131,7 +139,7 @@ install_baksmali_and_smali() {
 
     if [[ "${FORCE_DOWNLOAD}" -eq 1 || ! -s "${sma_dest}" ]]; then
         local url
-        url="$(gh_latest_asset_url "google/smali" '^smali-.*-fat\.jar$')"
+        url="$(gh_latest_asset_url "baksmali/smali" '^smali-.*-fat\.jar$')"
         [[ -z "${url}" ]] && url="${FALLBACK_SMALI_URL}"
         download_file "${url}" "${sma_dest}"
     else
@@ -147,28 +155,10 @@ install_ksud() {
     fi
 
     local url
-    url="$(gh_latest_asset_url "tiann/KernelSU" "ksud.*${KSUD_ARCH}.*linux")"
+    url="$(gh_latest_asset_url "tiann/KernelSU" "^ksud-${KSUD_ARCH}-unknown-linux-musl$")"
     [[ -z "${url}" ]] && url="${FALLBACK_KSUD_URL}"
 
-    local tmp_dir
-    tmp_dir="$(mktemp -d)"
-    trap 'rm -rf "${tmp_dir}"' RETURN
-
-    if [[ "${url}" == *.tar.gz || "${url}" == *.tgz ]]; then
-        download_file "${url}" "${tmp_dir}/ksud.tar.gz"
-        tar -xzf "${tmp_dir}/ksud.tar.gz" -C "${tmp_dir}"
-        local bin
-        bin="$(find "${tmp_dir}" -type f -name 'ksud*' ! -name '*.tar.gz' | head -n 1)"
-        mv -f "${bin}" "${dest}"
-    elif [[ "${url}" == *.zip ]]; then
-        download_file "${url}" "${tmp_dir}/ksud.zip"
-        unzip -q -o "${tmp_dir}/ksud.zip" -d "${tmp_dir}"
-        local bin
-        bin="$(find "${tmp_dir}" -type f -name 'ksud*' ! -name '*.zip' | head -n 1)"
-        mv -f "${bin}" "${dest}"
-    else
-        download_file "${url}" "${dest}"
-    fi
+    download_file "${url}" "${dest}"
     chmod +x "${dest}"
     log_ok "Installed ksud -> ${dest}"
 }
@@ -203,6 +193,63 @@ install_payload_dumper_go() {
     log_ok "Installed payload-dumper-go -> ${dest}"
 }
 
+install_erofs_tools() {
+    local dest="${TOOLS_DIR}/extract.erofs"
+    if [[ "${FORCE_DOWNLOAD}" -eq 0 && -x "${dest}" ]]; then
+        log_ok "extract.erofs already installed (${dest})"
+        return 0
+    fi
+
+    local url
+    url="$(gh_latest_asset_url "sekaiacg/erofs-utils" "${EROFS_ARCH}\.zip$")"
+    if [[ -z "${url}" ]]; then
+        log_warn "Could not resolve sekaiacg/erofs-utils release URL; falling back to system fsck.erofs/mkfs.erofs."
+        return 0
+    fi
+
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "${tmp_dir}"' RETURN
+
+    if download_file "${url}" "${tmp_dir}/erofs.zip"; then
+        unzip -q -o "${tmp_dir}/erofs.zip" -d "${tmp_dir}"
+        for bin_name in extract.erofs mkfs.erofs fsck.erofs; do
+            local hit
+            hit="$(find "${tmp_dir}" -type f -name "${bin_name}" | head -n 1 || true)"
+            if [[ -n "${hit}" ]]; then
+                mv -f "${hit}" "${TOOLS_DIR}/${bin_name}"
+                chmod +x "${TOOLS_DIR}/${bin_name}"
+                log_ok "Installed ${bin_name} -> ${TOOLS_DIR}/${bin_name}"
+            fi
+        done
+    fi
+}
+
+install_lp_tools() {
+    if [[ "${KSUD_ARCH}" != "x86_64" ]]; then
+        log_warn "Prebuilt static lpmake/lpunpack auto-download currently targets x86_64; please install android-tools for ${KSUD_ARCH}."
+        return 0
+    fi
+    for tool in lpmake lpunpack lpdump; do
+        local dest="${TOOLS_DIR}/${tool}"
+        if [[ "${FORCE_DOWNLOAD}" -eq 0 && -x "${dest}" ]]; then
+            log_ok "${tool} already installed (${dest})"
+            continue
+        fi
+        if download_file "${LPTOOLS_RAW_BASE}/${tool}" "${dest}"; then
+            if verify_elf "${dest}"; then
+                chmod +x "${dest}"
+                log_ok "Installed static ${tool} -> ${dest}"
+            else
+                rm -f "${dest}"
+                log_warn "Downloaded ${tool} failed ELF check; removed."
+            fi
+        else
+            log_warn "Failed to download ${tool}; install manually if needed."
+        fi
+    done
+}
+
 if [[ "${INSTALL_APT}" -eq 1 ]]; then
     log_info "Installing system packages via apt-get..."
     sudo apt-get update -y
@@ -225,6 +272,8 @@ if [[ "${AUTO_INSTALL}" == "1" ]]; then
     install_baksmali_and_smali
     install_ksud
     install_payload_dumper_go
+    install_erofs_tools
+    install_lp_tools
 else
     log_info "Checking installed tools (run with AUTO_INSTALL=1 to auto-download tools/)..."
 fi
@@ -238,16 +287,18 @@ log_info "=== Toolchain Status Summary ==="
 check_cmd() {
     local name="$1"
     local hint="$2"
-    if command -v "${name}" >/dev/null 2>&1; then
-        log_ok "$(printf '%-20s %s' "${name}" "$(command -v "${name}")")"
-    elif [[ -x "${TOOLS_DIR}/${name}" ]]; then
+    if [[ -x "${TOOLS_DIR}/${name}" ]]; then
         log_ok "$(printf '%-20s %s' "${name}" "${TOOLS_DIR}/${name}")"
+    elif command -v "${name}" >/dev/null 2>&1; then
+        log_ok "$(printf '%-20s %s' "${name}" "$(command -v "${name}")")"
     elif [[ "${name}" == "aapt2" ]]; then
         local sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk}}"
         local hit
         hit="$(find "${sdk}/build-tools" -maxdepth 2 -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1 || true)"
         if [[ -n "${hit}" && -x "${hit}" ]]; then
             log_ok "$(printf '%-20s %s' "${name}" "${hit}")"
+        elif command -v aapt >/dev/null 2>&1; then
+            log_ok "$(printf '%-20s %s (aapt fallback)' "${name}" "$(command -v aapt)")"
         else
             log_warn "$(printf '%-20s MISSING (%s)' "${name}" "${hint}")"
         fi
@@ -267,13 +318,15 @@ check_jar() {
 
 check_cmd java            "apt install openjdk-21-jre-headless"
 check_cmd python3         "apt install python3"
-check_cmd aapt2           "apt install aapt2 or Android SDK build-tools"
-check_cmd mkfs.erofs      "apt install erofs-utils"
-check_cmd fsck.erofs      "apt install erofs-utils"
+check_cmd aapt2           "apt install aapt or Android SDK build-tools"
+check_cmd extract.erofs   "AUTO_INSTALL=1 ./scripts/setup_tools.sh"
+check_cmd mkfs.erofs      "apt install erofs-utils or AUTO_INSTALL=1"
+check_cmd fsck.erofs      "apt install erofs-utils or AUTO_INSTALL=1"
 check_cmd simg2img        "apt install android-sdk-libsparse-utils"
 check_cmd img2simg        "apt install android-sdk-libsparse-utils"
-check_cmd lpmake          "build from AOSP android-tools or install android-sdk-platform-tools"
-check_cmd lpunpack        "build from AOSP android-tools or install android-sdk-platform-tools"
+check_cmd lpmake          "AUTO_INSTALL=1 ./scripts/setup_tools.sh"
+check_cmd lpunpack        "AUTO_INSTALL=1 ./scripts/setup_tools.sh"
+check_cmd lpdump          "AUTO_INSTALL=1 ./scripts/setup_tools.sh"
 check_cmd fastboot        "apt install fastboot"
 check_cmd adb             "apt install adb"
 check_jar baksmali.jar

@@ -21,6 +21,7 @@ public final class NezhaProps {
     public static final String PROP_LOCK_120HZ = "persist.sys.nezha.lock_120hz";
     public static final String PROP_PHANTOM_UNLOCK = "persist.sys.nezha.phantom_unlock";
     public static final String PROP_BLOCK_ADS = "persist.sys.nezha.block_ads";
+    public static final String PROP_BLOCK_OTA = "persist.sys.nezha.block_ota";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;

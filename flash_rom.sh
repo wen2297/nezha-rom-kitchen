@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Nezha ROM Kitchen - Safe Fastboot Flashing Script
+# Nezha ROM Kitchen - Safe Fastboot Flashing & Painless Dirty-Upgrade Script
 #
 # Target Device : Xiaomi 17 Ultra (codename: nezha, SM8850)
 # Safety Gates  :
 #   1. Verifies connected fastboot product == "nezha" (prevents wrong-device brick)
 #   2. Verifies Bootloader is UNLOCKED ("unlocked: yes")
-#   3. Disables AVB verification (--disable-verity --disable-verification) on vbmeta*
-#   4. Never wipes userdata unless user explicitly passes --mode clean AND types YES
-#   5. Supports --stock-boot to restore init_boot_stock.img in emergencies
+#   3. Verifies Xiaomi Anti-Rollback (ARB): refuses downgrade if device anti > ROM anti
+#   4. Cancels any pending Virtual A/B OTA snapshot before flashing super.img
+#   5. Syncs matching firmware partitions (vendor_boot/dtbo/modem/dsp/tz/xbl...) on
+#      painless update while NEVER touching userdata/metadata/persist/efs/modemst
+#   6. Disables AVB verification (--disable-verity --disable-verification) on vbmeta*
+#   7. Supports --stock-boot to restore init_boot_stock.img in emergencies
 # ==============================================================================
 set -euo pipefail
 
@@ -16,9 +19,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGES_DIR="${SCRIPT_DIR}/images"
 EXPECTED_PRODUCT="nezha"
 
-FLASH_MODE="update"   # update (keep data) | clean (format userdata)
+FLASH_MODE="update"   # update (keep data / painless upgrade) | clean (format userdata)
 USE_STOCK_BOOT=0
-FLASH_FIRMWARE=0
+FLASH_FIRMWARE=1      # Default ON for painless cross-version dirty upgrades
 DRY_RUN=0
 SKIP_REBOOT=0
 FASTBOOT_SERIAL=()
@@ -34,9 +37,10 @@ Usage: ./flash_rom.sh [options]
 
 Options:
   --images-dir <dir>    Directory containing ROM images (default: ./images)
-  --mode <update|clean> update = 保留資料升級 (預設); clean = 雙清重置 (需手動輸入 YES)
+  --mode <update|clean> update = 無痛保留資料升級 (預設); clean = 雙清重置 (需手動輸入 YES)
   --stock-boot          改刷原版 init_boot_stock.img（不帶 KernelSU，緊急救磚用）
-  --flash-firmware      同步刷入底層韌體（boot / vendor_boot / dtbo / modem 等）
+  --no-firmware         跳過同步底層韌體（預設開啟以確保跨版本免三清穩定性）
+  --flash-firmware      同步刷入底層韌體（已為預設開啟）
   -s, --serial <id>     指定 fastboot 裝置序號
   --no-reboot           刷完後不自動重啟
   --dry-run             僅顯示即將執行的 fastboot 指令，不實際寫入裝置
@@ -50,6 +54,7 @@ while [[ $# -gt 0 ]]; do
         --mode)           FLASH_MODE="$2"; shift 2 ;;
         --stock-boot)     USE_STOCK_BOOT=1; shift ;;
         --flash-firmware) FLASH_FIRMWARE=1; shift ;;
+        --no-firmware)    FLASH_FIRMWARE=0; shift ;;
         -s|--serial)      FASTBOOT_SERIAL=(-s "$2"); shift 2 ;;
         --no-reboot)      SKIP_REBOOT=1; shift ;;
         --dry-run)        DRY_RUN=1; shift ;;
@@ -84,7 +89,7 @@ fb_getvar() {
 }
 
 # ==============================================================================
-# Step 1: Pre-Flight Safety Checks (Device Codename & Bootloader Lock)
+# Step 1: Pre-Flight Safety Checks (Device, Bootloader, ARB, Virtual A/B)
 # ==============================================================================
 if [[ "${DRY_RUN}" -eq 0 ]]; then
     if ! command -v fastboot >/dev/null 2>&1; then
@@ -117,11 +122,35 @@ if [[ "${DRY_RUN}" -eq 0 ]]; then
     fi
     log_ok "Bootloader 解鎖狀態驗證通過。"
 
+    # 3. Xiaomi Anti-Rollback (ARB) protection check
+    ANTI_FILE="${SCRIPT_DIR}/anti_ver.txt"
+    [[ ! -f "${ANTI_FILE}" && -f "${IMAGES_DIR}/../anti_ver.txt" ]] && ANTI_FILE="${IMAGES_DIR}/../anti_ver.txt"
+    if [[ -f "${ANTI_FILE}" ]]; then
+        ROM_ANTI="$(tr -dc '0-9' < "${ANTI_FILE}")"
+        DEV_ANTI="$(fb_getvar anti | tr -dc '0-9')"
+        if [[ -n "${ROM_ANTI}" && -n "${DEV_ANTI}" ]]; then
+            log_info "防回滾版本檢查 (ARB): 裝置=${DEV_ANTI}, 本刷機包=${ROM_ANTI}"
+            if (( DEV_ANTI > ROM_ANTI )); then
+                log_err "安全中止！偵測到跨版本降級（裝置 ARB=${DEV_ANTI} > 目標包 ARB=${ROM_ANTI}）！"
+                log_err "強制降級將觸發小米防回滾變磚或資料解密失敗，已中止刷機。"
+                exit 1
+            fi
+            log_ok "ARB 防回滾驗證通過。"
+        fi
+    fi
+
+    # 4. Cancel any pending Virtual A/B OTA snapshot so super.img flashes cleanly
+    SNAP_STATUS="$(fb_getvar snapshot-update-status)"
+    if [[ -n "${SNAP_STATUS}" && "${SNAP_STATUS}" != "none" ]]; then
+        log_warn "偵測到未完成的 Virtual A/B 快照狀態 (${SNAP_STATUS})，正在自動取消以確保無痛升級..."
+        fb snapshot-update cancel || true
+    fi
+
     CURRENT_SLOT="$(fb_getvar current-slot)"
     [[ -z "${CURRENT_SLOT}" ]] && CURRENT_SLOT="a"
     log_info "目前作用中槽位 (current-slot): ${CURRENT_SLOT}"
 else
-    log_warn "DRY-RUN 模式：跳過實機 getvar 查詢（實機執行時會強制檢查 product=nezha 與 unlocked=yes）。"
+    log_warn "DRY-RUN 模式：跳過實機 getvar 查詢（實機執行時會強制檢查 product=nezha、unlocked=yes、ARB 防回滾與 Virtual A/B 快照狀態）。"
     CURRENT_SLOT="a"
 fi
 
@@ -175,25 +204,27 @@ flash_vbmeta_ab "vbmeta_system"
 flash_vbmeta_ab "vbmeta_vendor"
 
 # ==============================================================================
-# Step 3: Flash init_boot (KernelSU LKM or Stock Backup) & Optional Firmware
+# Step 3: Flash init_boot (KernelSU LKM or Stock Backup) & Matching Firmware
 # ==============================================================================
 log_info "刷入 init_boot ($(basename "${INIT_BOOT_IMG}")) 至 a/b 雙槽..."
 fb flash init_boot_a "${INIT_BOOT_IMG}"
 fb flash init_boot_b "${INIT_BOOT_IMG}"
 
 if [[ "${FLASH_FIRMWARE}" -eq 1 ]]; then
-    log_info "刷入底層核心與韌體分區..."
+    log_info "同步刷入同版本底層韌體（確保跨版本無痛升級 Wi-Fi / 相機 / 指紋 / 基頻一致，絕不清除資料）..."
+    # Safe firmware allowlist: NEVER includes userdata, metadata, persist, modemst1/2, fsg, efs, cust
     FW_AB_PARTS=(
-        boot vendor_boot dtbo recovery init_boot
+        boot vendor_boot dtbo recovery pvmfw
         modem dsp bluetooth abl aop aop_config cpucp devcfg featenabler
-        hyp imagefv keymaster qupfw shrm tz uefi uefisecapp xbl xbl_config xbl_ramdump
+        hyp imagefv keymaster keymint qupfw shrm tz uefi uefisecapp
+        xbl xbl_config xbl_ramdump
     )
     for part in "${FW_AB_PARTS[@]}"; do
-        [[ "${part}" == "init_boot" ]] && continue
         img="${IMAGES_DIR}/${part}.img"
         if [[ -f "${img}" ]]; then
-            log_info "  刷入 ${part}_ab..."
-            fb flash "${part}_ab" "${img}"
+            log_info "  刷入 ${part} (a/b 雙槽)..."
+            fb flash "${part}_a" "${img}"
+            fb flash "${part}_b" "${img}"
         fi
     done
 elif [[ -f "${IMAGES_DIR}/boot.img" ]]; then
@@ -219,9 +250,12 @@ fi
 
 log_ok "=============================================================="
 log_ok " 小米 17 Ultra (nezha) 官改 ROM 線刷完成！"
+if [[ "${FLASH_MODE}" == "update" ]]; then
+    log_ok " 已完成保留資料無痛升級：全部 App、控制台設定與 KSU 模組皆已保留！"
+fi
 if [[ "${USE_STOCK_BOOT}" -eq 0 ]]; then
-    log_ok " 開機進入桌面後，請執行 ./install_ksu_modules.sh 安裝"
-    log_ok " ZygiskNext/ReZygisk 與 Integrity-Box 模組。"
+    log_ok " 若為首次刷入，開機後請執行 ./install_ksu_modules.sh 安裝"
+    log_ok " ZygiskNext/ReZygisk、Integrity-Box 與升級快取自動清理腳本。"
 else
     log_ok " 已刷入原版 init_boot_stock.img（無 KernelSU）。"
 fi

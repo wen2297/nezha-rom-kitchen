@@ -24,5 +24,7 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# User-provided KernelSU module zips
+# User-provided KernelSU module zips & custom debloat/keep lists
 modules/*.zip
+config/keep_custom.list
+config/debloat_custom.list

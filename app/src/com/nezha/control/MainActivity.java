@@ -51,7 +51,7 @@ public class MainActivity extends Activity {
     private Button mManageSsAppsBtn;
     private Switch mSwLock120Hz, mSwHzOverlay, mSwForceMultiWin;
     private final Button[] mAnimButtons = new Button[4];
-    private Switch mSwPhantom, mSwBlockAds, mSwClockSec, mSwDisableCaptive;
+    private Switch mSwPhantom, mSwBlockAds, mSwClockSec, mSwDisableCaptive, mSwBlockOta;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -107,7 +107,9 @@ public class MainActivity extends Activity {
 
         TextView sub = new TextView(this);
         String romEd = PrivilegedHelper.getProp("ro.nezha.rom.edition", "PlanB-CustomStock");
-        sub.setText(Build.MODEL + " (" + Build.DEVICE + ") · " + romEd);
+        String slot = PrivilegedHelper.getProp("ro.boot.slot_suffix", "");
+        String slotTxt = slot.isEmpty() ? "" : (" · Slot " + slot.replace("_", "").toUpperCase());
+        sub.setText(Build.MODEL + " (" + Build.DEVICE + ")" + slotTxt + " · " + romEd + "\n" + Build.VERSION.INCREMENTAL);
         sub.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         sub.setTextSize(12f);
         sub.setPadding(0, UiKit.dp(this, 4), 0, UiKit.dp(this, 8));
@@ -336,6 +338,18 @@ public class MainActivity extends Activity {
             if (!mSyncingUi) applyCaptivePortalAsync(checked);
         });
 
+        card.addView(UiKit.makeDivider(this));
+
+        mSwBlockOta = UiKit.addSwitchRow(
+                this, card,
+                "停用官方系統更新推送 (防誤點 OTA)",
+                "停用 com.android.updater 避免誤裝官方 OTA 覆蓋官改補丁；升級請透過本工具包免三清線刷",
+                false
+        );
+        mSwBlockOta.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) applyBlockOtaAsync(checked);
+        });
+
         return card;
     }
 
@@ -409,6 +423,7 @@ public class MainActivity extends Activity {
             boolean blockAds = PrivilegedHelper.getPropBool(NezhaProps.PROP_BLOCK_ADS, false);
             boolean clockSec = "1".equals(PrivilegedHelper.getSetting(this, "secure", "clock_seconds", "0"));
             boolean disableCaptive = "0".equals(PrivilegedHelper.getSetting(this, "global", "captive_portal_mode", "1"));
+            boolean blockOta = PrivilegedHelper.getPropBool(NezhaProps.PROP_BLOCK_OTA, false);
 
             mMainHandler.post(() -> {
                 mSyncingUi = true;
@@ -433,6 +448,7 @@ public class MainActivity extends Activity {
                 mSwBlockAds.setChecked(blockAds);
                 mSwClockSec.setChecked(clockSec);
                 mSwDisableCaptive.setChecked(disableCaptive);
+                mSwBlockOta.setChecked(blockOta);
                 mSyncingUi = false;
             });
         });
@@ -672,6 +688,23 @@ public class MainActivity extends Activity {
             mMainHandler.post(() -> Toast.makeText(
                     this,
                     disable ? "已停用 Captive Portal（Wi-Fi 驚嘆號已移除）" : "已恢復預設 Captive Portal 偵測",
+                    Toast.LENGTH_SHORT
+            ).show());
+        });
+    }
+
+    private void applyBlockOtaAsync(boolean block) {
+        mExecutor.execute(() -> {
+            String cmd = block
+                    ? ("pm disable-user --user 0 com.android.updater 2>/dev/null || true\n"
+                       + "setprop " + NezhaProps.PROP_BLOCK_OTA + " 1\n")
+                    : ("pm enable com.android.updater 2>/dev/null || true\n"
+                       + "setprop " + NezhaProps.PROP_BLOCK_OTA + " 0\n");
+            boolean ok = PrivilegedHelper.execRoot(cmd).ok;
+            mMainHandler.post(() -> Toast.makeText(
+                    this,
+                    ok ? (block ? "已停用官方 OTA 更新推送（防誤觸覆蓋）" : "已恢復官方系統更新器")
+                       : "設定失敗，請確認 Root 權限",
                     Toast.LENGTH_SHORT
             ).show());
         });

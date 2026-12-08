@@ -17,6 +17,7 @@ ZYGISK_ZIP=""
 INTEGRITY_ZIP=""
 EXTRA_ZIPS=()
 FORCE_DEVICE=0
+CLEANER_ONLY=0
 AUTO_REBOOT=""
 ADB_SERIAL=()
 
@@ -30,13 +31,15 @@ usage() {
 Usage: scripts/install_ksu_modules.sh [options]
 
 Auto-discovers ZygiskNext/ReZygisk and Integrity-Box zip files inside ./modules/
-or installs explicitly specified zip paths in strict dependency order.
+or installs explicitly specified zip paths in strict dependency order, and deploys
+the dirty-upgrade first-boot cache cleaner into /data/adb/post-fs-data.d/.
 
 Options:
   --modules-dir <dir>   Directory containing user module zips (default: ./modules)
   --zygisk <zip>        Explicit path to ZygiskNext or ReZygisk .zip (Step 1)
   --integrity <zip>     Explicit path to Integrity-Box .zip (Step 2)
   --extra <zip>         Additional KSU module .zip to install after Step 2 (repeatable)
+  --cleaner-only        Only install the dirty-upgrade cache cleaner (skip module zips)
   -s, --serial <id>     ADB device serial number
   --reboot              Reboot automatically after installation
   --no-reboot           Do not prompt for reboot after installation
@@ -51,6 +54,7 @@ while [[ $# -gt 0 ]]; do
         --zygisk)       ZYGISK_ZIP="$2"; shift 2 ;;
         --integrity)    INTEGRITY_ZIP="$2"; shift 2 ;;
         --extra)        EXTRA_ZIPS+=("$2"); shift 2 ;;
+        --cleaner-only) CLEANER_ONLY=1; shift ;;
         -s|--serial)    ADB_SERIAL=(-s "$2"); shift 2 ;;
         --reboot)       AUTO_REBOOT="yes"; shift ;;
         --no-reboot)    AUTO_REBOOT="no"; shift ;;
@@ -85,39 +89,41 @@ find_first_zip() {
     done
 }
 
-if [[ -z "${ZYGISK_ZIP}" ]]; then
-    ZYGISK_ZIP="$(find_first_zip "${MODULES_DIR}" '*ZygiskNext*.zip' '*ReZygisk*.zip' '*zygisk*.zip')"
-fi
-if [[ -z "${INTEGRITY_ZIP}" ]]; then
-    INTEGRITY_ZIP="$(find_first_zip "${MODULES_DIR}" '*Integrity-Box*.zip' '*IntegrityBox*.zip' '*TrickyStore*.zip')"
-fi
+if [[ "${CLEANER_ONLY}" -eq 0 ]]; then
+    if [[ -z "${ZYGISK_ZIP}" ]]; then
+        ZYGISK_ZIP="$(find_first_zip "${MODULES_DIR}" '*ZygiskNext*.zip' '*ReZygisk*.zip' '*zygisk*.zip')"
+    fi
+    if [[ -z "${INTEGRITY_ZIP}" ]]; then
+        INTEGRITY_ZIP="$(find_first_zip "${MODULES_DIR}" '*Integrity-Box*.zip' '*IntegrityBox*.zip' '*TrickyStore*.zip')"
+    fi
 
-if [[ -z "${ZYGISK_ZIP}" ]]; then
-    log_err "找不到 ZygiskNext / ReZygisk 模組壓縮檔！"
-    log_err "請將您自行下載的 ZygiskNext-*.zip 或 ReZygisk-*.zip 放入 ${MODULES_DIR}/ 或使用 --zygisk <zip> 指定。"
-    exit 1
-fi
-if [[ ! -f "${ZYGISK_ZIP}" ]]; then
-    log_err "Zygisk 模組檔案不存在: ${ZYGISK_ZIP}"
-    exit 1
-fi
-
-if [[ -z "${INTEGRITY_ZIP}" ]]; then
-    log_err "找不到 Integrity-Box 模組壓縮檔！"
-    log_err "請將您自行下載的 Integrity-Box-*.zip 放入 ${MODULES_DIR}/ 或使用 --integrity <zip> 指定。"
-    exit 1
-fi
-if [[ ! -f "${INTEGRITY_ZIP}" ]]; then
-    log_err "Integrity-Box 模組檔案不存在: ${INTEGRITY_ZIP}"
-    exit 1
-fi
-
-for extra in "${EXTRA_ZIPS[@]}"; do
-    if [[ ! -f "${extra}" ]]; then
-        log_err "Extra 模組檔案不存在: ${extra}"
+    if [[ -z "${ZYGISK_ZIP}" ]]; then
+        log_err "找不到 ZygiskNext / ReZygisk 模組壓縮檔！"
+        log_err "請將您自行下載的 ZygiskNext-*.zip 或 ReZygisk-*.zip 放入 ${MODULES_DIR}/ 或使用 --zygisk <zip> 指定。"
         exit 1
     fi
-done
+    if [[ ! -f "${ZYGISK_ZIP}" ]]; then
+        log_err "Zygisk 模組檔案不存在: ${ZYGISK_ZIP}"
+        exit 1
+    fi
+
+    if [[ -z "${INTEGRITY_ZIP}" ]]; then
+        log_err "找不到 Integrity-Box 模組壓縮檔！"
+        log_err "請將您自行下載的 Integrity-Box-*.zip 放入 ${MODULES_DIR}/ 或使用 --integrity <zip> 指定。"
+        exit 1
+    fi
+    if [[ ! -f "${INTEGRITY_ZIP}" ]]; then
+        log_err "Integrity-Box 模組檔案不存在: ${INTEGRITY_ZIP}"
+        exit 1
+    fi
+
+    for extra in "${EXTRA_ZIPS[@]}"; do
+        if [[ ! -f "${extra}" ]]; then
+            log_err "Extra 模組檔案不存在: ${extra}"
+            exit 1
+        fi
+    done
+fi
 
 log_info "等待 ADB 裝置連線..."
 adb_cmd wait-for-device
@@ -160,19 +166,44 @@ install_module_zip() {
     log_ok "[${step_label}] 安裝完成: ${base_name}"
 }
 
-# Strict Dependency Order:
-# 1. ZygiskNext / ReZygisk FIRST
-install_module_zip "步驟 1/2 - Zygisk" "${ZYGISK_ZIP}"
+install_upgrade_cleaner() {
+    local cleaner_src=""
+    for cand in \
+        "${SCRIPT_DIR}/ksu_boot/nezha_upgrade_cleaner.sh" \
+        "${REPO_ROOT}/scripts/ksu_boot/nezha_upgrade_cleaner.sh"; do
+        if [[ -f "${cand}" ]]; then
+            cleaner_src="${cand}"
+            break
+        fi
+    done
+    if [[ -z "${cleaner_src}" ]]; then
+        log_warn "找不到 nezha_upgrade_cleaner.sh，跳過無痛升級自動清快取腳本安裝。"
+        return 0
+    fi
+    log_info "[無痛升級守護] 安裝首次開機快取自動清理腳本 -> /data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh"
+    adb_cmd push "${cleaner_src}" /data/local/tmp/nezha_upgrade_cleaner.sh >/dev/null
+    adb_cmd shell 'su -c "mkdir -p /data/adb/post-fs-data.d && cp -f /data/local/tmp/nezha_upgrade_cleaner.sh /data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh && chmod 0755 /data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh && getprop ro.build.version.incremental > /data/adb/nezha_last_build.ver && rm -f /data/local/tmp/nezha_upgrade_cleaner.sh"'
+    log_ok "[無痛升級守護] 安裝完成！未來跨版本免三清升級時將自動清理舊版系統快取。"
+}
 
-# 2. Integrity-Box SECOND
-install_module_zip "步驟 2/2 - Integrity-Box" "${INTEGRITY_ZIP}"
+if [[ "${CLEANER_ONLY}" -eq 0 ]]; then
+    # Strict Dependency Order:
+    # 1. ZygiskNext / ReZygisk FIRST
+    install_module_zip "步驟 1/2 - Zygisk" "${ZYGISK_ZIP}"
 
-# 3. Optional Extra Modules
-idx=1
-for extra in "${EXTRA_ZIPS[@]}"; do
-    install_module_zip "附加模組 #${idx}" "${extra}"
-    idx=$((idx + 1))
-done
+    # 2. Integrity-Box SECOND
+    install_module_zip "步驟 2/2 - Integrity-Box" "${INTEGRITY_ZIP}"
+
+    # 3. Optional Extra Modules
+    idx=1
+    for extra in "${EXTRA_ZIPS[@]}"; do
+        install_module_zip "附加模組 #${idx}" "${extra}"
+        idx=$((idx + 1))
+    done
+fi
+
+# 4. Install dirty-upgrade first-boot cache cleaner into /data/adb/post-fs-data.d/
+install_upgrade_cleaner
 
 echo ""
 log_info "目前 KernelSU 已安裝模組清單："

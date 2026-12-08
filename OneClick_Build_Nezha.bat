@@ -148,8 +148,8 @@ set "OUT_WSL=%REPO_WSL%/out/nezha_%BUILD_TS%"
 set "OUT_WIN=%REPO_WIN%\out\nezha_%BUILD_TS%"
 set "WORK_WSL=/tmp/nezha_work_%BUILD_TS%"
 
-:: 確保腳本為 LF 換行並具備執行權限，缺少工具時自動安裝
-wsl bash -lc "set -e; cd '%REPO_WSL%'; chmod +x build_rom.sh flash_rom.sh scripts/*.sh scripts/hooks/*.sh app/build_apk.sh 2>/dev/null || true; if [ ! -s tools/baksmali.jar ] || [ ! -s tools/smali.jar ] || [ ! -x tools/ksud ] || [ ! -x tools/payload-dumper-go ]; then echo '[WSL] 首次執行：自動下載 baksmali / smali / ksud / payload-dumper-go...'; AUTO_INSTALL=1 ./scripts/setup_tools.sh; fi; NEED_APT=0; for cmd in mkfs.erofs fsck.erofs simg2img java python3 unzip zip; do command -v \$cmd >/dev/null 2>&1 || NEED_APT=1; done; if [ \$NEED_APT -eq 1 ]; then echo '[WSL] 偵測到缺少系統封裝套件，將透過 sudo apt-get 安裝（可能需要輸入 Ubuntu 密碼）...'; ./scripts/setup_tools.sh --install-apt; fi; ./build_rom.sh --input '%ROM_WSL%' --region '%REGION_ARG%' --work-dir '%WORK_WSL%' --output '%OUT_WSL%' %EXTRA_FLAGS%"
+:: 確保腳本為 LF 換行並具備執行權限，缺少工具時自動安裝（含 lpmake / lpunpack / extract.erofs）
+wsl bash -lc "set -e; cd '%REPO_WSL%'; chmod +x build_rom.sh flash_rom.sh scripts/*.sh scripts/hooks/*.sh scripts/ksu_boot/*.sh app/build_apk.sh 2>/dev/null || true; if [ ! -s tools/baksmali.jar ] || [ ! -s tools/smali.jar ] || [ ! -x tools/ksud ] || [ ! -x tools/payload-dumper-go ] || [ ! -x tools/lpmake ] || [ ! -x tools/lpunpack ]; then echo '[WSL] 首次執行：自動下載 baksmali / smali / ksud / payload-dumper-go / extract.erofs / lpmake / lpunpack...'; AUTO_INSTALL=1 ./scripts/setup_tools.sh; fi; NEED_APT=0; for cmd in simg2img java python3 unzip zip; do command -v \$cmd >/dev/null 2>&1 || NEED_APT=1; done; if [ ! -x tools/mkfs.erofs ] && ! command -v mkfs.erofs >/dev/null 2>&1; then NEED_APT=1; fi; if [ \$NEED_APT -eq 1 ]; then echo '[WSL] 偵測到缺少系統封裝套件，將透過 sudo apt-get 安裝（可能需要輸入 Ubuntu 密碼）...'; ./scripts/setup_tools.sh --install-apt; fi; ./build_rom.sh --input '%ROM_WSL%' --region '%REGION_ARG%' --work-dir '%WORK_WSL%' --output '%OUT_WSL%' %EXTRA_FLAGS%"
 
 if errorlevel 1 (
     echo.

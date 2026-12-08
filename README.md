@@ -80,8 +80,18 @@ nezha-rom-kitchen/
 
 1. 下載本倉庫並解壓縮。
 2. 直接將小米 17 Ultra (`nezha`) 官方線刷包（`.tgz`）或卡刷包（`.zip`）**拖曳到 `OneClick_Build_Nezha.bat` 上**（或放入 `input\` 資料夾後雙擊 `OneClick_Build_Nezha.bat`）。
-3. 腳本將自動透過 WSL2 下載工具鏈並完成所有優化，完成後會自動打開輸出資料夾 `out\nezha_<時間>\`。
-4. 手機進入 Fastboot 後雙擊輸出資料夾內的 **`flash_rom.bat`** 安全線刷；開機後雙擊 **`install_ksu_modules.bat`** 依序安裝自備的 ZygiskNext/ReZygisk 與 Integrity-Box。
+3. 腳本將自動透過 WSL2 下載完整工具鏈（含 `baksmali`/`smali`/`ksud`/`payload-dumper-go`/`extract.erofs`/`lpmake`/`lpunpack`）並完成所有優化，完成後自動開啟輸出資料夾 `out\nezha_<時間>\`。
+4. 手機進入 Fastboot 後雙擊輸出資料夾內的 **`flash_rom.bat`** 安全線刷；**首次刷入**開機後雙擊 **`install_ksu_modules.bat`** 依序安裝 ZygiskNext/ReZygisk、Integrity-Box 及「無痛升級自動清快取守護腳本」。
+
+### 日後有新版 HyperOS 時的「無痛免三清升級」流程
+
+1. 直接把新版官方 `.tgz` / `.zip` 丟給 `OneClick_Build_Nezha.bat`（或執行 `./build_rom.sh`）。
+   - 若想固定保留特定內建 App，可複製 `config/keep_custom.list.example` 為 `config/keep_custom.list`（不會被 `git pull` 覆蓋）。
+2. 手機進 Fastboot 執行新版輸出資料夾內的 **`flash_rom.bat`**（選預設 `[1] 無痛保留資料升級`）或 **`./flash_rom.sh`**：
+   - 自動驗證機型 `nezha`、Bootloader 解鎖、**小米 ARB 防回滾版本**。
+   - 自動取消殘留的 Virtual A/B 官方 OTA 快照（`snapshot-update cancel`）。
+   - 自動同步刷入新版底層韌體（`vendor_boot`/`dtbo`/`modem`/`dsp`/`tz`/`xbl` 等）＋ 新版 KernelSU `init_boot` ＋ `super.img`，**絕不碰 `userdata`/`metadata`/`persist`**。
+3. 升級後首次開機，`/data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh` 會自動清除舊版系統 `package_cache` 與 `resource-cache`，**全部 App、聊天紀錄、哪吒控制台開關與 Zygisk / Integrity-Box 模組無縫延續，免三清、免重裝模組**！
 
 ---
 

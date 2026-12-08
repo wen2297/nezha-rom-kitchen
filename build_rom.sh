@@ -248,6 +248,13 @@ if [[ "${INPUT_EXT}" == "tgz" ]]; then
     log_info "Step 1: Extracting Fastboot .tgz archive..."
     tar -xzf "${INPUT_ROM}" -C "${WORK_DIR}/raw_rom"
 
+    # Extract Xiaomi Anti-Rollback version (CURRENT_ANTI_VER) if present in stock flash scripts
+    ANTI_VER="$("${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" extract-anti --raw-rom-dir "${WORK_DIR}/raw_rom" || true)"
+    if [[ -n "${ANTI_VER}" ]]; then
+        echo "${ANTI_VER}" > "${OUT_DIR}/anti_ver.txt"
+        log_ok "Captured stock Xiaomi Anti-Rollback (ARB) version: ${ANTI_VER}"
+    fi
+
     IMAGES_SRC="$(find "${WORK_DIR}/raw_rom" -type d -name images | head -n 1 || true)"
     if [[ -z "${IMAGES_SRC}" ]]; then
         log_err "Could not locate images/ directory inside .tgz archive."
@@ -394,13 +401,17 @@ if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
     fi
     log_info "Step 3: Debloating using ${DEBLOAT_LIST} via aapt2..."
 
-    # Load target package names into associative array
+    # Compute effective debloat set: (base U debloat_custom) - keep_custom
+    CUSTOM_DEBLOAT="${CONFIG_DIR}/debloat_custom.list"
+    CUSTOM_KEEP="${CONFIG_DIR}/keep_custom.list"
+    RESOLVE_ARGS=(--base "${DEBLOAT_LIST}")
+    [[ -f "${CUSTOM_DEBLOAT}" ]] && RESOLVE_ARGS+=(--custom-debloat "${CUSTOM_DEBLOAT}") && log_info "  + Merging custom debloat list: ${CUSTOM_DEBLOAT}"
+    [[ -f "${CUSTOM_KEEP}" ]] && RESOLVE_ARGS+=(--custom-keep "${CUSTOM_KEEP}") && log_info "  - Protecting custom keep whitelist: ${CUSTOM_KEEP}"
+
     declare -A DEBLOAT_SET=()
-    while IFS= read -r line; do
-        line="${line%%#*}"
-        line="$(echo "${line}" | xargs)"
-        [[ -n "${line}" ]] && DEBLOAT_SET["${line}"]=1
-    done < "${DEBLOAT_LIST}"
+    while IFS= read -r pkg; do
+        [[ -n "${pkg}" ]] && DEBLOAT_SET["${pkg}"]=1
+    done < <("${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" resolve-debloat "${RESOLVE_ARGS[@]}")
 
     for part in "${MODIFIABLE_PARTITIONS[@]}"; do
         part_root="${WORK_DIR}/extracted/${part}"
@@ -572,57 +583,15 @@ fi
 # ==============================================================================
 generate_fs_metadata() {
     local part="$1"
-    local root_dir="$2"
+    local _root_dir="$2"
     local fs_cfg="$3"
     local file_ctx="$4"
 
-    "${PYTHON3_BIN}" - "${part}" "${root_dir}" "${fs_cfg}" "${file_ctx}" << 'PYEOF'
-import os
-import re
-import sys
-from pathlib import Path
-
-part, root_str, fs_cfg_str, file_ctx_str = sys.argv[1:5]
-root = Path(root_str)
-mount_prefix = "" if part == "system" else f"{part}"
-
-fs_lines = []
-ctx_lines = [f"/{re.escape(part)}(/.*)? u:object_r:system_file:s0"]
-
-if part == "system":
-    fs_lines.append("/ 0 0 0755")
-    ctx_lines = [
-        "/ u:object_r:rootfs:s0",
-        "/system(/.*)? u:object_r:system_file:s0",
-        "/system/bin(/.*)? u:object_r:system_file:s0",
-        "/system/framework(/.*)? u:object_r:system_file:s0",
-    ]
-else:
-    fs_lines.append(f"/{part} 0 0 0755")
-
-for dirpath, dirnames, filenames in os.walk(root):
-    rel_dir = Path(dirpath).relative_to(root)
-    for name in sorted(dirnames):
-        p = Path(dirpath) / name
-        rel = (rel_dir / name).as_posix().lstrip("./")
-        full = f"{mount_prefix}/{rel}".lstrip("/")
-        mode = oct(p.lstat().st_mode & 0o7777)[2:].zfill(4)
-        fs_lines.append(f"{full} 0 0 {mode}")
-    for name in sorted(filenames):
-        p = Path(dirpath) / name
-        rel = (rel_dir / name).as_posix().lstrip("./")
-        full = f"{mount_prefix}/{rel}".lstrip("/")
-        st = p.lstat()
-        mode = oct(st.st_mode & 0o7777)[2:].zfill(4)
-        if os.path.islink(p):
-            target = os.readlink(p)
-            fs_lines.append(f"{full} 0 0 0644 {target}")
-        else:
-            fs_lines.append(f"{full} 0 0 {mode}")
-
-Path(fs_cfg_str).write_text("\n".join(fs_lines) + "\n", encoding="utf-8")
-Path(file_ctx_str).write_text("\n".join(ctx_lines) + "\n", encoding="utf-8")
-PYEOF
+    "${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" gen-erofs-meta \
+        --extracted-root "${WORK_DIR}/extracted" \
+        --part "${part}" \
+        --fs-config "${fs_cfg}" \
+        --file-contexts "${file_ctx}"
 }
 
 log_info "Step 8: Repacking modified EROFS partitions..."
@@ -715,6 +684,11 @@ cp -a "${SCRIPTS_DIR}/install_ksu_modules.sh" "${OUT_DIR}/install_ksu_modules.sh
 chmod +x "${OUT_DIR}/install_ksu_modules.sh"
 [[ -f "${REPO_ROOT}/flash_rom.bat" ]] && cp -a "${REPO_ROOT}/flash_rom.bat" "${OUT_DIR}/flash_rom.bat"
 [[ -f "${REPO_ROOT}/install_ksu_modules.bat" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.bat" "${OUT_DIR}/install_ksu_modules.bat"
+if [[ -f "${SCRIPTS_DIR}/ksu_boot/nezha_upgrade_cleaner.sh" ]]; then
+    mkdir -p "${OUT_DIR}/ksu_boot"
+    cp -a "${SCRIPTS_DIR}/ksu_boot/nezha_upgrade_cleaner.sh" "${OUT_DIR}/ksu_boot/nezha_upgrade_cleaner.sh"
+    chmod +x "${OUT_DIR}/ksu_boot/nezha_upgrade_cleaner.sh"
+fi
 [[ -f "${DEBLOAT_REPORT}" ]] && cp -a "${DEBLOAT_REPORT}" "${OUT_DIR}/debloat_report.txt"
 
 cat > "${OUT_DIR}/BUILD_INFO.txt" << EOF
