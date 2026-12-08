@@ -268,6 +268,29 @@ def test_patch_signing_details():
     assert patched2 == patched
 
 
+def test_single_line_param_followed_by_method_annotation():
+    smali = """\
+.class public final Landroid/content/pm/SigningDetails;
+.super Ljava/lang/Object;
+
+.method public checkCapability(Landroid/content/pm/SigningDetails;I)Z
+    .locals 1
+    .param p1, "other"    # Landroid/content/pm/SigningDetails;
+    .annotation runtime Landroid/annotation/SystemApi;
+    .end annotation
+
+    .prologue
+    .line 42
+    const/4 v0, 0x0
+    return v0
+.end method
+"""
+    patched, applied, skipped = pf.patch_signing_details_smali(smali)
+    assert applied == ["checkCapability(Landroid/content/pm/SigningDetails;I)Z"]
+    assert patched.index(".end annotation") < patched.index("# NEZHA_HOOK:signingDetails")
+    assert patched.index("# NEZHA_HOOK:signingDetails") < patched.index(".end method")
+
+
 # ==============================================================================
 # ART Cache Cleanup Tests
 # ==============================================================================

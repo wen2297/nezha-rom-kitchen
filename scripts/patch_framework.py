@@ -108,7 +108,8 @@ def _find_injection_index(method_lines: List[str]) -> Tuple[int, Optional[int], 
     """
     Locate:
       - injection_idx: line index inside method_lines right after .locals/.registers,
-        .param blocks, .annotation blocks, .prologue, and leading .line directives.
+        .param/.end param directives, .annotation/.end annotation blocks, .prologue,
+        and leading .line directives — ALWAYS strictly before `.end method`.
       - reg_directive_idx: line index of .locals or .registers directive (if any).
       - reg_directive_kind: 'locals' or 'registers' or None.
     """
@@ -116,24 +117,19 @@ def _find_injection_index(method_lines: List[str]) -> Tuple[int, Optional[int], 
     reg_kind: Optional[str] = None
 
     i = 1  # skip .method line
-    n = len(method_lines)
-    in_param = False
+    # Never advance onto or past the closing `.end method` line
+    end_limit = len(method_lines) - 1
     ann_depth = 0
 
-    while i < n:
+    while i < end_limit:
         stripped = method_lines[i].strip()
+        if stripped == ".end method":
+            break
         if ann_depth > 0:
             if stripped.startswith(".annotation "):
                 ann_depth += 1
             elif stripped == ".end annotation":
                 ann_depth -= 1
-            i += 1
-            continue
-        if in_param:
-            if stripped.startswith(".annotation "):
-                ann_depth += 1
-            elif stripped == ".end param":
-                in_param = False
             i += 1
             continue
 
@@ -150,21 +146,7 @@ def _find_injection_index(method_lines: List[str]) -> Tuple[int, Optional[int], 
             reg_kind = "registers"
             i += 1
             continue
-        if stripped.startswith(".param "):
-            # Look ahead past blank lines & comments to see if this .param has a body (.annotation / .end param)
-            j = i + 1
-            while j < n and (
-                method_lines[j].strip() == "" or method_lines[j].strip().startswith("#")
-            ):
-                j += 1
-            if j < n and (
-                method_lines[j].strip().startswith(".annotation ")
-                or method_lines[j].strip() == ".end param"
-            ):
-                in_param = True
-            i += 1
-            continue
-        if stripped == ".end param":
+        if stripped.startswith(".param ") or stripped == ".end param":
             i += 1
             continue
         if stripped.startswith(".annotation "):
