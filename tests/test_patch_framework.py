@@ -536,4 +536,20 @@ def test_flash_scripts_never_lock_bootloader_and_support_wipe_choice():
         assert "init_boot_stock.img" in text
 
 
+def test_windows_bat_safety_and_wsl_driver():
+    wsl_driver = REPO_ROOT / "scripts" / "wsl_oneclick.sh"
+    assert wsl_driver.is_file()
+    subprocess.check_call(["bash", "-n", str(wsl_driver)])
+
+    for fname in ("OneClick_Build_Nezha.bat", "flash_rom.bat", "install_ksu_modules.bat"):
+        raw = (REPO_ROOT / fname).read_bytes()
+        assert b"\r\n" in raw, f"{fname} must use CRLF line endings"
+        text = raw.decode("utf-8")
+        assert "EnableDelayedExpansion" not in text, (
+            f"{fname} should not use EnableDelayedExpansion to avoid '!' eating paths/args"
+        )
+        assert "bash -lc" not in text, f"{fname} must delegate to scripts/wsl_oneclick.sh instead of inline bash"
+
+
+
 
