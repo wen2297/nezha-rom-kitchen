@@ -296,10 +296,12 @@ elif [[ -f "${IMAGES_DIR}/boot.img" ]]; then
 fi
 
 # ==============================================================================
-# Step 5: Flash Dynamic super.img
+# Step 5: Flash Dynamic super.img & Activate Slot A
 # ==============================================================================
 log_info "刷入動態分區 super.img（檔案較大，請勿拔除 USB 線）..."
 fb flash super "${SUPER_IMG}"
+log_info "切換作用中槽位至 a（對應 super.img 槽位）..."
+fb set_active a || true
 
 # ==============================================================================
 # Step 6: Optional Triple Wipe (clean mode only) & Reboot (NEVER LOCK BL)

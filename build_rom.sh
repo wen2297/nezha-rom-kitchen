@@ -631,24 +631,29 @@ for part in "${MODIFIABLE_PARTITIONS[@]}"; do
     mv -f "${out_img}" "${WORK_DIR}/partitions/${part}${SLOT_SUFFIX}.img"
 done
 
-log_info "Building dynamic super.img via lpmake..."
-LPMAKE_ARGS=(
-    --metadata-size "${SUPER_META_SIZE}"
-    --super-name super
-    --metadata-slots "${SUPER_META_SLOTS}"
-    --device "super:${SUPER_TOTAL_SIZE}"
-)
+log_info "Building Virtual A/B dynamic super.img via lpmake..."
 
-# Calculate total bytes of all dynamic partitions to size group cleanly
+# Determine base group name without _a/_b suffix (e.g. qti_dynamic_partitions)
+SUPER_GROUP_BASE="${SUPER_GROUP_NAME%_a}"
+SUPER_GROUP_BASE="${SUPER_GROUP_BASE%_b}"
+GROUP_A="${SUPER_GROUP_BASE}_a"
+GROUP_B="${SUPER_GROUP_BASE}_b"
+
+# Collect unique logical partition base names and map slot-A images
+declare -A PART_IMG_MAP=()
 TOTAL_PARTS_BYTES=0
-PARTITION_FILES=()
 for p_img in "${WORK_DIR}/partitions"/*.img; do
     [[ ! -f "${p_img}" ]] && continue
+    raw_name="$(basename "${p_img}" .img)"
+    # Skip empty *_b placeholders from stock lpunpack; we recreate clean _b entries
+    if [[ "${raw_name}" == *_b ]]; then
+        continue
+    fi
+    base_name="${raw_name%_a}"
     p_size="$(stat -c%s "${p_img}")"
-    # Align size to 4096 bytes
-    p_size=$(( (p_size + 4095) / 4096 * 4096 ))
-    TOTAL_PARTS_BYTES=$((TOTAL_PARTS_BYTES + p_size))
-    PARTITION_FILES+=("${p_img}")
+    p_size_aligned=$(( (p_size + 4095) / 4096 * 4096 ))
+    TOTAL_PARTS_BYTES=$((TOTAL_PARTS_BYTES + p_size_aligned))
+    PART_IMG_MAP["${base_name}"]="${p_img}"
 done
 
 # Ensure super_total_size can hold all partitions + metadata headroom (4 MiB)
@@ -656,31 +661,37 @@ MIN_SUPER_NEEDED=$(( TOTAL_PARTS_BYTES + 4194304 ))
 if (( MIN_SUPER_NEEDED > SUPER_TOTAL_SIZE )); then
     log_warn "Partition sum (${TOTAL_PARTS_BYTES}) exceeds super size (${SUPER_TOTAL_SIZE}); expanding super size."
     SUPER_TOTAL_SIZE=$(( (MIN_SUPER_NEEDED + 1048575) / 1048576 * 1048576 ))
-    LPMAKE_ARGS=(
-        --metadata-size "${SUPER_META_SIZE}"
-        --super-name super
-        --metadata-slots "${SUPER_META_SLOTS}"
-        --device "super:${SUPER_TOTAL_SIZE}"
-    )
 fi
 
 GROUP_MAX_SIZE=$(( SUPER_TOTAL_SIZE - 4194304 ))
-LPMAKE_ARGS+=(--group "${SUPER_GROUP_NAME}:${GROUP_MAX_SIZE}")
 
-for p_img in "${PARTITION_FILES[@]}"; do
-    p_name="$(basename "${p_img}" .img)"
+LPMAKE_ARGS=(
+    --metadata-size "${SUPER_META_SIZE}"
+    --super-name super
+    --metadata-slots "${SUPER_META_SLOTS}"
+    --virtual-ab
+    --device "super:${SUPER_TOTAL_SIZE}"
+    --group "${GROUP_A}:${GROUP_MAX_SIZE}"
+    --group "${GROUP_B}:${GROUP_MAX_SIZE}"
+)
+
+mapfile -t SORTED_PARTS < <(printf '%s\n' "${!PART_IMG_MAP[@]}" | sort)
+for base_name in "${SORTED_PARTS[@]}"; do
+    p_img="${PART_IMG_MAP[${base_name}]}"
     p_size="$(stat -c%s "${p_img}")"
+    p_size_aligned=$(( (p_size + 4095) / 4096 * 4096 ))
     if [[ "${p_size}" -gt 0 ]]; then
-        LPMAKE_ARGS+=(--partition "${p_name}:readonly:${p_size}:${SUPER_GROUP_NAME}")
-        LPMAKE_ARGS+=(--image "${p_name}=${p_img}")
+        LPMAKE_ARGS+=(--partition "${base_name}_a:readonly:${p_size_aligned}:${GROUP_A}")
+        LPMAKE_ARGS+=(--image "${base_name}_a=${p_img}")
     else
-        LPMAKE_ARGS+=(--partition "${p_name}:readonly:0:${SUPER_GROUP_NAME}")
+        LPMAKE_ARGS+=(--partition "${base_name}_a:readonly:0:${GROUP_A}")
     fi
+    LPMAKE_ARGS+=(--partition "${base_name}_b:readonly:0:${GROUP_B}")
 done
 
 LPMAKE_ARGS+=(--sparse --output "${OUT_DIR}/images/super.img")
 "${LPMAKE_BIN}" "${LPMAKE_ARGS[@]}"
-log_ok "Built sparse super.img -> ${OUT_DIR}/images/super.img ($(du -h "${OUT_DIR}/images/super.img" | awk '{print $1}'))"
+log_ok "Built Virtual A/B sparse super.img -> ${OUT_DIR}/images/super.img ($(du -h "${OUT_DIR}/images/super.img" | awk '{print $1}'))"
 
 # ==============================================================================
 # Step 9: Bundle Release Scripts & Checksums

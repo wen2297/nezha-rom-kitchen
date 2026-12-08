@@ -502,6 +502,29 @@ def test_merge_stock_selinux_file_contexts(tmp_path: Path):
     assert "/system_ext/priv-app/NezhaControl(/.*)? u:object_r:system_file:s0" in text
 
 
+def test_generate_fs_config_for_non_system_partition_and_symlinks(tmp_path: Path):
+    import selinux_merge as sm
+
+    part_root = tmp_path / "system_ext"
+    (part_root / "priv-app" / "NezhaControl").mkdir(parents=True)
+    apk = part_root / "priv-app" / "NezhaControl" / "NezhaControl.apk"
+    apk.write_bytes(b"apk")
+    link = part_root / "priv-app" / "NezhaControl" / "alias.apk"
+    link.symlink_to("NezhaControl.apk")
+
+    out_cfg = tmp_path / "system_ext_fs_config"
+    sm.generate_fs_config("system_ext", part_root, out_cfg)
+    lines = out_cfg.read_text(encoding="utf-8").splitlines()
+
+    assert lines[0] == "/ 0 0 0755"
+    assert lines[1] == "system_ext 0 0 0755"
+    assert "system_ext/priv-app/NezhaControl/NezhaControl.apk 0 0 0644" in lines
+    # Symlinks must have exactly 4 columns (no 5th target token that mkfs.erofs ignores)
+    assert "system_ext/priv-app/NezhaControl/alias.apk 0 0 0644" in lines
+    for line in lines:
+        assert len(line.split()) == 4
+
+
 def test_resolve_debloat_packages_with_custom_keep_and_extra(tmp_path: Path):
     import selinux_merge as sm
 

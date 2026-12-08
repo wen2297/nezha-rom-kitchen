@@ -94,9 +94,15 @@ def merge_file_contexts(
 
 
 def generate_fs_config(part: str, part_root: Path, out_fs_config: Path) -> int:
-    """Generate Android fs_config file for mkfs.erofs preserving permissions & symlinks."""
+    """
+    Generate Android canned_fs_config file for mkfs.erofs preserving permissions.
+    mkfs.erofs looks up '/' for the partition root regardless of --mount-point,
+    and expects 4 columns (<path> <uid> <gid> <mode>) without symlink target tokens.
+    """
     mount_prefix = "" if part == "system" else part
-    fs_lines: List[str] = ["/ 0 0 0755" if part == "system" else f"/{part} 0 0 0755"]
+    fs_lines: List[str] = ["/ 0 0 0755"]
+    if part != "system":
+        fs_lines.append(f"{part} 0 0 0755")
 
     for dirpath, dirnames, filenames in os.walk(part_root):
         rel_dir = Path(dirpath).relative_to(part_root)
@@ -111,11 +117,10 @@ def generate_fs_config(part: str, part_root: Path, out_fs_config: Path) -> int:
             rel = (rel_dir / name).as_posix().lstrip("./")
             full = f"{mount_prefix}/{rel}".lstrip("/")
             st = p.lstat()
-            mode = oct(st.st_mode & 0o7777)[2:].zfill(4)
             if os.path.islink(p):
-                target = os.readlink(p)
-                fs_lines.append(f"{full} 0 0 0644 {target}")
+                fs_lines.append(f"{full} 0 0 0644")
             else:
+                mode = oct(st.st_mode & 0o7777)[2:].zfill(4)
                 fs_lines.append(f"{full} 0 0 {mode}")
 
     out_fs_config.parent.mkdir(parents=True, exist_ok=True)

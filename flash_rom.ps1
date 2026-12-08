@@ -205,6 +205,8 @@ foreach ($part in $fwParts) {
 Write-Host ""
 Write-Host "[步驟 4/4] 刷入動態分區 super.img（檔案較大，請勿拔除傳輸線）..." -ForegroundColor Cyan
 Invoke-Fb @("flash", "super", $superImg)
+Write-Host "[槽位] 切換作用中槽位至 a（對應 super.img 槽位）..." -ForegroundColor Cyan
+Invoke-Fb @("set_active", "a") -AllowFail
 
 if ($doWipe) {
     Write-Host ""
