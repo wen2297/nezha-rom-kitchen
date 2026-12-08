@@ -524,8 +524,8 @@ def test_dirty_upgrade_cache_cleaner_script_syntax():
 
 def test_flash_scripts_never_lock_bootloader_and_support_wipe_choice():
     forbidden_lock_cmds = ("oem lock", "flashing lock", "flashing lock_critical")
-    for fname in ("flash_rom.sh", "flash_rom.bat"):
-        text = (REPO_ROOT / fname).read_text(encoding="utf-8")
+    for fname in ("flash_rom.sh", "flash_rom.ps1"):
+        text = (REPO_ROOT / fname).read_text(encoding="utf-8-sig")
         low = text.lower()
         for bad in forbidden_lock_cmds:
             assert bad not in low, f"Dangerous bootloader lock command '{bad}' found in {fname}!"
@@ -541,14 +541,20 @@ def test_windows_bat_safety_and_wsl_driver():
     assert wsl_driver.is_file()
     subprocess.check_call(["bash", "-n", str(wsl_driver)])
 
+    # All .bat launchers must be 100% pure ASCII + CRLF (completely immune to cmd.exe UTF-8 bugs)
     for fname in ("OneClick_Build_Nezha.bat", "flash_rom.bat", "install_ksu_modules.bat"):
         raw = (REPO_ROOT / fname).read_bytes()
         assert b"\r\n" in raw, f"{fname} must use CRLF line endings"
-        text = raw.decode("utf-8")
-        assert "EnableDelayedExpansion" not in text, (
-            f"{fname} should not use EnableDelayedExpansion to avoid '!' eating paths/args"
-        )
-        assert "bash -lc" not in text, f"{fname} must delegate to scripts/wsl_oneclick.sh instead of inline bash"
+        assert all(b < 128 for b in raw), f"{fname} must be pure ASCII to prevent cmd.exe UTF-8 seek corruption"
+        text = raw.decode("ascii")
+        assert "powershell.exe" in text
+
+    # All .ps1 drivers must have UTF-8 BOM + CRLF for flawless Windows PowerShell 5.1 CJK rendering
+    for fname in ("scripts/OneClick_Build_Nezha.ps1", "flash_rom.ps1", "install_ksu_modules.ps1"):
+        raw = (REPO_ROOT / fname).read_bytes()
+        assert raw.startswith(b"\xef\xbb\xbf"), f"{fname} must include UTF-8 BOM for PowerShell 5.1"
+        assert b"\r\n" in raw, f"{fname} must use CRLF line endings"
+
 
 
 
