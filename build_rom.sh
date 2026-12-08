@@ -460,7 +460,7 @@ if [[ "${SKIP_FRAMEWORK}" -eq 0 ]]; then
             --system-root "${SYS_ROOT}" \
             --hooks-dex "${NEZHA_HOOKS_DEX}" \
             --tools-dir "${TOOLS_DIR}" \
-            --api-level 36
+            --api-level 35
         log_ok "Framework & services patched and stale ART oat/vdex caches cleared."
     else
         log_warn "Extracted system partition not found; skipping framework patch."

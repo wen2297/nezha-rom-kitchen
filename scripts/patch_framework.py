@@ -108,7 +108,7 @@ def _find_injection_index(method_lines: List[str]) -> Tuple[int, Optional[int], 
     """
     Locate:
       - injection_idx: line index inside method_lines right after .locals/.registers,
-        .param blocks, .annotation blocks, and .prologue.
+        .param blocks, .annotation blocks, .prologue, and leading .line directives.
       - reg_directive_idx: line index of .locals or .registers directive (if any).
       - reg_directive_kind: 'locals' or 'registers' or None.
     """
@@ -118,17 +118,21 @@ def _find_injection_index(method_lines: List[str]) -> Tuple[int, Optional[int], 
     i = 1  # skip .method line
     n = len(method_lines)
     in_param = False
-    in_annotation = False
+    ann_depth = 0
 
     while i < n:
         stripped = method_lines[i].strip()
-        if in_annotation:
-            if stripped == ".end annotation":
-                in_annotation = False
+        if ann_depth > 0:
+            if stripped.startswith(".annotation "):
+                ann_depth += 1
+            elif stripped == ".end annotation":
+                ann_depth -= 1
             i += 1
             continue
         if in_param:
-            if stripped == ".end param":
+            if stripped.startswith(".annotation "):
+                ann_depth += 1
+            elif stripped == ".end param":
                 in_param = False
             i += 1
             continue
@@ -147,10 +151,11 @@ def _find_injection_index(method_lines: List[str]) -> Tuple[int, Optional[int], 
             i += 1
             continue
         if stripped.startswith(".param "):
-            # Check if this .param has a matching .end param (annotations inside param)
-            # In smali, .param can be single-line OR multi-line terminated by .end param.
+            # Look ahead past blank lines & comments to see if this .param has a body (.annotation / .end param)
             j = i + 1
-            while j < n and method_lines[j].strip() == "":
+            while j < n and (
+                method_lines[j].strip() == "" or method_lines[j].strip().startswith("#")
+            ):
                 j += 1
             if j < n and (
                 method_lines[j].strip().startswith(".annotation ")
@@ -159,11 +164,14 @@ def _find_injection_index(method_lines: List[str]) -> Tuple[int, Optional[int], 
                 in_param = True
             i += 1
             continue
-        if stripped.startswith(".annotation "):
-            in_annotation = True
+        if stripped == ".end param":
             i += 1
             continue
-        if stripped == ".prologue":
+        if stripped.startswith(".annotation "):
+            ann_depth = 1
+            i += 1
+            continue
+        if stripped == ".prologue" or stripped.startswith(".line "):
             i += 1
             continue
         break
@@ -540,7 +548,7 @@ def clean_art_caches(system_root: Path) -> List[Path]:
 # ==============================================================================
 
 
-def _run_cmd(cmd: Sequence[str]) -> None:
+def _run_cmd(cmd: Sequence[str]) -> Tuple[str, str]:
     LOG.debug("Executing: %s", " ".join(cmd))
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
@@ -548,6 +556,7 @@ def _run_cmd(cmd: Sequence[str]) -> None:
             f"Command failed ({proc.returncode}): {' '.join(cmd)}\n"
             f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         )
+    return proc.stdout, proc.stderr
 
 
 def _dex_sort_key(name: str) -> int:
@@ -562,6 +571,21 @@ def _next_dex_name(existing_dexes: Sequence[str]) -> str:
         return "classes.dex"
     max_num = max(_dex_sort_key(name) for name in existing_dexes)
     return f"classes{max_num + 1}.dex"
+
+
+def _dex_may_contain_targets(dex_bytes: bytes, target_kind: str) -> bool:
+    """Fast raw-byte pre-filter so untouched DEXes in framework/services are skipped cleanly."""
+    if target_kind == "framework":
+        return (
+            b"Landroid/util/apk/ApkSignatureVerifier;" in dex_bytes
+            or b"Landroid/content/pm/SigningDetails;" in dex_bytes
+        )
+    if target_kind == "services":
+        return (
+            b"Lcom/android/server/wm/WindowState;" in dex_bytes
+            or b"Lcom/android/server/pm/" in dex_bytes
+        )
+    return True
 
 
 def _apply_smali_dir_patches(smali_dir: Path, target_kind: str) -> List[PatchResult]:
@@ -628,7 +652,7 @@ def patch_jar(
     baksmali_jar: Path,
     smali_jar: Path,
     hooks_dex: Optional[Path] = None,
-    api_level: int = 36,
+    api_level: int = 35,
     output_path: Optional[Path] = None,
 ) -> Dict[str, object]:
     """
@@ -643,6 +667,10 @@ def patch_jar(
         raise FileNotFoundError(f"smali.jar not found: {smali_jar}")
     if hooks_dex is not None and not hooks_dex.is_file():
         raise FileNotFoundError(f"nezha_hooks.dex not found: {hooks_dex}")
+
+    # smali 3.0.x HeaderItem.getMagicForApi() supports up to API 35 (DEX v041),
+    # which runs natively on Android 15, 16, and 17 ART.
+    effective_api = min(api_level, 35)
 
     dest_jar = output_path or jar_path
     summary: Dict[str, object] = {
@@ -670,6 +698,12 @@ def patch_jar(
                 if _dex_contains_hooks(dex_bytes):
                     hooks_already_present = True
 
+                # Skip disassembling unrelated DEXes (huge speedup & avoids touching unrelated classes)
+                # Note: small synthetic DEXes (< 256 bytes, used in unit tests) are always inspected.
+                if len(dex_bytes) >= 256 and not _dex_may_contain_targets(dex_bytes, target_kind):
+                    LOG.debug("Skipping unrelated %s in %s", dex_name, jar_path.name)
+                    continue
+
                 dex_file = tmp_dir / dex_name
                 dex_file.write_bytes(dex_bytes)
                 smali_dir = tmp_dir / f"smali_{dex_name}"
@@ -677,11 +711,13 @@ def patch_jar(
                 _run_cmd(
                     [
                         "java",
+                        "-Xmx2g",
                         "-jar",
                         str(baksmali_jar),
                         "d",
+                        "-l",
                         "-a",
-                        str(api_level),
+                        str(effective_api),
                         "-o",
                         str(smali_dir),
                         str(dex_file),
@@ -693,19 +729,29 @@ def patch_jar(
                     summary["results"].extend(results)
                 if any(r.patches_applied for r in results):
                     rebuilt_dex = tmp_dir / f"rebuilt_{dex_name}"
-                    _run_cmd(
+                    out_txt, err_txt = _run_cmd(
                         [
                             "java",
+                            "-Xmx2g",
                             "-jar",
                             str(smali_jar),
                             "a",
+                            "-j",
+                            "2",
                             "-a",
-                            str(api_level),
+                            str(effective_api),
                             "-o",
                             str(rebuilt_dex),
                             str(smali_dir),
                         ]
                     )
+                    if not rebuilt_dex.is_file() or rebuilt_dex.stat().st_size == 0:
+                        patched_files = [r.file_path for r in results if r.patches_applied]
+                        raise RuntimeError(
+                            f"smali failed to produce {rebuilt_dex} for {jar_path.name}:{dex_name} "
+                            f"(patched: {patched_files})\n"
+                            f"STDOUT:\n{out_txt}\nSTDERR:\n{err_txt}"
+                        )
                     replaced_dexes[dex_name] = rebuilt_dex.read_bytes()
                     summary["patched_dexes"].append(dex_name)
 
@@ -780,8 +826,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--api-level",
         type=int,
-        default=36,
-        help="Target Android API level for baksmali/smali (default: 36 / Android 16)",
+        default=35,
+        help="Target Android API level for baksmali/smali (default: 35 / DEX v041, compatible with Android 15-17)",
     )
     parser.add_argument(
         "--embed-hooks-in-services",

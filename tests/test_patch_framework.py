@@ -397,6 +397,7 @@ def test_patch_jar_injects_hooks_dex_and_patches_smali(tmp_path: Path, monkeypat
             sd = (in_dir / "android/content/pm/SigningDetails.smali").read_text(encoding="utf-8")
             assert "Lcom/nezha/hooks/NezhaHooks;->isAllowSigMismatch()Z" in sd
             out_dex.write_bytes(b"dex\n039\x00rebuilt_classes2")
+        return "", ""
 
     monkeypatch.setattr(pf, "_run_cmd", fake_run_cmd)
 
