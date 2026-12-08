@@ -1,0 +1,875 @@
+#!/usr/bin/env python3
+"""
+Nezha ROM Kitchen - HyperOS 3/4 (Android 16) Framework & Services Patcher.
+
+Patches:
+  1. services.jar:
+     - com/android/server/wm/WindowState.smali -> isSecureLocked()Z
+       (unlock FLAG_SECURE via NezhaHooks.shouldBypassSecureFlag)
+     - com/android/server/pm/* (PackageManagerServiceUtils / InstallPackageHelper / PreparePackageHelper):
+       * checkDowngrade(...)V -> NezhaHooks.isAllowDowngrade()
+       * verifySignatures(...)Z|V -> NezhaHooks.isDisableSigVerify()
+       * compareSignatures*(...)I -> NezhaHooks.isAllowSigMismatch()
+  2. framework.jar:
+     - android/util/apk/ApkSignatureVerifier.smali:
+       * getMinimumSignatureSchemeVersionForTargetSdk(I)I -> NezhaHooks.isDisableSigVerify()
+       * verifySignatures / verifyV3AndBelowSignatures / verifyV3Scheme /
+         verifyV2Scheme / verifyV1Scheme / verifyV4Signature (boolean verifyFull -> false)
+     - android/content/pm/SigningDetails.smali:
+       * checkCapability(...)Z, checkCapabilityRecover(...)Z,
+         hasAncestorOrSelf(...)Z, signaturesMatchExactly(...)Z -> NezhaHooks.isAllowSigMismatch()
+  3. Injects scripts/hooks/nezha_hooks.dex (com.nezha.hooks.NezhaHooks) into bootclasspath
+     (framework.jar) without touching unrelated DEX files.
+  4. Cleans stale ART oat/vdex/art precompiled caches so Android boots cleanly with patched bytecode.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import logging
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence, Tuple
+
+LOG = logging.getLogger("nezha.patch_framework")
+
+HOOK_CLASS = "Lcom/nezha/hooks/NezhaHooks;"
+MARKER_PREFIX = "# NEZHA_HOOK:"
+
+
+@dataclasses.dataclass
+class PatchResult:
+    file_path: str
+    patches_applied: List[str] = dataclasses.field(default_factory=list)
+    already_patched: List[str] = dataclasses.field(default_factory=list)
+
+
+METHOD_HEADER_RE = re.compile(
+    r"^\.method\s+(?P<access>[^\n]*?)\s*(?P<name>[A-Za-z0-9_$<>-]+)\((?P<params>[^)]*)\)(?P<ret>\S+)\s*$"
+)
+LOCALS_RE = re.compile(r"^(\s*\.locals\s+)(\d+)(\s*)$")
+REGISTERS_RE = re.compile(r"^(\s*\.registers\s+)(\d+)(\s*)$")
+
+
+def parse_param_types(params_desc: str) -> List[str]:
+    """Parse Dalvik method parameter descriptor into a list of individual type tokens."""
+    tokens: List[str] = []
+    i = 0
+    n = len(params_desc)
+    while i < n:
+        start = i
+        while i < n and params_desc[i] == "[":
+            i += 1
+        if i >= n:
+            break
+        ch = params_desc[i]
+        if ch == "L":
+            end = params_desc.find(";", i)
+            if end < 0:
+                break
+            i = end + 1
+        else:
+            i += 1
+        tokens.append(params_desc[start:i])
+    return tokens
+
+
+def compute_param_register_count(access_flags: str, params_desc: str) -> int:
+    """Return total Dalvik parameter register slots (including 'this' for non-static methods)."""
+    flags = set(access_flags.split())
+    count = 0 if "static" in flags else 1
+    for t in parse_param_types(params_desc):
+        count += 2 if t in ("J", "D") else 1
+    return count
+
+
+def find_last_boolean_param_register(access_flags: str, params_desc: str) -> Optional[str]:
+    """Find the pN register name of the last boolean ('Z') parameter in a method."""
+    flags = set(access_flags.split())
+    reg_idx = 0 if "static" in flags else 1
+    last_bool_reg: Optional[int] = None
+    for t in parse_param_types(params_desc):
+        if t == "Z":
+            last_bool_reg = reg_idx
+        reg_idx += 2 if t in ("J", "D") else 1
+    if last_bool_reg is None:
+        return None
+    return f"p{last_bool_reg}"
+
+
+def _find_injection_index(method_lines: List[str]) -> Tuple[int, Optional[int], Optional[str]]:
+    """
+    Locate:
+      - injection_idx: line index inside method_lines right after .locals/.registers,
+        .param blocks, .annotation blocks, and .prologue.
+      - reg_directive_idx: line index of .locals or .registers directive (if any).
+      - reg_directive_kind: 'locals' or 'registers' or None.
+    """
+    reg_idx: Optional[int] = None
+    reg_kind: Optional[str] = None
+
+    i = 1  # skip .method line
+    n = len(method_lines)
+    in_param = False
+    in_annotation = False
+
+    while i < n:
+        stripped = method_lines[i].strip()
+        if in_annotation:
+            if stripped == ".end annotation":
+                in_annotation = False
+            i += 1
+            continue
+        if in_param:
+            if stripped == ".end param":
+                in_param = False
+            i += 1
+            continue
+
+        if stripped == "" or stripped.startswith("#"):
+            i += 1
+            continue
+        if LOCALS_RE.match(method_lines[i]):
+            reg_idx = i
+            reg_kind = "locals"
+            i += 1
+            continue
+        if REGISTERS_RE.match(method_lines[i]):
+            reg_idx = i
+            reg_kind = "registers"
+            i += 1
+            continue
+        if stripped.startswith(".param "):
+            # Check if this .param has a matching .end param (annotations inside param)
+            # In smali, .param can be single-line OR multi-line terminated by .end param.
+            j = i + 1
+            while j < n and method_lines[j].strip() == "":
+                j += 1
+            if j < n and (
+                method_lines[j].strip().startswith(".annotation ")
+                or method_lines[j].strip() == ".end param"
+            ):
+                in_param = True
+            i += 1
+            continue
+        if stripped.startswith(".annotation "):
+            in_annotation = True
+            i += 1
+            continue
+        if stripped == ".prologue":
+            i += 1
+            continue
+        break
+
+    return i, reg_idx, reg_kind
+
+
+def _ensure_min_locals(
+    method_lines: List[str],
+    reg_idx: Optional[int],
+    reg_kind: Optional[str],
+    access_flags: str,
+    params_desc: str,
+    min_locals: int,
+) -> int:
+    """Ensure method has at least `min_locals` local registers. Returns delta in line count."""
+    if min_locals <= 0:
+        return 0
+    if reg_idx is not None and reg_kind == "locals":
+        m = LOCALS_RE.match(method_lines[reg_idx])
+        assert m is not None
+        current = int(m.group(2))
+        if current < min_locals:
+            method_lines[reg_idx] = f"{m.group(1)}{min_locals}{m.group(3)}"
+        return 0
+    if reg_idx is not None and reg_kind == "registers":
+        m = REGISTERS_RE.match(method_lines[reg_idx])
+        assert m is not None
+        current = int(m.group(2))
+        needed = compute_param_register_count(access_flags, params_desc) + min_locals
+        if current < needed:
+            method_lines[reg_idx] = f"{m.group(1)}{needed}{m.group(3)}"
+        return 0
+    # No .locals or .registers line existed (rare abstract/synthetic check already filters abstract)
+    method_lines.insert(1, f"    .locals {min_locals}")
+    return 1
+
+
+def inject_into_smali_methods(
+    smali_text: str,
+    matcher,
+    snippet_builder,
+    marker_tag: str,
+    min_locals: int = 1,
+) -> Tuple[str, List[str], List[str]]:
+    """
+    Scan a smali file for methods matching `matcher(name, params, ret, access)` and
+    inject smali instructions generated by `snippet_builder(name, params, ret, access)`.
+
+    Idempotent: skips methods already containing `# NEZHA_HOOK:<marker_tag>`.
+    """
+    lines = smali_text.splitlines()
+    out_lines: List[str] = []
+    applied: List[str] = []
+    skipped: List[str] = []
+
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        m = METHOD_HEADER_RE.match(line)
+        if not m:
+            out_lines.append(line)
+            i += 1
+            continue
+
+        # Collect entire method block up to .end method
+        method_block = [line]
+        i += 1
+        while i < n:
+            method_block.append(lines[i])
+            if lines[i].strip() == ".end method":
+                i += 1
+                break
+            i += 1
+
+        access = m.group("access").strip()
+        name = m.group("name")
+        params = m.group("params")
+        ret = m.group("ret")
+        sig = f"{name}({params}){ret}"
+
+        # Never patch abstract or native methods
+        access_tokens = set(access.split())
+        if "abstract" in access_tokens or "native" in access_tokens:
+            out_lines.extend(method_block)
+            continue
+
+        if matcher(name, params, ret, access):
+            marker = f"{MARKER_PREFIX}{marker_tag}"
+            if any(marker in ml for ml in method_block):
+                skipped.append(sig)
+                out_lines.extend(method_block)
+                continue
+
+            snippet = snippet_builder(name, params, ret, access)
+            if snippet:
+                inj_idx, reg_idx, reg_kind = _find_injection_index(method_block)
+                delta = _ensure_min_locals(
+                    method_block, reg_idx, reg_kind, access, params, min_locals
+                )
+                inj_idx += delta
+                injected_lines = [f"    {marker}"] + [f"    {s}" for s in snippet]
+                method_block = method_block[:inj_idx] + injected_lines + method_block[inj_idx:]
+                applied.append(sig)
+
+        out_lines.extend(method_block)
+
+    trailing_nl = "\n" if smali_text.endswith("\n") else ""
+    return "\n".join(out_lines) + trailing_nl, applied, skipped
+
+
+# ==============================================================================
+# Individual Smali Patch Definitions
+# ==============================================================================
+
+
+def patch_window_state_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """Patch WindowState.isSecureLocked()Z to consult NezhaHooks.shouldBypassSecureFlag."""
+
+    def matcher(name: str, params: str, ret: str, access: str) -> bool:
+        return name == "isSecureLocked" and params == "" and ret == "Z"
+
+    def builder(name: str, params: str, ret: str, access: str) -> List[str]:
+        return [
+            "invoke-virtual {p0}, Lcom/android/server/wm/WindowState;->getOwningPackage()Ljava/lang/String;",
+            "move-result-object v0",
+            f"invoke-static {{v0}}, {HOOK_CLASS}->shouldBypassSecureFlag(Ljava/lang/String;)Z",
+            "move-result v0",
+            "if-eqz v0, :nezha_orig_isSecureLocked",
+            "const/4 v0, 0x0",
+            "return v0",
+            ":nezha_orig_isSecureLocked",
+        ]
+
+    return inject_into_smali_methods(
+        smali_text, matcher, builder, marker_tag="isSecureLocked", min_locals=1
+    )
+
+
+def patch_pm_utils_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch PackageManagerServiceUtils / InstallPackageHelper / PreparePackageHelper:
+      - checkDowngrade(...)V
+      - verifySignatures(...)Z|V
+      - compareSignatures*(...)I
+    """
+    all_applied: List[str] = []
+    all_skipped: List[str] = []
+
+    # 1. checkDowngrade
+    smali_text, a1, s1 = inject_into_smali_methods(
+        smali_text,
+        matcher=lambda name, params, ret, access: name == "checkDowngrade" and ret == "V",
+        snippet_builder=lambda name, params, ret, access: [
+            f"invoke-static {{}}, {HOOK_CLASS}->isAllowDowngrade()Z",
+            "move-result v0",
+            "if-eqz v0, :nezha_orig_checkDowngrade",
+            "return-void",
+            ":nezha_orig_checkDowngrade",
+        ],
+        marker_tag="checkDowngrade",
+        min_locals=1,
+    )
+    all_applied.extend(a1)
+    all_skipped.extend(s1)
+
+    # 2. verifySignatures
+    def build_verify_sig(name: str, params: str, ret: str, access: str) -> List[str]:
+        if ret == "Z":
+            return [
+                f"invoke-static {{}}, {HOOK_CLASS}->isDisableSigVerify()Z",
+                "move-result v0",
+                "if-eqz v0, :nezha_orig_verifySignatures",
+                "const/4 v0, 0x0",
+                "return v0",
+                ":nezha_orig_verifySignatures",
+            ]
+        return [
+            f"invoke-static {{}}, {HOOK_CLASS}->isDisableSigVerify()Z",
+            "move-result v0",
+            "if-eqz v0, :nezha_orig_verifySignatures",
+            "return-void",
+            ":nezha_orig_verifySignatures",
+        ]
+
+    smali_text, a2, s2 = inject_into_smali_methods(
+        smali_text,
+        matcher=lambda name, params, ret, access: name == "verifySignatures" and ret in ("Z", "V"),
+        snippet_builder=build_verify_sig,
+        marker_tag="verifySignatures",
+        min_locals=1,
+    )
+    all_applied.extend(a2)
+    all_skipped.extend(s2)
+
+    # 3. compareSignatures / compareSignaturesCompat / compareSignaturesRecover
+    smali_text, a3, s3 = inject_into_smali_methods(
+        smali_text,
+        matcher=lambda name, params, ret, access: name in (
+            "compareSignatures",
+            "compareSignaturesCompat",
+            "compareSignaturesRecover",
+        )
+        and ret == "I",
+        snippet_builder=lambda name, params, ret, access: [
+            f"invoke-static {{}}, {HOOK_CLASS}->isAllowSigMismatch()Z",
+            "move-result v0",
+            "if-eqz v0, :nezha_orig_compareSignatures",
+            "const/4 v0, 0x0",
+            "return v0",
+            ":nezha_orig_compareSignatures",
+        ],
+        marker_tag="compareSignatures",
+        min_locals=1,
+    )
+    all_applied.extend(a3)
+    all_skipped.extend(s3)
+
+    return smali_text, all_applied, all_skipped
+
+
+def patch_apk_signature_verifier_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch android/util/apk/ApkSignatureVerifier.smali:
+      - getMinimumSignatureSchemeVersionForTargetSdk(I)I -> returns 1 (JAR/v1) when enabled
+      - verifySignatures / verifyV3AndBelowSignatures / verifyV3Scheme /
+        verifyV2Scheme / verifyV1Scheme / verifyV4Signature -> forces verifyFull=false when enabled
+    """
+    all_applied: List[str] = []
+    all_skipped: List[str] = []
+
+    # 1. getMinimumSignatureSchemeVersionForTargetSdk(I)I
+    smali_text, a1, s1 = inject_into_smali_methods(
+        smali_text,
+        matcher=lambda name, params, ret, access: (
+            name == "getMinimumSignatureSchemeVersionForTargetSdk" and params == "I" and ret == "I"
+        ),
+        snippet_builder=lambda name, params, ret, access: [
+            f"invoke-static {{}}, {HOOK_CLASS}->isDisableSigVerify()Z",
+            "move-result v0",
+            "if-eqz v0, :nezha_orig_minSigScheme",
+            "const/4 v0, 0x1",
+            "return v0",
+            ":nezha_orig_minSigScheme",
+        ],
+        marker_tag="getMinSigScheme",
+        min_locals=1,
+    )
+    all_applied.extend(a1)
+    all_skipped.extend(s1)
+
+    # 2. Methods taking boolean verifyFull parameter
+    verify_methods = {
+        "verifySignatures",
+        "verifyV3AndBelowSignatures",
+        "verifyV3Scheme",
+        "verifyV2Scheme",
+        "verifyV1Scheme",
+        "verifyV4Signature",
+    }
+
+    def match_verify_full(name: str, params: str, ret: str, access: str) -> bool:
+        if name not in verify_methods:
+            return False
+        return find_last_boolean_param_register(access, params) is not None
+
+    def build_verify_full(name: str, params: str, ret: str, access: str) -> List[str]:
+        bool_reg = find_last_boolean_param_register(access, params)
+        if not bool_reg:
+            return []
+        label = f":nezha_orig_{name}"
+        return [
+            f"invoke-static {{}}, {HOOK_CLASS}->isDisableSigVerify()Z",
+            "move-result v0",
+            f"if-eqz v0, {label}",
+            f"const/16 {bool_reg}, 0x0",
+            label,
+        ]
+
+    smali_text, a2, s2 = inject_into_smali_methods(
+        smali_text,
+        matcher=match_verify_full,
+        snippet_builder=build_verify_full,
+        marker_tag="apkSigVerifyFull",
+        min_locals=1,
+    )
+    all_applied.extend(a2)
+    all_skipped.extend(s2)
+
+    return smali_text, all_applied, all_skipped
+
+
+def patch_signing_details_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch android/content/pm/SigningDetails.smali:
+      - checkCapability(...)Z
+      - checkCapabilityRecover(...)Z
+      - hasAncestorOrSelf(...)Z
+      - signaturesMatchExactly(...)Z
+    """
+    target_methods = {
+        "checkCapability",
+        "checkCapabilityRecover",
+        "hasAncestorOrSelf",
+        "signaturesMatchExactly",
+    }
+
+    def matcher(name: str, params: str, ret: str, access: str) -> bool:
+        return name in target_methods and ret == "Z"
+
+    def builder(name: str, params: str, ret: str, access: str) -> List[str]:
+        label = f":nezha_orig_{name}"
+        return [
+            f"invoke-static {{}}, {HOOK_CLASS}->isAllowSigMismatch()Z",
+            "move-result v0",
+            f"if-eqz v0, {label}",
+            "const/4 v0, 0x1",
+            "return v0",
+            label,
+        ]
+
+    return inject_into_smali_methods(
+        smali_text, matcher, builder, marker_tag="signingDetails", min_locals=1
+    )
+
+
+# ==============================================================================
+# ART Cache Cleanup
+# ==============================================================================
+
+
+def clean_art_caches(system_root: Path) -> List[Path]:
+    """
+    Remove precompiled ART caches (odex/vdex/art/oat/prof) for services.jar and
+    framework.jar under system_root so Android regenerates them cleanly on first boot.
+    """
+    removed: List[Path] = []
+    # Support passing either `<mount>/system` or `<mount>` containing `system/framework`
+    candidates = [system_root / "framework", system_root / "system" / "framework"]
+    framework_dirs = [p for p in candidates if p.is_dir()]
+    if not framework_dirs:
+        return removed
+
+    target_patterns = [
+        "oat/*/services.odex",
+        "oat/*/services.vdex",
+        "oat/*/services.art",
+        "oat/*/framework.odex",
+        "oat/*/framework.vdex",
+        "oat/*/framework.art",
+        "*/boot-framework.oat",
+        "*/boot-framework.vdex",
+        "*/boot-framework.art",
+        "services.jar.prof",
+        "services.jar.bprof",
+        "framework.jar.prof",
+        "framework.jar.bprof",
+    ]
+
+    for fw_dir in framework_dirs:
+        for pattern in target_patterns:
+            for artifact in sorted(fw_dir.glob(pattern)):
+                if artifact.is_file() or artifact.is_symlink():
+                    artifact.unlink()
+                    removed.append(artifact)
+                    LOG.info("Removed stale ART cache: %s", artifact)
+
+    return removed
+
+
+# ==============================================================================
+# JAR / Multi-DEX Pipeline
+# ==============================================================================
+
+
+def _run_cmd(cmd: Sequence[str]) -> None:
+    LOG.debug("Executing: %s", " ".join(cmd))
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Command failed ({proc.returncode}): {' '.join(cmd)}\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+
+
+def _dex_sort_key(name: str) -> int:
+    if name == "classes.dex":
+        return 1
+    m = re.match(r"^classes(\d+)\.dex$", name)
+    return int(m.group(1)) if m else 9999
+
+
+def _next_dex_name(existing_dexes: Sequence[str]) -> str:
+    if not existing_dexes:
+        return "classes.dex"
+    max_num = max(_dex_sort_key(name) for name in existing_dexes)
+    return f"classes{max_num + 1}.dex"
+
+
+def _apply_smali_dir_patches(smali_dir: Path, target_kind: str) -> List[PatchResult]:
+    """Apply all relevant patches for target_kind ('services' or 'framework') inside smali_dir."""
+    results: List[PatchResult] = []
+
+    if target_kind == "services":
+        # 1. WindowState.smali
+        ws_path = smali_dir / "com/android/server/wm/WindowState.smali"
+        if ws_path.is_file():
+            orig = ws_path.read_text(encoding="utf-8")
+            patched, applied, skipped = patch_window_state_smali(orig)
+            if applied:
+                ws_path.write_text(patched, encoding="utf-8")
+            if applied or skipped:
+                results.append(PatchResult(str(ws_path), applied, skipped))
+
+        # 2. PackageManagerServiceUtils / InstallPackageHelper / PreparePackageHelper
+        pm_dir = smali_dir / "com/android/server/pm"
+        if pm_dir.is_dir():
+            for pm_smali in sorted(pm_dir.rglob("*.smali")):
+                text = pm_smali.read_text(encoding="utf-8")
+                if not any(
+                    kw in text for kw in ("checkDowngrade", "verifySignatures", "compareSignatures")
+                ):
+                    continue
+                patched, applied, skipped = patch_pm_utils_smali(text)
+                if applied:
+                    pm_smali.write_text(patched, encoding="utf-8")
+                if applied or skipped:
+                    results.append(PatchResult(str(pm_smali), applied, skipped))
+
+    elif target_kind == "framework":
+        # 1. ApkSignatureVerifier.smali
+        asv_path = smali_dir / "android/util/apk/ApkSignatureVerifier.smali"
+        if asv_path.is_file():
+            orig = asv_path.read_text(encoding="utf-8")
+            patched, applied, skipped = patch_apk_signature_verifier_smali(orig)
+            if applied:
+                asv_path.write_text(patched, encoding="utf-8")
+            if applied or skipped:
+                results.append(PatchResult(str(asv_path), applied, skipped))
+
+        # 2. SigningDetails.smali
+        sd_path = smali_dir / "android/content/pm/SigningDetails.smali"
+        if sd_path.is_file():
+            orig = sd_path.read_text(encoding="utf-8")
+            patched, applied, skipped = patch_signing_details_smali(orig)
+            if applied:
+                sd_path.write_text(patched, encoding="utf-8")
+            if applied or skipped:
+                results.append(PatchResult(str(sd_path), applied, skipped))
+
+    return results
+
+
+def _dex_contains_hooks(dex_bytes: bytes) -> bool:
+    return b"Lcom/nezha/hooks/NezhaHooks;" in dex_bytes
+
+
+def patch_jar(
+    jar_path: Path,
+    target_kind: str,
+    baksmali_jar: Path,
+    smali_jar: Path,
+    hooks_dex: Optional[Path] = None,
+    api_level: int = 36,
+    output_path: Optional[Path] = None,
+) -> Dict[str, object]:
+    """
+    Unpack multi-dex JAR, patch target smali files, optionally inject nezha_hooks.dex,
+    and repackage JAR preserving untouched entries.
+    """
+    if not jar_path.is_file():
+        raise FileNotFoundError(f"Target JAR not found: {jar_path}")
+    if not baksmali_jar.is_file():
+        raise FileNotFoundError(f"baksmali.jar not found: {baksmali_jar}")
+    if not smali_jar.is_file():
+        raise FileNotFoundError(f"smali.jar not found: {smali_jar}")
+    if hooks_dex is not None and not hooks_dex.is_file():
+        raise FileNotFoundError(f"nezha_hooks.dex not found: {hooks_dex}")
+
+    dest_jar = output_path or jar_path
+    summary: Dict[str, object] = {
+        "jar": str(jar_path),
+        "target_kind": target_kind,
+        "patched_dexes": [],
+        "hooks_injected_as": None,
+        "results": [],
+    }
+
+    with tempfile.TemporaryDirectory(prefix=f"nezha_patch_{target_kind}_") as tmp:
+        tmp_dir = Path(tmp)
+        replaced_dexes: Dict[str, bytes] = {}
+        hooks_already_present = False
+
+        with zipfile.ZipFile(jar_path, "r") as zf:
+            entries = zf.infolist()
+            dex_names = sorted(
+                [e.filename for e in entries if re.match(r"^classes\d*\.dex$", e.filename)],
+                key=_dex_sort_key,
+            )
+
+            for dex_name in dex_names:
+                dex_bytes = zf.read(dex_name)
+                if _dex_contains_hooks(dex_bytes):
+                    hooks_already_present = True
+
+                dex_file = tmp_dir / dex_name
+                dex_file.write_bytes(dex_bytes)
+                smali_dir = tmp_dir / f"smali_{dex_name}"
+
+                _run_cmd(
+                    [
+                        "java",
+                        "-jar",
+                        str(baksmali_jar),
+                        "d",
+                        "-a",
+                        str(api_level),
+                        "-o",
+                        str(smali_dir),
+                        str(dex_file),
+                    ]
+                )
+
+                results = _apply_smali_dir_patches(smali_dir, target_kind)
+                if results:
+                    summary["results"].extend(results)
+                if any(r.patches_applied for r in results):
+                    rebuilt_dex = tmp_dir / f"rebuilt_{dex_name}"
+                    _run_cmd(
+                        [
+                            "java",
+                            "-jar",
+                            str(smali_jar),
+                            "a",
+                            "-a",
+                            str(api_level),
+                            "-o",
+                            str(rebuilt_dex),
+                            str(smali_dir),
+                        ]
+                    )
+                    replaced_dexes[dex_name] = rebuilt_dex.read_bytes()
+                    summary["patched_dexes"].append(dex_name)
+
+            # Decide whether to inject nezha_hooks.dex
+            extra_dex_name: Optional[str] = None
+            extra_dex_bytes: Optional[bytes] = None
+            if hooks_dex is not None and not hooks_already_present:
+                extra_dex_name = _next_dex_name(dex_names)
+                extra_dex_bytes = hooks_dex.read_bytes()
+                summary["hooks_injected_as"] = extra_dex_name
+            elif hooks_dex is not None and hooks_already_present:
+                LOG.info("NezhaHooks already present inside %s; skipping DEX injection.", jar_path)
+
+            # Repack JAR atomically
+            staged_jar = tmp_dir / "repacked.jar"
+            with zipfile.ZipFile(staged_jar, "w") as out_zf:
+                for info in entries:
+                    fname = info.filename
+                    if fname in replaced_dexes:
+                        new_info = zipfile.ZipInfo(fname)
+                        new_info.compress_type = zipfile.ZIP_STORED
+                        out_zf.writestr(new_info, replaced_dexes[fname])
+                    else:
+                        data = zf.read(fname)
+                        new_info = zipfile.ZipInfo(fname)
+                        new_info.compress_type = info.compress_type
+                        new_info.external_attr = info.external_attr
+                        out_zf.writestr(new_info, data)
+
+                if extra_dex_name and extra_dex_bytes is not None:
+                    new_info = zipfile.ZipInfo(extra_dex_name)
+                    new_info.compress_type = zipfile.ZIP_STORED
+                    out_zf.writestr(new_info, extra_dex_bytes)
+
+            dest_jar.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(staged_jar), str(dest_jar))
+
+    return summary
+
+
+# ==============================================================================
+# CLI Entrypoint
+# ==============================================================================
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    repo_root = Path(__file__).resolve().parent.parent
+    parser = argparse.ArgumentParser(
+        description="Patch HyperOS 3/4 services.jar and framework.jar with Nezha lock-free hooks."
+    )
+    parser.add_argument(
+        "--system-root",
+        type=Path,
+        help="Path to extracted system partition root (auto-locates services.jar, framework.jar, and cleans ART caches).",
+    )
+    parser.add_argument("--services-jar", type=Path, help="Explicit path to services.jar")
+    parser.add_argument("--framework-jar", type=Path, help="Explicit path to framework.jar")
+    parser.add_argument(
+        "--hooks-dex",
+        type=Path,
+        default=repo_root / "scripts/hooks/nezha_hooks.dex",
+        help="Path to compiled nezha_hooks.dex",
+    )
+    parser.add_argument(
+        "--tools-dir",
+        type=Path,
+        default=repo_root / "tools",
+        help="Directory containing baksmali.jar and smali.jar",
+    )
+    parser.add_argument("--baksmali-jar", type=Path, help="Explicit path to baksmali.jar")
+    parser.add_argument("--smali-jar", type=Path, help="Explicit path to smali.jar")
+    parser.add_argument(
+        "--api-level",
+        type=int,
+        default=36,
+        help="Target Android API level for baksmali/smali (default: 36 / Android 16)",
+    )
+    parser.add_argument(
+        "--embed-hooks-in-services",
+        action="store_true",
+        help="Also inject nezha_hooks.dex into services.jar (useful when patching services.jar standalone).",
+    )
+    parser.add_argument(
+        "--no-clean-oat",
+        action="store_true",
+        help="Skip clearing old oat/vdex/art caches under --system-root.",
+    )
+    parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose debug logging")
+    return parser
+
+
+def resolve_framework_jar_paths(system_root: Path) -> Tuple[Optional[Path], Optional[Path]]:
+    for base in (system_root / "system" / "framework", system_root / "framework"):
+        if base.is_dir():
+            s_jar = base / "services.jar"
+            f_jar = base / "framework.jar"
+            return (s_jar if s_jar.is_file() else None, f_jar if f_jar.is_file() else None)
+    return None, None
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="[%(levelname)s] %(message)s",
+    )
+
+    services_jar = args.services_jar
+    framework_jar = args.framework_jar
+
+    if args.system_root is not None:
+        auto_s, auto_f = resolve_framework_jar_paths(args.system_root)
+        services_jar = services_jar or auto_s
+        framework_jar = framework_jar or auto_f
+
+    if services_jar is None and framework_jar is None:
+        parser.error("Provide --system-root or at least one of --services-jar / --framework-jar.")
+
+    baksmali_jar = args.baksmali_jar or (args.tools_dir / "baksmali.jar")
+    smali_jar = args.smali_jar or (args.tools_dir / "smali.jar")
+
+    if framework_jar is not None:
+        LOG.info("Patching framework.jar: %s", framework_jar)
+        fw_summary = patch_jar(
+            jar_path=framework_jar,
+            target_kind="framework",
+            baksmali_jar=baksmali_jar,
+            smali_jar=smali_jar,
+            hooks_dex=args.hooks_dex,
+            api_level=args.api_level,
+        )
+        LOG.info(
+            "framework.jar done: patched_dexes=%s hooks_injected=%s targets=%d",
+            fw_summary["patched_dexes"],
+            fw_summary["hooks_injected_as"],
+            len(fw_summary["results"]),
+        )
+
+    if services_jar is not None:
+        LOG.info("Patching services.jar: %s", services_jar)
+        inject_in_services = args.hooks_dex if (args.embed_hooks_in_services or framework_jar is None) else None
+        svc_summary = patch_jar(
+            jar_path=services_jar,
+            target_kind="services",
+            baksmali_jar=baksmali_jar,
+            smali_jar=smali_jar,
+            hooks_dex=inject_in_services,
+            api_level=args.api_level,
+        )
+        LOG.info(
+            "services.jar done: patched_dexes=%s hooks_injected=%s targets=%d",
+            svc_summary["patched_dexes"],
+            svc_summary["hooks_injected_as"],
+            len(svc_summary["results"]),
+        )
+
+    if args.system_root is not None and not args.no_clean_oat:
+        removed = clean_art_caches(args.system_root)
+        LOG.info("Cleared %d stale ART cache file(s).", len(removed))
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,28 @@
+# Working directories & downloaded ROM artifacts
+work/
+out/
+tmp/
+*.tgz
+*.tar.gz
+*.zip
+*.img
+*.bin
+*.log
+
+# Downloaded external binaries (fetched via scripts/setup_tools.sh)
+tools/
+
+# Local app build intermediates & local keystores (keep prebuilt extras/apks/NezhaControl.apk)
+app/build/
+app/*.keystore
+
+# Local hooks build intermediates (keep compiled scripts/hooks/nezha_hooks.dex)
+scripts/hooks/build/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# User-provided KernelSU module zips
+modules/*.zip

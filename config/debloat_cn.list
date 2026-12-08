@@ -1,0 +1,74 @@
+# ==============================================================================
+# 小米 17 Ultra (nezha) HyperOS 3/4 陸版 (CN) 安全精簡清單
+# 格式：每行一個 Android Package Name（# 開頭為註解）
+# 說明：build_rom.sh 會使用 aapt2 精準比對系統 APK 的真實 package name 後移除。
+#       僅移除可安全移除的預載推廣、廣告服務與冗餘元件，保留相機、NFC、小米帳號、
+#       尋找裝置、雲服務與核心 HyperOS 互動功能。
+# ==============================================================================
+
+# --- 廣告與遙測分析 (Ads & Telemetry) ---
+com.miui.systemAdSolution
+com.miui.analytics
+com.miui.msa.global
+com.miui.hybrid
+com.miui.hybrid.accessory
+com.xiaomi.ab
+com.miui.daemon
+
+# --- 預載第三方與商業推廣 (Preinstalled Commercial / Promo Apps) ---
+com.miui.newhome
+com.miui.personalassistant
+com.xiaomi.gamecenter
+com.xiaomi.gamecenter.sdk.service
+com.xiaomi.shop
+com.xiaomi.youpin
+com.xiaomi.vipaccount
+com.xiaomi.jr
+com.mipay.wallet
+com.miui.video
+com.miui.player
+com.duokan.reader
+com.xiaomi.hm.health
+com.miui.virtualsim
+com.miui.yellowpage
+com.miui.contentextension
+com.miui.phrase
+com.miui.bugreport
+com.miui.miservice
+com.miui.userguide
+com.miui.thirdappassistant
+com.miui.voiceassist
+com.xiaomi.migameservice
+com.miui.greenguard
+com.miui.fm
+com.miui.fmservice
+com.miui.touchassistant
+com.xiaomi.payment
+com.miui.translation.kingsoft
+com.miui.translation.xmcloud
+com.miui.translation.youdao
+com.miui.translationservice
+
+# --- 常見陸版預載推廣第三方 (Data-App Bloat) ---
+com.baidu.searchbox
+com.sina.weibo
+com.ss.android.ugc.aweme
+com.smile.gifmaker
+com.eg.android.AlipayGphone
+com.taobao.taobao
+com.jingdong.app.mall
+com.xunmeng.pinduoduo
+com.autonavi.minimap
+com.ctrip.ct
+com.sankuai.meituan
+com.dragon.read
+com.xs.fm
+com.qiyi.video
+com.tencent.qqlive
+com.youku.phone
+com.zhihu.android
+com.xingin.xhs
+cn.wps.moffice_eng
+com.iflytek.inputmethod.miui
+com.sohu.inputmethod.sogou.xiaomi
+com.baidu.input_mi

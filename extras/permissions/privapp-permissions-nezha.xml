@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Privileged permission allowlist for NezhaControl (com.nezha.control)
+  Installed to: /system_ext/etc/permissions/privapp-permissions-nezha.xml
+-->
+<permissions>
+    <privapp-permissions package="com.nezha.control">
+        <permission name="android.permission.WRITE_SECURE_SETTINGS" />
+        <permission name="android.permission.CHANGE_CONFIGURATION" />
+        <permission name="android.permission.REBOOT" />
+        <permission name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
+        <permission name="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <permission name="android.permission.SET_PROCESS_LIMIT" />
+        <permission name="android.permission.READ_DEVICE_CONFIG" />
+        <permission name="android.permission.WRITE_DEVICE_CONFIG" />
+    </privapp-permissions>
+</permissions>

@@ -1,0 +1,248 @@
+package com.nezha.control;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.Service;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.view.Choreographer;
+import android.view.Display;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.TextView;
+
+/**
+ * Floating real-time display refresh rate (Hz) & rendered FPS overlay service.
+ * Tracks LTPO dynamic switching (1-120 Hz) via DisplayManager + Choreographer.
+ */
+public class RefreshRateOverlayService extends Service {
+
+    public static final String ACTION_STOP = "com.nezha.control.action.STOP_OVERLAY";
+    private static final String CHANNEL_ID = "nezha_hz_overlay";
+    private static final int NOTIF_ID = 1701;
+
+    private static volatile boolean sRunning = false;
+
+    private WindowManager mWindowManager;
+    private DisplayManager mDisplayManager;
+    private TextView mBadgeView;
+    private WindowManager.LayoutParams mParams;
+    private Handler mHandler;
+
+    private float mPanelHz = 120f;
+    private int mFrameCount = 0;
+    private long mLastWindowNs = 0L;
+    private int mMeasuredFps = 0;
+
+    public static boolean isRunning() {
+        return sRunning;
+    }
+
+    private final DisplayManager.DisplayListener mDisplayListener = new DisplayManager.DisplayListener() {
+        @Override
+        public void onDisplayAdded(int displayId) {
+        }
+
+        @Override
+        public void onDisplayRemoved(int displayId) {
+        }
+
+        @Override
+        public void onDisplayChanged(int displayId) {
+            if (displayId == Display.DEFAULT_DISPLAY) {
+                updatePanelHz();
+                renderBadge();
+            }
+        }
+    };
+
+    private final Choreographer.FrameCallback mFrameCallback = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long frameTimeNanos) {
+            if (!sRunning) return;
+            if (mLastWindowNs == 0L) {
+                mLastWindowNs = frameTimeNanos;
+            }
+            mFrameCount++;
+            long elapsedNs = frameTimeNanos - mLastWindowNs;
+            if (elapsedNs >= 500_000_000L) { // refresh display every 0.5s
+                mMeasuredFps = Math.round(mFrameCount * 1_000_000_000f / elapsedNs);
+                mFrameCount = 0;
+                mLastWindowNs = frameTimeNanos;
+                updatePanelHz();
+                renderBadge();
+            }
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        sRunning = true;
+        mHandler = new Handler(Looper.getMainLooper());
+        mWindowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
+        mDisplayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+
+        startForegroundNotification();
+        createOverlayView();
+        updatePanelHz();
+        renderBadge();
+
+        if (mDisplayManager != null) {
+            mDisplayManager.registerDisplayListener(mDisplayListener, mHandler);
+        }
+        Choreographer.getInstance().postFrameCallback(mFrameCallback);
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        sRunning = false;
+        Choreographer.getInstance().removeFrameCallback(mFrameCallback);
+        if (mDisplayManager != null) {
+            mDisplayManager.unregisterDisplayListener(mDisplayListener);
+        }
+        if (mWindowManager != null && mBadgeView != null) {
+            try {
+                mWindowManager.removeViewImmediate(mBadgeView);
+            } catch (Throwable ignored) {
+            }
+            mBadgeView = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void startForegroundNotification() {
+        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (nm != null) {
+            NotificationChannel ch = new NotificationChannel(
+                    CHANNEL_ID,
+                    getString(R.string.overlay_channel_name),
+                    NotificationManager.IMPORTANCE_MIN
+            );
+            nm.createNotificationChannel(ch);
+        }
+        Notification notif = new Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("即時更新率監控中")
+                .setContentText("可拖曳螢幕浮動標籤調整位置")
+                .setSmallIcon(R.drawable.ic_nezha_launcher)
+                .setOngoing(true)
+                .build();
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(NOTIF_ID, notif);
+        }
+    }
+
+    private void createOverlayView() {
+        mBadgeView = new TextView(this);
+        mBadgeView.setTextColor(Color.parseColor("#22C55E"));
+        mBadgeView.setTextSize(13f);
+        mBadgeView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        int padH = dp(10);
+        int padV = dp(5);
+        mBadgeView.setPadding(padH, padV, padH, padV);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(Color.parseColor("#CC0E1117"));
+        bg.setCornerRadius(dp(14));
+        bg.setStroke(dp(1), Color.parseColor("#663B82F6"));
+        mBadgeView.setBackground(bg);
+
+        mParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+        );
+        mParams.gravity = Gravity.TOP | Gravity.START;
+        mParams.x = dp(16);
+        mParams.y = dp(48);
+
+        // Allow dragging badge anywhere on screen
+        mBadgeView.setOnTouchListener(new View.OnTouchListener() {
+            private int startX, startY;
+            private float touchX, touchY;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX = mParams.x;
+                        startY = mParams.y;
+                        touchX = e.getRawX();
+                        touchY = e.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        mParams.x = startX + Math.round(e.getRawX() - touchX);
+                        mParams.y = startY + Math.round(e.getRawY() - touchY);
+                        if (mWindowManager != null && mBadgeView != null) {
+                            mWindowManager.updateViewLayout(mBadgeView, mParams);
+                        }
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+        });
+
+        if (mWindowManager != null) {
+            mWindowManager.addView(mBadgeView, mParams);
+        }
+    }
+
+    private void updatePanelHz() {
+        if (mDisplayManager == null) return;
+        Display d = mDisplayManager.getDisplay(Display.DEFAULT_DISPLAY);
+        if (d != null) {
+            mPanelHz = d.getRefreshRate();
+        }
+    }
+
+    private void renderBadge() {
+        if (mBadgeView == null) return;
+        int hz = Math.round(mPanelHz);
+        if (hz >= 115) {
+            mBadgeView.setTextColor(Color.parseColor("#22C55E"));
+        } else if (hz >= 85) {
+            mBadgeView.setTextColor(Color.parseColor("#3B82F6"));
+        } else {
+            mBadgeView.setTextColor(Color.parseColor("#22D3EE"));
+        }
+        mBadgeView.setText(hz + " Hz · " + mMeasuredFps + " FPS");
+    }
+
+    private int dp(int v) {
+        return Math.round(v * getResources().getDisplayMetrics().density);
+    }
+}

@@ -1,0 +1,183 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Nezha ROM Kitchen - KernelSU (LKM) init_boot.img Patcher
+#
+# Target: Xiaomi 17 Ultra (nezha / SM8850 / GKI android16-6.12)
+# Behavior:
+#   - Auto-detects KMI from boot.img / init_boot.img, defaulting to android16-6.12
+#   - Preserves original init_boot.img as init_boot_stock.img (emergency fallback)
+#   - Patches init_boot.img in LKM mode using ksud boot-patch
+# ==============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+TOOLS_DIR="${TOOLS_DIR:-${REPO_ROOT}/tools}"
+
+DEFAULT_KMI="android16-6.12"
+INIT_BOOT_IN=""
+BOOT_IMG=""
+OUT_DIR=""
+KMI=""
+LKM_KO=""
+KSUD_BIN="${KSUD_BIN:-}"
+MAGISKBOOT_BIN="${MAGISKBOOT_BIN:-}"
+
+log_info() { printf '\033[1;34m[patch_ksu]\033[0m %s\n' "$*"; }
+log_ok()   { printf '\033[1;32m[   OK    ]\033[0m %s\n' "$*"; }
+log_warn() { printf '\033[1;33m[  WARN   ]\033[0m %s\n' "$*"; }
+log_err()  { printf '\033[1;31m[  ERROR  ]\033[0m %s\n' "$*" >&2; }
+
+usage() {
+    cat << 'EOF'
+Usage: scripts/patch_ksu.sh --init-boot <init_boot.img> --out-dir <dir> [options]
+
+Options:
+  --init-boot <path>   Path to stock init_boot.img (required)
+  --boot <path>        Optional path to stock boot.img (used for KMI auto-detection)
+  --out-dir <dir>      Output directory for init_boot.img & init_boot_stock.img (required)
+  --kmi <version>      Override KMI version (default: auto-detect, fallback: android16-6.12)
+  --lkm <path.ko>      Optional local kernelsu.ko LKM module (for offline patching)
+  --ksud <path>        Explicit path to ksud binary
+  --magiskboot <path>  Explicit path to magiskboot binary (optional)
+  -h, --help           Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --init-boot)   INIT_BOOT_IN="$2"; shift 2 ;;
+        --boot)        BOOT_IMG="$2"; shift 2 ;;
+        --out-dir)     OUT_DIR="$2"; shift 2 ;;
+        --kmi)         KMI="$2"; shift 2 ;;
+        --lkm)         LKM_KO="$2"; shift 2 ;;
+        --ksud)        KSUD_BIN="$2"; shift 2 ;;
+        --magiskboot)  MAGISKBOOT_BIN="$2"; shift 2 ;;
+        -h|--help)     usage; exit 0 ;;
+        *)             log_err "Unknown option: $1"; usage; exit 1 ;;
+    esac
+done
+
+if [[ -z "${INIT_BOOT_IN}" || -z "${OUT_DIR}" ]]; then
+    log_err "--init-boot and --out-dir are required."
+    usage
+    exit 1
+fi
+
+if [[ ! -f "${INIT_BOOT_IN}" ]]; then
+    log_err "Stock init_boot.img not found: ${INIT_BOOT_IN}"
+    exit 1
+fi
+
+# Locate ksud binary
+if [[ -z "${KSUD_BIN}" ]]; then
+    if [[ -x "${TOOLS_DIR}/ksud" ]]; then
+        KSUD_BIN="${TOOLS_DIR}/ksud"
+    elif command -v ksud >/dev/null 2>&1; then
+        KSUD_BIN="$(command -v ksud)"
+    else
+        log_err "ksud binary not found. Run: AUTO_INSTALL=1 ./scripts/setup_tools.sh"
+        exit 1
+    fi
+fi
+
+# Auto-detect KMI from boot.img (kernel image) or init_boot.img
+detect_kmi() {
+    local img="$1"
+    [[ ! -f "${img}" ]] && return 0
+    # Look for standard GKI UTS string like "6.12.23-android16-5-g..." -> "android16-6.12"
+    local match
+    match="$(grep -aoE '[0-9]+\.[0-9]+\.[0-9]+-android[0-9]{2}' "${img}" 2>/dev/null | head -n 1 || true)"
+    if [[ -n "${match}" ]]; then
+        local kver android_ver
+        kver="$(echo "${match}" | sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/')"
+        android_ver="$(echo "${match}" | sed -E 's/.*-(android[0-9]{2})$/\1/')"
+        echo "${android_ver}-${kver}"
+        return 0
+    fi
+    # Fallback: direct androidXX-X.YY pattern
+    match="$(grep -aoE 'android[0-9]{2}-[0-9]+\.[0-9]+' "${img}" 2>/dev/null | head -n 1 || true)"
+    if [[ -n "${match}" ]]; then
+        echo "${match}"
+        return 0
+    fi
+}
+
+if [[ -z "${KMI}" ]]; then
+    if [[ -n "${BOOT_IMG}" && -f "${BOOT_IMG}" ]]; then
+        KMI="$(detect_kmi "${BOOT_IMG}")"
+    fi
+    if [[ -z "${KMI}" ]]; then
+        KMI="$(detect_kmi "${INIT_BOOT_IN}")"
+    fi
+    if [[ -z "${KMI}" ]]; then
+        KMI="${DEFAULT_KMI}"
+        log_warn "Could not auto-detect KMI from images; defaulting to ${KMI} (nezha SM8850 GKI)."
+    else
+        log_ok "Auto-detected GKI KMI: ${KMI}"
+    fi
+else
+    log_info "Using user-specified KMI: ${KMI}"
+fi
+
+mkdir -p "${OUT_DIR}"
+STOCK_BACKUP="${OUT_DIR}/init_boot_stock.img"
+PATCHED_OUT="${OUT_DIR}/init_boot.img"
+
+# Preserve original stock init_boot.img (never overwrite an existing stock backup)
+if [[ ! -f "${STOCK_BACKUP}" ]]; then
+    cp -f "${INIT_BOOT_IN}" "${STOCK_BACKUP}"
+    log_ok "Saved stock backup: ${STOCK_BACKUP}"
+else
+    log_info "Preserving existing stock backup: ${STOCK_BACKUP}"
+fi
+
+WORK_TMP="$(mktemp -d -t nezha_ksu_XXXXXX)"
+trap 'rm -rf "${WORK_TMP}"' EXIT
+
+KSUD_ARGS=(
+    boot-patch
+    -b "${STOCK_BACKUP}"
+    --kmi "${KMI}"
+    -o "${WORK_TMP}"
+)
+
+if [[ -n "${LKM_KO}" ]]; then
+    if [[ ! -f "${LKM_KO}" ]]; then
+        log_err "Specified LKM file not found: ${LKM_KO}"
+        exit 1
+    fi
+    KSUD_ARGS+=(-m "${LKM_KO}")
+fi
+
+if [[ -n "${MAGISKBOOT_BIN}" && -x "${MAGISKBOOT_BIN}" ]]; then
+    KSUD_ARGS+=(--magiskboot "${MAGISKBOOT_BIN}")
+fi
+
+log_info "Running KernelSU LKM patch: ${KSUD_BIN} ${KSUD_ARGS[*]}"
+"${KSUD_BIN}" "${KSUD_ARGS[@]}"
+
+GENERATED_IMG="$(find "${WORK_TMP}" -maxdepth 1 -type f -name 'kernelsu_patched_*.img' | head -n 1 || true)"
+if [[ -z "${GENERATED_IMG}" ]]; then
+    GENERATED_IMG="$(find "${WORK_TMP}" -maxdepth 1 -type f -name '*.img' | head -n 1 || true)"
+fi
+
+if [[ -z "${GENERATED_IMG}" || ! -s "${GENERATED_IMG}" ]]; then
+    log_err "ksud did not produce a patched init_boot image in ${WORK_TMP}."
+    exit 1
+fi
+
+mv -f "${GENERATED_IMG}" "${PATCHED_OUT}"
+
+STOCK_SHA="$(sha256sum "${STOCK_BACKUP}" | awk '{print $1}')"
+PATCHED_SHA="$(sha256sum "${PATCHED_OUT}" | awk '{print $1}')"
+
+if [[ "${STOCK_SHA}" == "${PATCHED_SHA}" ]]; then
+    log_err "Patched init_boot.img is identical to stock! Patching may have failed."
+    exit 1
+fi
+
+log_ok "KernelSU LKM patch completed!"
+log_info "  KMI          : ${KMI}"
+log_info "  Stock Backup : ${STOCK_BACKUP} (sha256:${STOCK_SHA:0:12}...)"
+log_info "  Patched Boot : ${PATCHED_OUT} (sha256:${PATCHED_SHA:0:12}...)"

@@ -1,0 +1,58 @@
+# ==============================================================================
+# 小米 17 Ultra (nezha) HyperOS 3/4 國際版 (Global/EEA/TW) 安全精簡清單
+# 格式：每行一個 Android Package Name（# 開頭為註解）
+# 說明：build_rom.sh 會使用 aapt2 精準比對系統 APK 的真實 package name 後移除。
+#       完整保留 Google Play 服務、GMS Core、Play Store 與核心系統組件。
+# ==============================================================================
+
+# --- 小米廣告與遙測分析 (Ads & Telemetry) ---
+com.miui.msa.global
+com.miui.analytics
+com.miui.systemAdSolution
+com.miui.daemon
+com.miui.bugreport
+com.miui.miservice
+com.xiaomi.glgm
+com.xiaomi.mipicks
+com.xiaomi.discover
+com.xiaomi.joyose
+com.miui.hybrid
+com.miui.hybrid.accessory
+com.miui.yellowpage
+com.miui.player
+com.miui.videoplayer
+com.mi.globalbrowser
+com.mi.globalminusscreen
+com.mi.global.shop
+com.micredit.in
+com.mipay.wallet.in
+com.miui.global.packageinstaller
+com.xiaomi.midrop
+
+# --- 預載合作夥伴與推廣程式 (Partner / Carrier / Social Bloat) ---
+com.facebook.appmanager
+com.facebook.services
+com.facebook.system
+com.facebook.katana
+com.netflix.partner.activation
+com.netflix.mediaclient
+com.amazon.mShop.android.shopping
+com.amazon.appmanager
+com.linkedin.android
+com.spotify.music
+com.zhiliaoapp.musically
+com.ss.android.ugc.trill
+com.ebay.mobile
+com.booking
+com.opera.browser
+com.opera.preinstall
+com.microsoft.appmanager
+com.wps.xiaomi.abroad.lite
+com.google.android.apps.subscriptions.red
+com.google.android.videos
+com.google.android.apps.youtube.music
+com.google.android.apps.podcasts
+com.google.android.apps.tachyon
+com.google.android.apps.googleassistant
+com.google.android.feedback
+com.android.partnerbrowsercustomizations.tmobile

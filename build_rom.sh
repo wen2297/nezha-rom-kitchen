@@ -1,0 +1,734 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Nezha ROM Kitchen - Xiaomi 17 Ultra (nezha / SM8850 / HyperOS 3/4)
+# Plan B Automated Custom Stock ROM Builder
+#
+# Supports:
+#   - Official Fastboot ROM (.tgz / .tar.gz) containing images/super.img
+#   - Official Recovery ROM (.zip) containing payload.bin
+#
+# Pipeline:
+#   1. Unpack stock ROM (.tgz or .zip/payload.bin) & logical dynamic partitions
+#   2. Debloat CN / Global apps via aapt2 package-name matching
+#   3. Patch framework.jar & services.jar with lock-free NezhaHooks + clear ART oat/vdex
+#   4. Inject privileged NezhaControl.apk + privapp-permissions-nezha.xml
+#   5. Apply safe build_tweaks.prop (zero conflicting GMS spoofing props)
+#   6. Patch init_boot.img with KernelSU LKM (auto KMI, default android16-6.12)
+#      while keeping init_boot_stock.img backup
+#   7. Repack EROFS partitions + Virtual A/B super.img
+#   8. Bundle safe flash_rom.sh + install_ksu_modules.sh + SHA256SUMS.txt
+# ==============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="${SCRIPT_DIR}"
+TOOLS_DIR="${TOOLS_DIR:-${REPO_ROOT}/tools}"
+CONFIG_DIR="${REPO_ROOT}/config"
+EXTRAS_DIR="${REPO_ROOT}/extras"
+SCRIPTS_DIR="${REPO_ROOT}/scripts"
+
+INPUT_ROM=""
+REGION="auto"
+OUT_DIR=""
+WORK_DIR=""
+KMI=""
+LKM_KO=""
+EROFS_COMP="lz4hc,9"
+SUPER_SIZE_OVERRIDE=""
+SKIP_DEBLOAT=0
+SKIP_FRAMEWORK=0
+SKIP_KSU=0
+SKIP_APP=0
+KEEP_WORK=0
+DRY_RUN=0
+
+# Partitions we unpack, modify, and repack as EROFS
+MODIFIABLE_PARTITIONS=("system" "system_ext" "product" "mi_ext")
+
+log_info() { printf '\033[1;34m[build]\033[0m %s\n' "$*"; }
+log_ok()   { printf '\033[1;32m[ OK  ]\033[0m %s\n' "$*"; }
+log_warn() { printf '\033[1;33m[WARN ]\033[0m %s\n' "$*"; }
+log_err()  { printf '\033[1;31m[ERROR]\033[0m %s\n' "$*" >&2; }
+
+usage() {
+    cat << 'EOF'
+Usage: ./build_rom.sh --input <stock_rom.tgz|stock_rom.zip> [options]
+
+Required:
+  -i, --input <path>      Official Xiaomi 17 Ultra (nezha) Fastboot .tgz or Recovery .zip
+
+Options:
+  -o, --output <dir>      Output release directory (default: ./out/nezha_<timestamp>)
+  -w, --work-dir <dir>    Working directory (default: ./work/<timestamp>)
+  -r, --region <mode>     Debloat region list: auto | cn | global (default: auto)
+  --kmi <kmi>             Override KernelSU GKI KMI (default: auto-detect / android16-6.12)
+  --lkm <path.ko>         Optional local kernelsu.ko for offline KSU patching
+  --erofs-comp <alg>      mkfs.erofs compression (default: lz4hc,9)
+  --super-size <bytes>    Override super.img byte size (default: auto from stock super)
+  --skip-debloat          Skip aapt2 debloating step
+  --skip-framework        Skip framework.jar / services.jar hook patching
+  --skip-ksu              Skip KernelSU init_boot.img patching
+  --skip-app              Skip injecting NezhaControl.apk
+  --keep-work             Keep work/ directory after build completes
+  --dry-run               Validate inputs and print planned build steps without executing
+  -h, --help              Show this help
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -i|--input)       INPUT_ROM="$2"; shift 2 ;;
+        -o|--output)      OUT_DIR="$2"; shift 2 ;;
+        -w|--work-dir)    WORK_DIR="$2"; shift 2 ;;
+        -r|--region)      REGION="$2"; shift 2 ;;
+        --kmi)            KMI="$2"; shift 2 ;;
+        --lkm)            LKM_KO="$2"; shift 2 ;;
+        --erofs-comp)     EROFS_COMP="$2"; shift 2 ;;
+        --super-size)     SUPER_SIZE_OVERRIDE="$2"; shift 2 ;;
+        --skip-debloat)   SKIP_DEBLOAT=1; shift ;;
+        --skip-framework) SKIP_FRAMEWORK=1; shift ;;
+        --skip-ksu)       SKIP_KSU=1; shift ;;
+        --skip-app)       SKIP_APP=1; shift ;;
+        --keep-work)      KEEP_WORK=1; shift ;;
+        --dry-run)        DRY_RUN=1; shift ;;
+        -h|--help)        usage; exit 0 ;;
+        *)                log_err "Unknown option: $1"; usage; exit 1 ;;
+    esac
+done
+
+if [[ -z "${INPUT_ROM}" ]]; then
+    log_err "Missing required --input <rom.tgz|rom.zip>."
+    usage
+    exit 1
+fi
+
+if [[ ! -f "${INPUT_ROM}" ]]; then
+    log_err "Input ROM file not found: ${INPUT_ROM}"
+    exit 1
+fi
+
+case "${REGION}" in
+    auto|cn|global) ;;
+    *) log_err "Invalid --region '${REGION}'. Must be auto, cn, or global."; exit 1 ;;
+esac
+
+INPUT_EXT=""
+case "${INPUT_ROM}" in
+    *.tgz|*.tar.gz) INPUT_EXT="tgz" ;;
+    *.zip)          INPUT_EXT="zip" ;;
+    *)
+        log_err "Unsupported ROM format: ${INPUT_ROM} (expected .tgz, .tar.gz, or .zip)"
+        exit 1
+        ;;
+esac
+
+BUILD_TS="$(date +%Y%m%d_%H%M%S)"
+ROM_BASENAME="$(basename "${INPUT_ROM}")"
+OUT_DIR="${OUT_DIR:-${REPO_ROOT}/out/nezha_${BUILD_TS}}"
+WORK_DIR="${WORK_DIR:-${REPO_ROOT}/work/nezha_${BUILD_TS}}"
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+    log_info "=== DRY-RUN PLAN ==="
+    log_info "Input ROM       : ${INPUT_ROM} (${INPUT_EXT})"
+    log_info "Region          : ${REGION}"
+    log_info "Work Dir        : ${WORK_DIR}"
+    log_info "Output Dir      : ${OUT_DIR}"
+    log_info "EROFS Comp      : ${EROFS_COMP}"
+    log_info "Debloat         : $([[ ${SKIP_DEBLOAT} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    log_info "Framework Patch : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    log_info "NezhaControl    : $([[ ${SKIP_APP} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    log_info "KernelSU LKM    : $([[ ${SKIP_KSU} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    exit 0
+fi
+
+# ==============================================================================
+# Tool Resolution
+# ==============================================================================
+find_tool() {
+    local name="$1"
+    if [[ -x "${TOOLS_DIR}/${name}" ]]; then
+        echo "${TOOLS_DIR}/${name}"
+        return 0
+    fi
+    if command -v "${name}" >/dev/null 2>&1; then
+        command -v "${name}"
+        return 0
+    fi
+    # Check Android SDK build-tools for aapt2
+    if [[ "${name}" == "aapt2" ]]; then
+        local sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/opt/android-sdk}}"
+        local hit
+        hit="$(find "${sdk}/build-tools" -maxdepth 2 -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+        if [[ -n "${hit}" && -x "${hit}" ]]; then
+            echo "${hit}"
+            return 0
+        fi
+    fi
+    return 1
+}
+
+require_tool() {
+    local name="$1"
+    local path
+    if ! path="$(find_tool "${name}")"; then
+        log_err "Required tool '${name}' not found! Run: AUTO_INSTALL=1 ./scripts/setup_tools.sh"
+        exit 1
+    fi
+    echo "${path}"
+}
+
+AAPT2_BIN="$(require_tool aapt2)"
+MKFS_EROFS_BIN="$(require_tool mkfs.erofs)"
+LPMAKE_BIN="$(require_tool lpmake)"
+PYTHON3_BIN="$(require_tool python3)"
+
+if [[ "${INPUT_EXT}" == "tgz" ]]; then
+    SIMG2IMG_BIN="$(require_tool simg2img)"
+    LPUNPACK_BIN="$(require_tool lpunpack)"
+else
+    PDG_BIN="$(require_tool payload-dumper-go)"
+fi
+
+EXTRACT_EROFS_BIN="$(find_tool extract.erofs || true)"
+FSCK_EROFS_BIN="$(find_tool fsck.erofs || true)"
+LPDUMP_BIN="$(find_tool lpdump || true)"
+
+if [[ -z "${EXTRACT_EROFS_BIN}" && -z "${FSCK_EROFS_BIN}" ]]; then
+    log_err "Neither extract.erofs nor fsck.erofs found! Install erofs-utils."
+    exit 1
+fi
+
+# Ensure NezhaControl.apk is built if needed
+NEZHA_APK="${EXTRAS_DIR}/apks/NezhaControl.apk"
+NEZHA_PRIV_XML="${EXTRAS_DIR}/permissions/privapp-permissions-nezha.xml"
+if [[ "${SKIP_APP}" -eq 0 && ! -f "${NEZHA_APK}" ]]; then
+    log_warn "NezhaControl.apk missing; building via app/build_apk.sh..."
+    "${REPO_ROOT}/app/build_apk.sh"
+fi
+
+# Ensure nezha_hooks.dex is compiled if needed
+NEZHA_HOOKS_DEX="${SCRIPTS_DIR}/hooks/nezha_hooks.dex"
+if [[ "${SKIP_FRAMEWORK}" -eq 0 && ! -f "${NEZHA_HOOKS_DEX}" ]]; then
+    log_warn "nezha_hooks.dex missing; compiling via scripts/hooks/build_hooks.sh..."
+    "${SCRIPTS_DIR}/hooks/build_hooks.sh"
+fi
+
+cleanup() {
+    if [[ "${KEEP_WORK}" -eq 0 && -d "${WORK_DIR}" ]]; then
+        log_info "Cleaning up working directory: ${WORK_DIR}"
+        rm -rf "${WORK_DIR}"
+    fi
+}
+trap cleanup EXIT
+
+mkdir -p "${WORK_DIR}"/{raw_rom,partitions,extracted,repacked,meta} "${OUT_DIR}/images"
+
+# ==============================================================================
+# Step 1: Unpack Input ROM (.tgz or .zip payload.bin)
+# ==============================================================================
+SUPER_META_SIZE=65536
+SUPER_META_SLOTS=3
+SUPER_GROUP_NAME="qti_dynamic_partitions_a"
+SUPER_TOTAL_SIZE=9663676416  # 9 GiB default fallback for SM8850 if lpdump unavailable
+
+is_sparse_image() {
+    "${PYTHON3_BIN}" - "$1" << 'PYEOF'
+import sys
+with open(sys.argv[1], "rb") as f:
+    magic = f.read(4)
+sys.exit(0 if magic == b"\x3a\xff\x26\xed" else 1)
+PYEOF
+}
+
+if [[ "${INPUT_EXT}" == "tgz" ]]; then
+    log_info "Step 1: Extracting Fastboot .tgz archive..."
+    tar -xzf "${INPUT_ROM}" -C "${WORK_DIR}/raw_rom"
+
+    IMAGES_SRC="$(find "${WORK_DIR}/raw_rom" -type d -name images | head -n 1 || true)"
+    if [[ -z "${IMAGES_SRC}" ]]; then
+        log_err "Could not locate images/ directory inside .tgz archive."
+        exit 1
+    fi
+
+    # Copy all non-super firmware & vbmeta & boot images into output
+    log_info "Copying stock firmware images (vbmeta, boot, modem, etc.)..."
+    find "${IMAGES_SRC}" -maxdepth 1 -type f -name '*.img' ! -name 'super.img' -exec cp -a {} "${OUT_DIR}/images/" \;
+    for extra_fw in "${IMAGES_SRC}"/*.elf "${IMAGES_SRC}"/*.mbn "${IMAGES_SRC}"/*.bin; do
+        [[ -f "${extra_fw}" ]] && cp -a "${extra_fw}" "${OUT_DIR}/images/"
+    done
+
+    STOCK_SUPER="${IMAGES_SRC}/super.img"
+    if [[ ! -f "${STOCK_SUPER}" ]]; then
+        log_err "super.img not found in ${IMAGES_SRC}."
+        exit 1
+    fi
+
+    SUPER_RAW="${WORK_DIR}/super.raw.img"
+    if is_sparse_image "${STOCK_SUPER}"; then
+        log_info "Converting sparse super.img -> raw super.raw.img..."
+        "${SIMG2IMG_BIN}" "${STOCK_SUPER}" "${SUPER_RAW}"
+    else
+        cp -a "${STOCK_SUPER}" "${SUPER_RAW}"
+    fi
+
+    SUPER_TOTAL_SIZE="$(stat -c%s "${SUPER_RAW}")"
+
+    # Parse original super geometry with lpdump if available
+    if [[ -n "${LPDUMP_BIN}" ]]; then
+        log_info "Inspecting original super.img partition layout via lpdump..."
+        LPDUMP_OUT="$("${LPDUMP_BIN}" "${SUPER_RAW}" 2>/dev/null || true)"
+        echo "${LPDUMP_OUT}" > "${WORK_DIR}/meta/lpdump.txt"
+        parsed_slots="$(echo "${LPDUMP_OUT}" | awk '/Metadata slot count:/ {print $4; exit}')"
+        parsed_group="$(echo "${LPDUMP_OUT}" | awk '/Name:/ && /dynamic_partitions/ {print $2; exit}')"
+        [[ -n "${parsed_slots}" ]] && SUPER_META_SLOTS="${parsed_slots}"
+        [[ -n "${parsed_group}" ]] && SUPER_GROUP_NAME="${parsed_group}"
+    fi
+
+    log_info "Unpacking dynamic partitions from super.raw.img via lpunpack..."
+    "${LPUNPACK_BIN}" "${SUPER_RAW}" "${WORK_DIR}/partitions"
+    rm -f "${SUPER_RAW}"
+else
+    log_info "Step 1: Extracting Recovery .zip (payload.bin)..."
+    unzip -q -o "${INPUT_ROM}" payload.bin -d "${WORK_DIR}/raw_rom"
+    if [[ ! -f "${WORK_DIR}/raw_rom/payload.bin" ]]; then
+        log_err "payload.bin not found inside ${INPUT_ROM}."
+        exit 1
+    fi
+
+    log_info "Dumping partitions from payload.bin using payload-dumper-go..."
+    "${PDG_BIN}" -o "${WORK_DIR}/raw_rom/dumped" "${WORK_DIR}/raw_rom/payload.bin"
+
+    # Separate logical dynamic partitions from direct flash images
+    DYNAMIC_CANDIDATES=(
+        system system_ext product mi_ext vendor odm
+        system_dlkm vendor_dlkm odm_dlkm
+    )
+    for img in "${WORK_DIR}/raw_rom/dumped"/*.img; do
+        [[ ! -f "${img}" ]] && continue
+        base="$(basename "${img}" .img)"
+        is_dyn=0
+        for d in "${DYNAMIC_CANDIDATES[@]}"; do
+            if [[ "${base}" == "${d}" || "${base}" == "${d}_a" ]]; then
+                is_dyn=1
+                break
+            fi
+        done
+        if [[ "${is_dyn}" -eq 1 ]]; then
+            mv -f "${img}" "${WORK_DIR}/partitions/${base}.img"
+        else
+            mv -f "${img}" "${OUT_DIR}/images/${base}.img"
+        fi
+    done
+fi
+
+[[ -n "${SUPER_SIZE_OVERRIDE}" ]] && SUPER_TOTAL_SIZE="${SUPER_SIZE_OVERRIDE}"
+
+# Normalize partition filenames: detect whether stock uses *_a suffix
+SLOT_SUFFIX=""
+if [[ -f "${WORK_DIR}/partitions/system_a.img" ]]; then
+    SLOT_SUFFIX="_a"
+fi
+log_ok "Dynamic partitions unpacked (slot suffix: '${SLOT_SUFFIX:-none}', super size: ${SUPER_TOTAL_SIZE} bytes)."
+
+# ==============================================================================
+# Step 2: Unpack Modifiable EROFS Partitions
+# ==============================================================================
+extract_erofs_partition() {
+    local part="$1"
+    local img_path="${WORK_DIR}/partitions/${part}${SLOT_SUFFIX}.img"
+    local dest_dir="${WORK_DIR}/extracted/${part}"
+    [[ ! -f "${img_path}" || ! -s "${img_path}" ]] && return 0
+
+    mkdir -p "${dest_dir}"
+    log_info "Extracting EROFS partition: ${part} (${img_path})..."
+    if [[ -n "${EXTRACT_EROFS_BIN}" ]]; then
+        "${EXTRACT_EROFS_BIN}" -i "${img_path}" -x -o "${WORK_DIR}/extracted" -T 4 >/dev/null
+    else
+        "${FSCK_EROFS_BIN}" --extract="${dest_dir}" --overwrite "${img_path}" >/dev/null
+    fi
+}
+
+for part in "${MODIFIABLE_PARTITIONS[@]}"; do
+    extract_erofs_partition "${part}"
+done
+
+# Auto-detect ROM region (CN vs Global) if --region auto
+detect_region() {
+    local prop_files=(
+        "${WORK_DIR}/extracted/product/etc/build.prop"
+        "${WORK_DIR}/extracted/system/system/build.prop"
+        "${WORK_DIR}/extracted/mi_ext/etc/build.prop"
+    )
+    for pf in "${prop_files[@]}"; do
+        [[ ! -f "${pf}" ]] && continue
+        if grep -qiE '^ro\.product\.mod_device=.*_global' "${pf}" || \
+           grep -qiE '^ro\.miui\.build\.region=(global|eea|tw|in|ru|id)' "${pf}"; then
+            echo "global"
+            return 0
+        fi
+    done
+    echo "cn"
+}
+
+if [[ "${REGION}" == "auto" ]]; then
+    REGION="$(detect_region)"
+    log_ok "Auto-detected ROM region: ${REGION}"
+fi
+
+# ==============================================================================
+# Step 3: Debloat via aapt2 Package Name Matching
+# ==============================================================================
+DEBLOAT_COUNT=0
+DEBLOAT_REPORT="${WORK_DIR}/meta/debloat_report.txt"
+: > "${DEBLOAT_REPORT}"
+
+if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
+    DEBLOAT_LIST="${CONFIG_DIR}/debloat_${REGION}.list"
+    if [[ ! -f "${DEBLOAT_LIST}" ]]; then
+        log_err "Debloat list not found: ${DEBLOAT_LIST}"
+        exit 1
+    fi
+    log_info "Step 3: Debloating using ${DEBLOAT_LIST} via aapt2..."
+
+    # Load target package names into associative array
+    declare -A DEBLOAT_SET=()
+    while IFS= read -r line; do
+        line="${line%%#*}"
+        line="$(echo "${line}" | xargs)"
+        [[ -n "${line}" ]] && DEBLOAT_SET["${line}"]=1
+    done < "${DEBLOAT_LIST}"
+
+    for part in "${MODIFIABLE_PARTITIONS[@]}"; do
+        part_root="${WORK_DIR}/extracted/${part}"
+        [[ ! -d "${part_root}" ]] && continue
+
+        while IFS= read -r -d '' apk_file; do
+            pkg_name="$("${AAPT2_BIN}" dump badging "${apk_file}" 2>/dev/null \
+                | sed -nE "s/^package: name='([^']+)'.*/\1/p" | head -n 1 || true)"
+            [[ -z "${pkg_name}" ]] && continue
+
+            if [[ -n "${DEBLOAT_SET[${pkg_name}]:-}" ]]; then
+                apk_dir="$(dirname "${apk_file}")"
+                parent_base="$(basename "${apk_dir}")"
+                # Remove the app's own subdirectory (never delete top-level app/ or priv-app/)
+                if [[ "${parent_base}" != "app" && "${parent_base}" != "priv-app" && "${parent_base}" != "data-app" && "${parent_base}" != "preinstall" ]]; then
+                    rm -rf "${apk_dir}"
+                    echo "${pkg_name} -> removed dir: ${apk_dir#${WORK_DIR}/extracted/}" >> "${DEBLOAT_REPORT}"
+                else
+                    rm -f "${apk_file}"
+                    echo "${pkg_name} -> removed apk: ${apk_file#${WORK_DIR}/extracted/}" >> "${DEBLOAT_REPORT}"
+                fi
+                DEBLOAT_COUNT=$((DEBLOAT_COUNT + 1))
+            fi
+        done < <(find "${part_root}" -type f -name '*.apk' -print0)
+    done
+    log_ok "Debloat complete: removed ${DEBLOAT_COUNT} bloatware APK(s)."
+else
+    log_warn "Step 3: Skipping debloat (--skip-debloat)."
+fi
+
+# ==============================================================================
+# Step 4: Framework & Services Patching + ART Cache Cleanup
+# ==============================================================================
+if [[ "${SKIP_FRAMEWORK}" -eq 0 ]]; then
+    SYS_ROOT="${WORK_DIR}/extracted/system"
+    if [[ -d "${SYS_ROOT}" ]]; then
+        log_info "Step 4: Patching framework.jar & services.jar with NezhaHooks..."
+        "${PYTHON3_BIN}" "${SCRIPTS_DIR}/patch_framework.py" \
+            --system-root "${SYS_ROOT}" \
+            --hooks-dex "${NEZHA_HOOKS_DEX}" \
+            --tools-dir "${TOOLS_DIR}" \
+            --api-level 36
+        log_ok "Framework & services patched and stale ART oat/vdex caches cleared."
+    else
+        log_warn "Extracted system partition not found; skipping framework patch."
+    fi
+else
+    log_warn "Step 4: Skipping framework patch (--skip-framework)."
+fi
+
+# ==============================================================================
+# Step 5: Inject Privileged NezhaControl.apk + Permissions XML
+# ==============================================================================
+if [[ "${SKIP_APP}" -eq 0 ]]; then
+    log_info "Step 5: Injecting privileged NezhaControl.apk..."
+    if [[ -d "${WORK_DIR}/extracted/system_ext" ]]; then
+        APP_TARGET_BASE="${WORK_DIR}/extracted/system_ext"
+    elif [[ -d "${WORK_DIR}/extracted/system/system" ]]; then
+        APP_TARGET_BASE="${WORK_DIR}/extracted/system/system"
+    else
+        APP_TARGET_BASE="${WORK_DIR}/extracted/system"
+    fi
+
+    install -d -m 0755 "${APP_TARGET_BASE}/priv-app/NezhaControl"
+    install -m 0644 "${NEZHA_APK}" "${APP_TARGET_BASE}/priv-app/NezhaControl/NezhaControl.apk"
+
+    install -d -m 0755 "${APP_TARGET_BASE}/etc/permissions"
+    install -m 0644 "${NEZHA_PRIV_XML}" "${APP_TARGET_BASE}/etc/permissions/privapp-permissions-nezha.xml"
+    log_ok "Injected NezhaControl.apk into ${APP_TARGET_BASE#${WORK_DIR}/extracted/}/priv-app/NezhaControl/"
+else
+    log_warn "Step 5: Skipping NezhaControl.apk injection (--skip-app)."
+fi
+
+# ==============================================================================
+# Step 6: Apply Safe build_tweaks.prop (Zero Conflicting GMS Spoof Props)
+# ==============================================================================
+TWEAKS_PROP="${CONFIG_DIR}/build_tweaks.prop"
+if [[ -f "${TWEAKS_PROP}" ]]; then
+    log_info "Step 6: Applying safe build_tweaks.prop..."
+    TARGET_PROP=""
+    for cand in \
+        "${WORK_DIR}/extracted/product/etc/build.prop" \
+        "${WORK_DIR}/extracted/system/system/build.prop" \
+        "${WORK_DIR}/extracted/system/build.prop"; do
+        if [[ -f "${cand}" ]]; then
+            TARGET_PROP="${cand}"
+            break
+        fi
+    done
+
+    if [[ -n "${TARGET_PROP}" ]]; then
+        "${PYTHON3_BIN}" - "${TWEAKS_PROP}" "${TARGET_PROP}" << 'PYEOF'
+import sys
+from pathlib import Path
+
+tweaks_path = Path(sys.argv[1])
+target_path = Path(sys.argv[2])
+
+FORBIDDEN = (
+    "ro.build.fingerprint",
+    "ro.product.fingerprint",
+    "ro.boot.verifiedbootstate",
+    "ro.boot.vbmeta.device_state",
+    "ro.build.tags",
+    "ro.debuggable",
+)
+
+tweaks = {}
+for raw in tweaks_path.read_text(encoding="utf-8").splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    k, v = line.split("=", 1)
+    k, v = k.strip(), v.strip()
+    for bad in FORBIDDEN:
+        if k.startswith(bad):
+            raise SystemExit(f"ERROR: Forbidden GMS spoof prop '{k}' in build_tweaks.prop!")
+    tweaks[k] = v
+
+existing_lines = target_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+updated_lines = []
+seen = set()
+for line in existing_lines:
+    stripped = line.strip()
+    if stripped and not stripped.startswith("#") and "=" in stripped:
+        k = stripped.split("=", 1)[0].strip()
+        if k in tweaks:
+            updated_lines.append(f"{k}={tweaks[k]}")
+            seen.add(k)
+            continue
+    updated_lines.append(line)
+
+updated_lines.append("")
+updated_lines.append("# --- Nezha ROM Kitchen Safe Tweaks ---")
+for k, v in tweaks.items():
+    if k not in seen:
+        updated_lines.append(f"{k}={v}")
+
+target_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
+print(f"Applied {len(tweaks)} safe properties to {target_path}")
+PYEOF
+    else
+        log_warn "No target build.prop found; skipping build_tweaks.prop."
+    fi
+fi
+
+# ==============================================================================
+# Step 7: KernelSU (LKM) Patch on init_boot.img (Keep init_boot_stock.img)
+# ==============================================================================
+if [[ "${SKIP_KSU}" -eq 0 ]]; then
+    STOCK_INIT_BOOT="${OUT_DIR}/images/init_boot.img"
+    STOCK_BOOT="${OUT_DIR}/images/boot.img"
+    if [[ -f "${STOCK_INIT_BOOT}" ]]; then
+        log_info "Step 7: Patching init_boot.img with KernelSU LKM..."
+        KSU_CMD=("${SCRIPTS_DIR}/patch_ksu.sh" --init-boot "${STOCK_INIT_BOOT}" --out-dir "${OUT_DIR}/images")
+        [[ -f "${STOCK_BOOT}" ]] && KSU_CMD+=(--boot "${STOCK_BOOT}")
+        [[ -n "${KMI}" ]] && KSU_CMD+=(--kmi "${KMI}")
+        [[ -n "${LKM_KO}" ]] && KSU_CMD+=(--lkm "${LKM_KO}")
+        "${KSU_CMD[@]}"
+    else
+        log_warn "init_boot.img not found in extracted stock images; skipping KernelSU patch."
+    fi
+else
+    log_warn "Step 7: Skipping KernelSU patch (--skip-ksu)."
+fi
+
+# ==============================================================================
+# Step 8: Repack Modified EROFS Partitions & Build super.img
+# ==============================================================================
+generate_fs_metadata() {
+    local part="$1"
+    local root_dir="$2"
+    local fs_cfg="$3"
+    local file_ctx="$4"
+
+    "${PYTHON3_BIN}" - "${part}" "${root_dir}" "${fs_cfg}" "${file_ctx}" << 'PYEOF'
+import os
+import re
+import sys
+from pathlib import Path
+
+part, root_str, fs_cfg_str, file_ctx_str = sys.argv[1:5]
+root = Path(root_str)
+mount_prefix = "" if part == "system" else f"{part}"
+
+fs_lines = []
+ctx_lines = [f"/{re.escape(part)}(/.*)? u:object_r:system_file:s0"]
+
+if part == "system":
+    fs_lines.append("/ 0 0 0755")
+    ctx_lines = [
+        "/ u:object_r:rootfs:s0",
+        "/system(/.*)? u:object_r:system_file:s0",
+        "/system/bin(/.*)? u:object_r:system_file:s0",
+        "/system/framework(/.*)? u:object_r:system_file:s0",
+    ]
+else:
+    fs_lines.append(f"/{part} 0 0 0755")
+
+for dirpath, dirnames, filenames in os.walk(root):
+    rel_dir = Path(dirpath).relative_to(root)
+    for name in sorted(dirnames):
+        p = Path(dirpath) / name
+        rel = (rel_dir / name).as_posix().lstrip("./")
+        full = f"{mount_prefix}/{rel}".lstrip("/")
+        mode = oct(p.lstat().st_mode & 0o7777)[2:].zfill(4)
+        fs_lines.append(f"{full} 0 0 {mode}")
+    for name in sorted(filenames):
+        p = Path(dirpath) / name
+        rel = (rel_dir / name).as_posix().lstrip("./")
+        full = f"{mount_prefix}/{rel}".lstrip("/")
+        st = p.lstat()
+        mode = oct(st.st_mode & 0o7777)[2:].zfill(4)
+        if os.path.islink(p):
+            target = os.readlink(p)
+            fs_lines.append(f"{full} 0 0 0644 {target}")
+        else:
+            fs_lines.append(f"{full} 0 0 {mode}")
+
+Path(fs_cfg_str).write_text("\n".join(fs_lines) + "\n", encoding="utf-8")
+Path(file_ctx_str).write_text("\n".join(ctx_lines) + "\n", encoding="utf-8")
+PYEOF
+}
+
+log_info "Step 8: Repacking modified EROFS partitions..."
+for part in "${MODIFIABLE_PARTITIONS[@]}"; do
+    part_dir="${WORK_DIR}/extracted/${part}"
+    [[ ! -d "${part_dir}" ]] && continue
+
+    fs_cfg="${WORK_DIR}/meta/${part}_fs_config"
+    file_ctx="${WORK_DIR}/meta/${part}_file_contexts"
+    # Reuse extract.erofs config if present, otherwise generate cleanly
+    if [[ ! -f "${fs_cfg}" || ! -f "${file_ctx}" ]]; then
+        generate_fs_metadata "${part}" "${part_dir}" "${fs_cfg}" "${file_ctx}"
+    fi
+
+    out_img="${WORK_DIR}/repacked/${part}${SLOT_SUFFIX}.img"
+    mount_pt="/${part}"
+    [[ "${part}" == "system" ]] && mount_pt="/"
+
+    log_info "  mkfs.erofs -> ${part}${SLOT_SUFFIX}.img (comp=${EROFS_COMP})"
+    "${MKFS_EROFS_BIN}" \
+        -z "${EROFS_COMP}" \
+        -T 1230768000 \
+        --mount-point="${mount_pt}" \
+        --fs-config-file="${fs_cfg}" \
+        --file-contexts="${file_ctx}" \
+        "${out_img}" \
+        "${part_dir}" >/dev/null
+
+    # Replace unpacked partition image with newly repacked image
+    mv -f "${out_img}" "${WORK_DIR}/partitions/${part}${SLOT_SUFFIX}.img"
+done
+
+log_info "Building dynamic super.img via lpmake..."
+LPMAKE_ARGS=(
+    --metadata-size "${SUPER_META_SIZE}"
+    --super-name super
+    --metadata-slots "${SUPER_META_SLOTS}"
+    --device "super:${SUPER_TOTAL_SIZE}"
+)
+
+# Calculate total bytes of all dynamic partitions to size group cleanly
+TOTAL_PARTS_BYTES=0
+PARTITION_FILES=()
+for p_img in "${WORK_DIR}/partitions"/*.img; do
+    [[ ! -f "${p_img}" ]] && continue
+    p_size="$(stat -c%s "${p_img}")"
+    # Align size to 4096 bytes
+    p_size=$(( (p_size + 4095) / 4096 * 4096 ))
+    TOTAL_PARTS_BYTES=$((TOTAL_PARTS_BYTES + p_size))
+    PARTITION_FILES+=("${p_img}")
+done
+
+# Ensure super_total_size can hold all partitions + metadata headroom (4 MiB)
+MIN_SUPER_NEEDED=$(( TOTAL_PARTS_BYTES + 4194304 ))
+if (( MIN_SUPER_NEEDED > SUPER_TOTAL_SIZE )); then
+    log_warn "Partition sum (${TOTAL_PARTS_BYTES}) exceeds super size (${SUPER_TOTAL_SIZE}); expanding super size."
+    SUPER_TOTAL_SIZE=$(( (MIN_SUPER_NEEDED + 1048575) / 1048576 * 1048576 ))
+    LPMAKE_ARGS=(
+        --metadata-size "${SUPER_META_SIZE}"
+        --super-name super
+        --metadata-slots "${SUPER_META_SLOTS}"
+        --device "super:${SUPER_TOTAL_SIZE}"
+    )
+fi
+
+GROUP_MAX_SIZE=$(( SUPER_TOTAL_SIZE - 4194304 ))
+LPMAKE_ARGS+=(--group "${SUPER_GROUP_NAME}:${GROUP_MAX_SIZE}")
+
+for p_img in "${PARTITION_FILES[@]}"; do
+    p_name="$(basename "${p_img}" .img)"
+    p_size="$(stat -c%s "${p_img}")"
+    if [[ "${p_size}" -gt 0 ]]; then
+        LPMAKE_ARGS+=(--partition "${p_name}:readonly:${p_size}:${SUPER_GROUP_NAME}")
+        LPMAKE_ARGS+=(--image "${p_name}=${p_img}")
+    else
+        LPMAKE_ARGS+=(--partition "${p_name}:readonly:0:${SUPER_GROUP_NAME}")
+    fi
+done
+
+LPMAKE_ARGS+=(--sparse --output "${OUT_DIR}/images/super.img")
+"${LPMAKE_BIN}" "${LPMAKE_ARGS[@]}"
+log_ok "Built sparse super.img -> ${OUT_DIR}/images/super.img ($(du -h "${OUT_DIR}/images/super.img" | awk '{print $1}'))"
+
+# ==============================================================================
+# Step 9: Bundle Release Scripts & Checksums
+# ==============================================================================
+cp -a "${REPO_ROOT}/flash_rom.sh" "${OUT_DIR}/flash_rom.sh"
+chmod +x "${OUT_DIR}/flash_rom.sh"
+cp -a "${SCRIPTS_DIR}/install_ksu_modules.sh" "${OUT_DIR}/install_ksu_modules.sh"
+chmod +x "${OUT_DIR}/install_ksu_modules.sh"
+[[ -f "${DEBLOAT_REPORT}" ]] && cp -a "${DEBLOAT_REPORT}" "${OUT_DIR}/debloat_report.txt"
+
+cat > "${OUT_DIR}/BUILD_INFO.txt" << EOF
+Device           : Xiaomi 17 Ultra (nezha / SM8850)
+Edition          : Nezha ROM Kitchen - Plan B Custom Stock (HyperOS 3/4)
+Source ROM       : ${ROM_BASENAME}
+Region Profile   : ${REGION}
+Build Timestamp  : ${BUILD_TS}
+Debloated APKs   : ${DEBLOAT_COUNT}
+Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (services.jar + framework.jar + nezha_hooks.dex)" || echo "Skipped")
+NezhaControl APK : $([[ ${SKIP_APP} -eq 0 ]] && echo "Preinstalled (priv-app)" || echo "Skipped")
+KernelSU (LKM)   : $([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped")
+EOF
+
+(cd "${OUT_DIR}/images" && sha256sum *.img > "${OUT_DIR}/SHA256SUMS.txt")
+
+echo ""
+log_ok "=================================================================="
+log_ok " Nezha Plan-B ROM 建置完成！"
+log_ok " 輸出目錄 : ${OUT_DIR}"
+log_ok " 線刷指令 : cd \"${OUT_DIR}\" && ./flash_rom.sh"
+log_ok " 模組安裝 : 開機後執行 ./install_ksu_modules.sh"
+log_ok "=================================================================="

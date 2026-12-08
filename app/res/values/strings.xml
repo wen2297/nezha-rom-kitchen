@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">哪吒控制台</string>
+    <string name="app_subtitle">Xiaomi 17 Ultra (nezha) · 方案 B 官改特權中樞</string>
+
+    <string name="title_screenshot_app_list">截圖白名單 / 黑名單管理</string>
+    <string name="title_debloat_manager">系統精簡停用 / 還原管理</string>
+    <string name="title_ksu_modules">KernelSU 模組狀態檢視</string>
+
+    <string name="section_core_patch">核心破解 (無鎖 Hook · 即時生效)</string>
+    <string name="section_screenshot">允許任何視窗截圖 (解除 FLAG_SECURE)</string>
+    <string name="section_display">顯示與流暢度</string>
+    <string name="section_hyperos">HyperOS 系統增強</string>
+    <string name="section_tools">系統管理與進階工具</string>
+
+    <string name="overlay_channel_name">即時更新率疊層</string>
+</resources>

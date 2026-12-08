@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Unit tests for scripts/patch_framework.py, nezha_hooks.dex, and build_tweaks.prop."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import patch_framework as pf  # noqa: E402
+
+
+# ==============================================================================
+# Fixtures: realistic Android 16 / HyperOS smali snippets
+# ==============================================================================
+
+WINDOW_STATE_SMALI = """\
+.class Lcom/android/server/wm/WindowState;
+.super Lcom/android/server/wm/WindowContainer;
+
+.method public isSecureLocked()Z
+    .locals 0
+
+    .prologue
+    iget-object v0, p0, Lcom/android/server/wm/WindowState;->mAttrs:Landroid/view/WindowManager$LayoutParams;
+    const/4 v0, 0x1
+    return v0
+.end method
+"""
+
+WINDOW_STATE_REGISTERS_SMALI = """\
+.class Lcom/android/server/wm/WindowState;
+.super Lcom/android/server/wm/WindowContainer;
+
+.method public isSecureLocked()Z
+    .registers 1
+    .annotation runtime Ljava/lang/Deprecated;
+    .end annotation
+
+    const/4 v0, 0x1
+    return v0
+.end method
+"""
+
+PM_UTILS_SMALI = """\
+.class public final Lcom/android/server/pm/PackageManagerServiceUtils;
+.super Ljava/lang/Object;
+
+.method public static checkDowngrade(Lcom/android/server/pm/pkg/AndroidPackage;Landroid/content/pm/PackageInfoLite;)V
+    .locals 2
+    .param p0, "before"    # Lcom/android/server/pm/pkg/AndroidPackage;
+    .param p1, "after"    # Landroid/content/pm/PackageInfoLite;
+        .annotation build Landroid/annotation/NonNull;
+        .end annotation
+    .end param
+
+    return-void
+.end method
+
+.method public static verifySignatures(Lcom/android/server/pm/PackageSetting;Lcom/android/server/pm/SharedUserSetting;Lcom/android/server/pm/PackageSetting;Landroid/content/pm/SigningDetails;ZZZ)Z
+    .locals 3
+
+    const/4 v0, 0x1
+    return v0
+.end method
+
+.method public static compareSignatures([Landroid/content/pm/Signature;[Landroid/content/pm/Signature;)I
+    .locals 1
+
+    const/4 v0, -0x3
+    return v0
+.end method
+
+.method public static compareSignaturesCompat(Lcom/android/server/pm/PackageSignatures;Lcom/android/server/pm/pkg/AndroidPackage;)I
+    .locals 0
+
+    const/4 v0, -0x3
+    return v0
+.end method
+
+.method public static compareSignaturesRecover(Lcom/android/server/pm/PackageSignatures;Lcom/android/server/pm/pkg/AndroidPackage;)I
+    .locals 1
+
+    const/4 v0, -0x3
+    return v0
+.end method
+"""
+
+APK_SIG_VERIFIER_SMALI = """\
+.class public Landroid/util/apk/ApkSignatureVerifier;
+.super Ljava/lang/Object;
+
+.method public static getMinimumSignatureSchemeVersionForTargetSdk(I)I
+    .locals 0
+
+    const/4 v0, 0x2
+    return v0
+.end method
+
+.method public static verifySignatures(Landroid/content/pm/parsing/result/ParseInput;Ljava/lang/String;IZ)Landroid/content/pm/parsing/result/ParseResult;
+    .locals 2
+
+    const/4 v0, 0x0
+    return-object v0
+.end method
+
+.method private static verifyV3Scheme(Landroid/content/pm/parsing/result/ParseInput;Ljava/lang/String;Z)Landroid/content/pm/parsing/result/ParseResult;
+    .locals 1
+
+    const/4 v0, 0x0
+    return-object v0
+.end method
+
+.method private static verifyV1Scheme(Landroid/content/pm/parsing/result/ParseInput;Ljava/lang/String;Z)Landroid/content/pm/parsing/result/ParseResult;
+    .locals 1
+
+    const/4 v0, 0x0
+    return-object v0
+.end method
+"""
+
+SIGNING_DETAILS_SMALI = """\
+.class public final Landroid/content/pm/SigningDetails;
+.super Ljava/lang/Object;
+
+.method public checkCapability(Landroid/content/pm/SigningDetails;I)Z
+    .locals 0
+
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public checkCapability(Ljava/lang/String;I)Z
+    .locals 1
+
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public checkCapabilityRecover(Landroid/content/pm/SigningDetails;I)Z
+    .locals 1
+
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public hasAncestorOrSelf(Landroid/content/pm/SigningDetails;)Z
+    .locals 1
+
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public signaturesMatchExactly(Landroid/content/pm/SigningDetails;)Z
+    .locals 1
+
+    const/4 v0, 0x0
+    return v0
+.end method
+
+.method public abstract ignoredAbstractMethod()Z
+.end method
+"""
+
+
+# ==============================================================================
+# Smali Patch Tests
+# ==============================================================================
+
+
+def test_patch_window_state_locals_bump_and_idempotency():
+    patched, applied, skipped = pf.patch_window_state_smali(WINDOW_STATE_SMALI)
+    assert applied == ["isSecureLocked()Z"]
+    assert skipped == []
+    assert ".locals 1" in patched
+    assert "getOwningPackage()Ljava/lang/String;" in patched
+    assert "Lcom/nezha/hooks/NezhaHooks;->shouldBypassSecureFlag(Ljava/lang/String;)Z" in patched
+    assert "const/4 v0, 0x0" in patched
+
+    # Idempotency check
+    patched2, applied2, skipped2 = pf.patch_window_state_smali(patched)
+    assert applied2 == []
+    assert skipped2 == ["isSecureLocked()Z"]
+    assert patched2 == patched
+
+
+def test_patch_window_state_registers_and_annotations():
+    patched, applied, skipped = pf.patch_window_state_smali(WINDOW_STATE_REGISTERS_SMALI)
+    assert applied == ["isSecureLocked()Z"]
+    # Non-static 0-arg method needs 1 param reg (p0) + 1 local reg (v0) = 2
+    assert ".registers 2" in patched
+    # Hook must appear AFTER .end annotation
+    assert patched.index(".end annotation") < patched.index("# NEZHA_HOOK:isSecureLocked")
+
+
+def test_patch_pm_utils_all_methods():
+    patched, applied, skipped = pf.patch_pm_utils_smali(PM_UTILS_SMALI)
+    assert len(applied) == 5
+    assert any(sig.startswith("checkDowngrade(") for sig in applied)
+    assert any(sig.startswith("verifySignatures(") for sig in applied)
+    assert any(sig.startswith("compareSignatures(") for sig in applied)
+    assert any(sig.startswith("compareSignaturesCompat(") for sig in applied)
+    assert any(sig.startswith("compareSignaturesRecover(") for sig in applied)
+
+    # Ensure param annotation block stayed intact before injected hook
+    assert patched.index(".end param") < patched.index("# NEZHA_HOOK:checkDowngrade")
+    assert "Lcom/nezha/hooks/NezhaHooks;->isAllowDowngrade()Z" in patched
+    assert "Lcom/nezha/hooks/NezhaHooks;->isDisableSigVerify()Z" in patched
+    assert "Lcom/nezha/hooks/NezhaHooks;->isAllowSigMismatch()Z" in patched
+
+    # Second run is a clean no-op
+    patched2, applied2, skipped2 = pf.patch_pm_utils_smali(patched)
+    assert applied2 == []
+    assert len(skipped2) == 5
+    assert patched2 == patched
+
+
+def test_patch_apk_signature_verifier():
+    patched, applied, skipped = pf.patch_apk_signature_verifier_smali(APK_SIG_VERIFIER_SMALI)
+    assert "getMinimumSignatureSchemeVersionForTargetSdk(I)I" in applied
+    assert any(sig.startswith("verifySignatures(") for sig in applied)
+    assert any(sig.startswith("verifyV3Scheme(") for sig in applied)
+    assert any(sig.startswith("verifyV1Scheme(") for sig in applied)
+
+    # verifySignatures(ParseInput, String, int, boolean) -> static -> boolean is p3
+    assert "const/16 p3, 0x0" in patched
+    # verifyV3Scheme(ParseInput, String, boolean) -> static -> boolean is p2
+    assert "const/16 p2, 0x0" in patched
+    # getMinimumSignatureSchemeVersionForTargetSdk returns 1 when bypassed
+    assert "const/4 v0, 0x1" in patched
+
+    patched2, applied2, skipped2 = pf.patch_apk_signature_verifier_smali(patched)
+    assert applied2 == []
+    assert len(skipped2) == 4
+    assert patched2 == patched
+
+
+def test_find_last_boolean_param_register_wide_and_instance():
+    # Static with wide J param: p0(L), p1-p2(J), p3(Z)
+    assert pf.find_last_boolean_param_register("public static", "Ljava/lang/String;JZ") == "p3"
+    # Instance method: p0(this), p1(I), p2-p3(D), p4(Z)
+    assert pf.find_last_boolean_param_register("public", "IDZ") == "p4"
+    # No boolean parameter
+    assert pf.find_last_boolean_param_register("public static", "Ljava/lang/String;I") is None
+
+
+def test_patch_signing_details():
+    patched, applied, skipped = pf.patch_signing_details_smali(SIGNING_DETAILS_SMALI)
+    assert len(applied) == 5
+    assert "checkCapability(Landroid/content/pm/SigningDetails;I)Z" in applied
+    assert "checkCapability(Ljava/lang/String;I)Z" in applied
+    assert "checkCapabilityRecover(Landroid/content/pm/SigningDetails;I)Z" in applied
+    assert "hasAncestorOrSelf(Landroid/content/pm/SigningDetails;)Z" in applied
+    assert "signaturesMatchExactly(Landroid/content/pm/SigningDetails;)Z" in applied
+    # Abstract method must never be touched
+    assert "ignoredAbstractMethod()Z" not in applied
+    assert patched.count("Lcom/nezha/hooks/NezhaHooks;->isAllowSigMismatch()Z") == 5
+
+    patched2, applied2, skipped2 = pf.patch_signing_details_smali(patched)
+    assert applied2 == []
+    assert len(skipped2) == 5
+    assert patched2 == patched
+
+
+# ==============================================================================
+# ART Cache Cleanup Tests
+# ==============================================================================
+
+
+def test_clean_art_caches(tmp_path: Path):
+    fw_dir = tmp_path / "system" / "framework"
+    (fw_dir / "oat" / "arm64").mkdir(parents=True)
+    (fw_dir / "arm64").mkdir(parents=True)
+
+    # Files that MUST be deleted
+    to_delete = [
+        fw_dir / "oat" / "arm64" / "services.odex",
+        fw_dir / "oat" / "arm64" / "services.vdex",
+        fw_dir / "oat" / "arm64" / "services.art",
+        fw_dir / "arm64" / "boot-framework.oat",
+        fw_dir / "arm64" / "boot-framework.vdex",
+        fw_dir / "arm64" / "boot-framework.art",
+        fw_dir / "services.jar.prof",
+    ]
+    # Files that MUST be kept
+    to_keep = [
+        fw_dir / "services.jar",
+        fw_dir / "framework.jar",
+        fw_dir / "arm64" / "boot-telephony-common.oat",
+    ]
+    for f in to_delete + to_keep:
+        f.write_bytes(b"dummy")
+
+    removed = pf.clean_art_caches(tmp_path)
+    assert set(removed) == set(to_delete)
+    for f in to_delete:
+        assert not f.exists()
+    for f in to_keep:
+        assert f.exists()
+
+
+# ==============================================================================
+# Compiled nezha_hooks.dex & Config Safety Verification
+# ==============================================================================
+
+
+def test_compiled_nezha_hooks_dex_is_valid():
+    dex_path = REPO_ROOT / "scripts" / "hooks" / "nezha_hooks.dex"
+    assert dex_path.is_file(), "scripts/hooks/nezha_hooks.dex must be precompiled"
+    raw = dex_path.read_bytes()
+    assert raw[:4] == b"dex\n"
+    assert b"Lcom/nezha/hooks/NezhaHooks;" in raw
+    for symbol in (
+        b"shouldBypassSecureFlag",
+        b"isAllowDowngrade",
+        b"isDisableSigVerify",
+        b"isAllowSigMismatch",
+        b"persist.sys.nezha.allow_downgrade",
+        b"persist.sys.nezha.disable_sig_verify",
+        b"persist.sys.nezha.allow_sig_mismatch",
+        b"persist.sys.nezha.screenshot_mode",
+    ):
+        assert symbol in raw, f"Missing expected symbol in nezha_hooks.dex: {symbol!r}"
+
+    # Verify dexdump reports exactly 1 class_def (no SystemProperties stub leaked!)
+    dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
+    if dexdump.is_file():
+        out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
+        assert "class_defs_size     : 1" in out
+
+
+def test_build_tweaks_prop_has_no_conflicting_gms_spoof_props():
+    prop_file = REPO_ROOT / "config" / "build_tweaks.prop"
+    assert prop_file.is_file()
+    forbidden_prefixes = (
+        "ro.build.fingerprint",
+        "ro.product.fingerprint",
+        "ro.system.build.fingerprint",
+        "ro.vendor.build.fingerprint",
+        "ro.boot.verifiedbootstate",
+        "ro.boot.vbmeta.device_state",
+        "ro.boot.flash.locked",
+        "ro.build.tags",
+        "ro.build.type",
+        "ro.debuggable",
+        "ro.secure",
+        "persist.sys.pihooks",
+    )
+    for raw_line in prop_file.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0].strip()
+        for bad in forbidden_prefixes:
+            assert not key.startswith(bad), (
+                f"Conflicting GMS/Play Integrity property '{key}' found in build_tweaks.prop"
+            )
+
+
+# ==============================================================================
+# Multi-DEX JAR Patching Pipeline Test (with mocked baksmali/smali)
+# ==============================================================================
+
+
+def test_patch_jar_injects_hooks_dex_and_patches_smali(tmp_path: Path, monkeypatch):
+    # Create a synthetic framework.jar with classes.dex and classes2.dex
+    jar_path = tmp_path / "framework.jar"
+    with zipfile.ZipFile(jar_path, "w") as zf:
+        zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+        zf.writestr("classes.dex", b"dex\n039\x00dummy1")
+        zf.writestr("classes2.dex", b"dex\n039\x00dummy2")
+
+    fake_baksmali = tmp_path / "baksmali.jar"
+    fake_smali = tmp_path / "smali.jar"
+    fake_baksmali.write_bytes(b"fake")
+    fake_smali.write_bytes(b"fake")
+    hooks_dex = REPO_ROOT / "scripts" / "hooks" / "nezha_hooks.dex"
+
+    def fake_run_cmd(cmd):
+        if str(fake_baksmali) in cmd:
+            out_dir = Path(cmd[cmd.index("-o") + 1])
+            in_dex = Path(cmd[-1])
+            out_dir.mkdir(parents=True, exist_ok=True)
+            if in_dex.name == "classes2.dex":
+                target = out_dir / "android/content/pm/SigningDetails.smali"
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(SIGNING_DETAILS_SMALI, encoding="utf-8")
+        elif str(fake_smali) in cmd:
+            out_dex = Path(cmd[cmd.index("-o") + 1])
+            in_dir = Path(cmd[-1])
+            sd = (in_dir / "android/content/pm/SigningDetails.smali").read_text(encoding="utf-8")
+            assert "Lcom/nezha/hooks/NezhaHooks;->isAllowSigMismatch()Z" in sd
+            out_dex.write_bytes(b"dex\n039\x00rebuilt_classes2")
+
+    monkeypatch.setattr(pf, "_run_cmd", fake_run_cmd)
+
+    summary = pf.patch_jar(
+        jar_path=jar_path,
+        target_kind="framework",
+        baksmali_jar=fake_baksmali,
+        smali_jar=fake_smali,
+        hooks_dex=hooks_dex,
+        api_level=36,
+    )
+    assert summary["patched_dexes"] == ["classes2.dex"]
+    assert summary["hooks_injected_as"] == "classes3.dex"
+
+    with zipfile.ZipFile(jar_path, "r") as zf:
+        names = set(zf.namelist())
+        assert {"META-INF/MANIFEST.MF", "classes.dex", "classes2.dex", "classes3.dex"} == names
+        assert zf.read("classes.dex") == b"dex\n039\x00dummy1"
+        assert zf.read("classes2.dex") == b"dex\n039\x00rebuilt_classes2"
+        assert zf.read("classes3.dex") == hooks_dex.read_bytes()
+
+    # Re-running must NOT inject classes4.dex because NezhaHooks is already in classes3.dex
+    summary2 = pf.patch_jar(
+        jar_path=jar_path,
+        target_kind="framework",
+        baksmali_jar=fake_baksmali,
+        smali_jar=fake_smali,
+        hooks_dex=hooks_dex,
+        api_level=36,
+    )
+    assert summary2["hooks_injected_as"] is None
+
+
+def test_prebuilt_nezha_control_apk_and_privapp_xml():
+    apk_path = REPO_ROOT / "extras" / "apks" / "NezhaControl.apk"
+    xml_path = REPO_ROOT / "extras" / "permissions" / "privapp-permissions-nezha.xml"
+    assert apk_path.is_file(), "extras/apks/NezhaControl.apk must be prebuilt"
+    assert xml_path.is_file(), "privapp-permissions-nezha.xml must exist"
+
+    xml_text = xml_path.read_text(encoding="utf-8")
+    assert 'package="com.nezha.control"' in xml_text
+    assert "android.permission.WRITE_SECURE_SETTINGS" in xml_text
+    assert "android.permission.REBOOT" in xml_text
+
+    aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
+    apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
+    if aapt2.is_file():
+        badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
+        assert "package: name='com.nezha.control'" in badging
+    if apksigner.is_file():
+        verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
+        assert "Verifies" in verify
+
