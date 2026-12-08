@@ -212,7 +212,11 @@ install_erofs_tools() {
     trap 'rm -rf "${tmp_dir}"' RETURN
 
     if download_file "${url}" "${tmp_dir}/erofs.zip"; then
-        unzip -q -o "${tmp_dir}/erofs.zip" -d "${tmp_dir}"
+        if command -v unzip >/dev/null 2>&1; then
+            unzip -q -o "${tmp_dir}/erofs.zip" -d "${tmp_dir}"
+        else
+            python3 -m zipfile -e "${tmp_dir}/erofs.zip" "${tmp_dir}"
+        fi
         for bin_name in extract.erofs mkfs.erofs fsck.erofs; do
             local hit
             hit="$(find "${tmp_dir}" -type f -name "${bin_name}" | head -n 1 || true)"

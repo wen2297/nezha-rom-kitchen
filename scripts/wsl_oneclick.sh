@@ -61,37 +61,34 @@ chmod +x \
     "${REPO_ROOT}"/scripts/ksu_boot/*.sh \
     "${REPO_ROOT}/app/build_apk.sh" 2>/dev/null || true
 
-# 1. Auto-download binary tools if missing
+# 1. Check and install Ubuntu system packages FIRST (so unzip/java/aapt/simg2img exist)
+NEED_APT=0
+for cmd in simg2img java python3 unzip zip curl; do
+    command -v "${cmd}" >/dev/null 2>&1 || NEED_APT=1
+done
+if ! command -v aapt2 >/dev/null 2>&1 && ! command -v aapt >/dev/null 2>&1; then
+    NEED_APT=1
+fi
+
+if [[ "${NEED_APT}" -eq 1 ]]; then
+    log_info "偵測到缺少 Ubuntu 系統套件（unzip/java/aapt/simg2img 等），將透過 sudo apt-get 自動安裝（請輸入您剛才設定的 Ubuntu 密碼）..."
+    "${REPO_ROOT}/scripts/setup_tools.sh" --install-apt
+fi
+
+# 2. Auto-download binary tools if missing
 NEED_TOOLS=0
 for jar in baksmali.jar smali.jar; do
     [[ ! -s "${REPO_ROOT}/tools/${jar}" ]] && NEED_TOOLS=1
 done
-for bin in ksud payload-dumper-go lpmake lpunpack; do
+for bin in ksud payload-dumper-go extract.erofs lpmake lpunpack; do
     if [[ ! -x "${REPO_ROOT}/tools/${bin}" ]] && ! command -v "${bin}" >/dev/null 2>&1; then
         NEED_TOOLS=1
     fi
 done
 
 if [[ "${NEED_TOOLS}" -eq 1 ]]; then
-    log_info "首次執行：自動下載 baksmali / smali / ksud / payload-dumper-go / extract.erofs / lpmake / lpunpack..."
+    log_info "自動下載缺失的工具鏈（baksmali / smali / ksud / payload-dumper-go / extract.erofs / lpmake / lpunpack）..."
     AUTO_INSTALL=1 "${REPO_ROOT}/scripts/setup_tools.sh"
-fi
-
-# 2. Check Ubuntu system packages
-NEED_APT=0
-for cmd in simg2img java python3 unzip zip curl; do
-    command -v "${cmd}" >/dev/null 2>&1 || NEED_APT=1
-done
-if [[ ! -x "${REPO_ROOT}/tools/mkfs.erofs" ]] && ! command -v mkfs.erofs >/dev/null 2>&1; then
-    NEED_APT=1
-fi
-if ! command -v aapt2 >/dev/null 2>&1 && ! command -v aapt >/dev/null 2>&1; then
-    NEED_APT=1
-fi
-
-if [[ "${NEED_APT}" -eq 1 ]]; then
-    log_info "偵測到缺少系統套件，將透過 sudo apt-get 自動安裝（可能需要輸入 Ubuntu 密碼）..."
-    "${REPO_ROOT}/scripts/setup_tools.sh" --install-apt
 fi
 
 # 3. Build ROM using fast native WSL ext4 temp workspace (/tmp/nezha_work_*)
