@@ -4,14 +4,15 @@
 #
 # Target Device : Xiaomi 17 Ultra (codename: nezha, SM8850)
 # Safety Gates  :
-#   1. Verifies connected fastboot product == "nezha" (prevents wrong-device brick)
-#   2. Verifies Bootloader is UNLOCKED ("unlocked: yes")
-#   3. Verifies Xiaomi Anti-Rollback (ARB): refuses downgrade if device anti > ROM anti
-#   4. Cancels any pending Virtual A/B OTA snapshot before flashing super.img
-#   5. Syncs matching firmware partitions (vendor_boot/dtbo/modem/dsp/tz/xbl...) on
-#      painless update while NEVER touching userdata/metadata/persist/efs/modemst
-#   6. Disables AVB verification (--disable-verity --disable-verification) on vbmeta*
-#   7. Supports --stock-boot to restore init_boot_stock.img in emergencies
+#   1. NEVER locks Bootloader (strictly zero lock commands; prevents relock brick)
+#   2. Verifies connected fastboot product == "nezha" (prevents wrong-device brick)
+#   3. Verifies Bootloader is UNLOCKED ("unlocked: yes")
+#   4. Verifies Xiaomi Anti-Rollback (ARB): refuses downgrade if device anti > ROM anti
+#   5. Interactive choice at flash time: Keep Data (no wipe) vs Triple Wipe (三清)
+#      vs 2-Second Stock Boot Rescue (init_boot_stock.img)
+#   6. Cancels any pending Virtual A/B OTA snapshot before flashing super.img
+#   7. Syncs matching firmware partitions while NEVER touching persist/efs/modemst
+#   8. Disables AVB verification (--disable-verity --disable-verification) on vbmeta*
 # ==============================================================================
 set -euo pipefail
 
@@ -19,7 +20,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IMAGES_DIR="${SCRIPT_DIR}/images"
 EXPECTED_PRODUCT="nezha"
 
-FLASH_MODE="update"   # update (keep data / painless upgrade) | clean (format userdata)
+FLASH_MODE="auto"     # auto (interactive menu if tty, else update) | update | clean | rescue
 USE_STOCK_BOOT=0
 FLASH_FIRMWARE=1      # Default ON for painless cross-version dirty upgrades
 DRY_RUN=0
@@ -35,16 +36,21 @@ usage() {
     cat << 'EOF'
 Usage: ./flash_rom.sh [options]
 
+【安全保證】本腳本全程絕不回鎖 Bootloader（永遠保持 BL 解鎖，避免回鎖死機）。
+
 Options:
-  --images-dir <dir>    Directory containing ROM images (default: ./images)
-  --mode <update|clean> update = 無痛保留資料升級 (預設); clean = 雙清重置 (需手動輸入 YES)
-  --stock-boot          改刷原版 init_boot_stock.img（不帶 KernelSU，緊急救磚用）
-  --no-firmware         跳過同步底層韌體（預設開啟以確保跨版本免三清穩定性）
-  --flash-firmware      同步刷入底層韌體（已為預設開啟）
-  -s, --serial <id>     指定 fastboot 裝置序號
-  --no-reboot           刷完後不自動重啟
-  --dry-run             僅顯示即將執行的 fastboot 指令，不實際寫入裝置
-  -h, --help            顯示說明
+  --images-dir <dir>         映像檔目錄 (預設: ./images)
+  --mode <update|clean|ask>  update = 保留資料無痛升級（不三清）
+                             clean  = 三清全新安裝（清除 userdata/metadata/cache，需輸入 YES）
+                             ask    = 互動式現場選擇要不要三清（互動終端預設）
+  --rescue-boot              緊急救磚：僅刷回原版 init_boot_stock.img（2 秒完成，不重刷 super）
+  --stock-boot               刷入完整官改 ROM 但改用原版 init_boot_stock.img（不含 KernelSU）
+  --no-firmware              跳過同步底層韌體（預設開啟以確保跨版本免三清穩定性）
+  --flash-firmware           同步刷入底層韌體（預設開啟）
+  -s, --serial <id>          指定 fastboot 裝置序號
+  --no-reboot                刷完後不自動重啟
+  --dry-run                  僅顯示即將執行的 fastboot 指令，不實際寫入裝置
+  -h, --help                 顯示說明
 EOF
 }
 
@@ -52,6 +58,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --images-dir)     IMAGES_DIR="$2"; shift 2 ;;
         --mode)           FLASH_MODE="$2"; shift 2 ;;
+        --rescue-boot)    FLASH_MODE="rescue"; shift ;;
         --stock-boot)     USE_STOCK_BOOT=1; shift ;;
         --flash-firmware) FLASH_FIRMWARE=1; shift ;;
         --no-firmware)    FLASH_FIRMWARE=0; shift ;;
@@ -64,9 +71,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "${FLASH_MODE}" in
-    update|clean) ;;
-    *) log_err "Invalid --mode '${FLASH_MODE}'. Expected 'update' or 'clean'."; exit 1 ;;
+    auto|ask|update|clean|wipe|rescue) ;;
+    *) log_err "Invalid --mode '${FLASH_MODE}'. Expected update, clean, ask, or rescue."; exit 1 ;;
 esac
+[[ "${FLASH_MODE}" == "wipe" ]] && FLASH_MODE="clean"
 
 if [[ ! -d "${IMAGES_DIR}" ]]; then
     log_err "找不到映像檔目錄: ${IMAGES_DIR}"
@@ -88,8 +96,13 @@ fb_getvar() {
         | tr -d '\r\n '
 }
 
+log_info "=============================================================="
+log_info " 小米 17 Ultra (nezha) 方案 B 安全線刷工具"
+log_info " 【安全保證】全程絕不回鎖 Bootloader（永不鎖 BL，防止死機）"
+log_info "=============================================================="
+
 # ==============================================================================
-# Step 1: Pre-Flight Safety Checks (Device, Bootloader, ARB, Virtual A/B)
+# Step 1: Pre-Flight Safety Checks (Device, Bootloader, ARB)
 # ==============================================================================
 if [[ "${DRY_RUN}" -eq 0 ]]; then
     if ! command -v fastboot >/dev/null 2>&1; then
@@ -120,7 +133,7 @@ if [[ "${DRY_RUN}" -eq 0 ]]; then
         log_err "安全中止！Bootloader 尚未解鎖 (unlocked=${UNLOCKED_STATE:-no})，禁止刷入官改 ROM。"
         exit 1
     fi
-    log_ok "Bootloader 解鎖狀態驗證通過。"
+    log_ok "Bootloader 解鎖狀態驗證通過（刷機全程將保持解鎖，絕不回鎖）。"
 
     # 3. Xiaomi Anti-Rollback (ARB) protection check
     ANTI_FILE="${SCRIPT_DIR}/anti_ver.txt"
@@ -139,19 +152,59 @@ if [[ "${DRY_RUN}" -eq 0 ]]; then
         fi
     fi
 
-    # 4. Cancel any pending Virtual A/B OTA snapshot so super.img flashes cleanly
-    SNAP_STATUS="$(fb_getvar snapshot-update-status)"
-    if [[ -n "${SNAP_STATUS}" && "${SNAP_STATUS}" != "none" ]]; then
-        log_warn "偵測到未完成的 Virtual A/B 快照狀態 (${SNAP_STATUS})，正在自動取消以確保無痛升級..."
-        fb snapshot-update cancel || true
-    fi
-
     CURRENT_SLOT="$(fb_getvar current-slot)"
     [[ -z "${CURRENT_SLOT}" ]] && CURRENT_SLOT="a"
     log_info "目前作用中槽位 (current-slot): ${CURRENT_SLOT}"
 else
     log_warn "DRY-RUN 模式：跳過實機 getvar 查詢（實機執行時會強制檢查 product=nezha、unlocked=yes、ARB 防回滾與 Virtual A/B 快照狀態）。"
     CURRENT_SLOT="a"
+fi
+
+# ==============================================================================
+# Step 2: Interactive Mode Selection (Keep Data vs Triple Wipe vs Rescue)
+# ==============================================================================
+if [[ "${FLASH_MODE}" == "auto" ]]; then
+    if [[ "${DRY_RUN}" -eq 0 && -t 0 ]]; then
+        FLASH_MODE="ask"
+    else
+        FLASH_MODE="update"
+    fi
+fi
+
+if [[ "${FLASH_MODE}" == "ask" ]]; then
+    echo ""
+    echo "請選擇本次安裝模式（全部模式皆「絕不鎖 BL」）："
+    echo "  [1] 保留資料無痛升級（不三清 · 預設）"
+    echo "  [2] 三清全新安裝（清除全部資料 · 建議首次從官方轉官改時使用）"
+    echo "  [3] 緊急救磚：僅刷回原版 init_boot_stock.img（2 秒完成 · 不三清）"
+    echo "  [4] 刷入完整官改 ROM（不含 KernelSU Root · 不三清）"
+    echo ""
+    read -r -p "請輸入選項 [1/2/3/4] (直接按 Enter 預設選 1 - 不三清升級): " sel
+    sel="${sel:-1}"
+    case "${sel}" in
+        1) FLASH_MODE="update" ;;
+        2) FLASH_MODE="clean" ;;
+        3) FLASH_MODE="rescue" ;;
+        4) FLASH_MODE="update"; USE_STOCK_BOOT=1 ;;
+        *) log_err "無效選項: ${sel}"; exit 1 ;;
+    esac
+fi
+
+# Fast 2-second rescue mode: restore stock init_boot only
+if [[ "${FLASH_MODE}" == "rescue" ]]; then
+    STOCK_BOOT_IMG="${IMAGES_DIR}/init_boot_stock.img"
+    if [[ ! -f "${STOCK_BOOT_IMG}" ]]; then
+        log_err "找不到原版備份映像檔: ${STOCK_BOOT_IMG}"
+        exit 1
+    fi
+    log_info "[緊急救磚] 刷回原版 init_boot_stock.img 至 a/b 雙槽（不清資料、不鎖 BL）..."
+    fb flash init_boot_a "${STOCK_BOOT_IMG}"
+    fb flash init_boot_b "${STOCK_BOOT_IMG}"
+    log_ok "已恢復原版無 Root 開機映像！"
+    if [[ "${SKIP_REBOOT}" -eq 0 ]]; then
+        fb reboot
+    fi
+    exit 0
 fi
 
 # Verify required images exist
@@ -171,23 +224,33 @@ if [[ ! -f "${INIT_BOOT_IMG}" ]]; then
     exit 1
 fi
 
-# Confirm clean wipe explicitly before doing anything destructive
+# Confirm triple wipe explicitly before doing anything destructive
 if [[ "${FLASH_MODE}" == "clean" ]]; then
     echo ""
     log_warn "=============================================================="
-    log_warn " 警告：您選擇了 --mode clean（清除全部使用者資料與內部儲存）！"
+    log_warn " 警告：您選擇了「三清全新安裝」（清除全部照片、App 與內部儲存）！"
+    log_warn " （請放心：只清除使用者資料，絕不會回鎖 Bootloader）"
     log_warn "=============================================================="
     if [[ "${DRY_RUN}" -eq 0 ]]; then
-        read -r -p "請輸入大寫 YES 確認清除資料並繼續刷機: " confirm
+        read -r -p "請輸入大寫 YES 確認執行三清並繼續刷機: " confirm
         if [[ "${confirm}" != "YES" ]]; then
-            log_info "使用者取消刷機。"
+            log_info "使用者取消刷機，未對手機進行任何變更。"
             exit 0
         fi
     fi
 fi
 
+# Cancel any pending Virtual A/B OTA snapshot so super.img flashes cleanly
+if [[ "${DRY_RUN}" -eq 0 ]]; then
+    SNAP_STATUS="$(fb_getvar snapshot-update-status)"
+    if [[ -n "${SNAP_STATUS}" && "${SNAP_STATUS}" != "none" ]]; then
+        log_warn "偵測到未完成的 Virtual A/B 快照狀態 (${SNAP_STATUS})，正在自動取消以確保順利刷入..."
+        fb snapshot-update cancel || true
+    fi
+fi
+
 # ==============================================================================
-# Step 2: Disable AVB (vbmeta / vbmeta_system / vbmeta_vendor)
+# Step 3: Disable AVB (vbmeta / vbmeta_system / vbmeta_vendor)
 # ==============================================================================
 flash_vbmeta_ab() {
     local part="$1"
@@ -204,7 +267,7 @@ flash_vbmeta_ab "vbmeta_system"
 flash_vbmeta_ab "vbmeta_vendor"
 
 # ==============================================================================
-# Step 3: Flash init_boot (KernelSU LKM or Stock Backup) & Matching Firmware
+# Step 4: Flash init_boot (KernelSU LKM or Stock Backup) & Matching Firmware
 # ==============================================================================
 log_info "刷入 init_boot ($(basename "${INIT_BOOT_IMG}")) 至 a/b 雙槽..."
 fb flash init_boot_a "${INIT_BOOT_IMG}"
@@ -233,25 +296,27 @@ elif [[ -f "${IMAGES_DIR}/boot.img" ]]; then
 fi
 
 # ==============================================================================
-# Step 4: Flash Dynamic super.img
+# Step 5: Flash Dynamic super.img
 # ==============================================================================
 log_info "刷入動態分區 super.img（檔案較大，請勿拔除 USB 線）..."
 fb flash super "${SUPER_IMG}"
 
 # ==============================================================================
-# Step 5: Optional Data Wipe (clean mode only) & Reboot
+# Step 6: Optional Triple Wipe (clean mode only) & Reboot (NEVER LOCK BL)
 # ==============================================================================
 if [[ "${FLASH_MODE}" == "clean" ]]; then
-    log_info "執行雙清（清除 userdata 與 metadata）..."
+    log_info "執行三清（清除 userdata / metadata / cache，絕不回鎖 BL）..."
     fb erase metadata || true
-    fb erase userdata
-    fb format userdata || true
+    fb erase cache || true
+    fb -w || fb erase userdata
 fi
 
 log_ok "=============================================================="
-log_ok " 小米 17 Ultra (nezha) 官改 ROM 線刷完成！"
+log_ok " 小米 17 Ultra (nezha) 官改 ROM 線刷完成！（Bootloader 維持解鎖）"
 if [[ "${FLASH_MODE}" == "update" ]]; then
-    log_ok " 已完成保留資料無痛升級：全部 App、控制台設定與 KSU 模組皆已保留！"
+    log_ok " 本次為「保留資料升級」：全部 App、控制台設定與 KSU 模組皆已保留！"
+else
+    log_ok " 本次已完成「三清全新安裝」：首次開機約需 2-3 分鐘，請耐心等候。"
 fi
 if [[ "${USE_STOCK_BOOT}" -eq 0 ]]; then
     log_ok " 若為首次刷入，開機後請執行 ./install_ksu_modules.sh 安裝"

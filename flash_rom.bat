@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul 2>&1
 setlocal EnableDelayedExpansion
-title 小米 17 Ultra (nezha) 方案 B 安全線刷與無痛升級工具
+title 小米 17 Ultra (nezha) 方案 B 安全線刷工具（絕不鎖 BL）
 
 set "BASE_DIR=%~dp0"
 if "%BASE_DIR:~-1%"=="\" set "BASE_DIR=%BASE_DIR:~0,-1%"
@@ -9,16 +9,10 @@ set "IMAGES_DIR=%BASE_DIR%\images"
 set "EXPECTED_PRODUCT=nezha"
 
 echo ========================================================================
-echo   小米 17 Ultra (nezha / SM8850) 方案 B 官改 ROM 無痛升級 / 線刷工具
+echo   小米 17 Ultra (nezha / SM8850) 方案 B 官改 ROM 安全線刷工具
+echo   【安全保證】全程絕不回鎖 Bootloader（永不鎖 BL，杜絕回鎖死機風險）
 echo ========================================================================
 echo.
-
-if not exist "%IMAGES_DIR%\super.img" (
-    echo [錯誤] 找不到 %IMAGES_DIR%\super.img ！
-    echo        請於已建置完成的 out\nezha_xxx\ 資料夾內執行本腳本。
-    pause
-    exit /b 1
-)
 
 :: 尋找 fastboot.exe
 set "FB=fastboot"
@@ -60,7 +54,7 @@ if /I not "%UNLOCKED%"=="yes" (
     pause
     exit /b 1
 )
-echo [通過] Bootloader 已解鎖。
+echo [通過] Bootloader 已解鎖（刷機全程將保持解鎖，絕不回鎖）。
 
 :: 小米防回滾 (ARB) 安全檢查
 if exist "%BASE_DIR%\anti_ver.txt" (
@@ -81,45 +75,86 @@ if exist "%BASE_DIR%\anti_ver.txt" (
     )
 )
 
-:: 取消任何殘留的 Virtual A/B 官方 OTA 快照，避免無痛升級 super 失敗
-set "SNAP_STATUS="
-for /f "tokens=2 delims=: " %%A in ('"%FB%" getvar snapshot-update-status 2^>^&1 ^| findstr /I "snapshot-update-status:"') do set "SNAP_STATUS=%%A"
-set "SNAP_STATUS=%SNAP_STATUS: =%"
-if not "%SNAP_STATUS%"=="" if /I not "%SNAP_STATUS%"=="none" (
-    echo [處理] 偵測到殘留 Virtual A/B 快照 (%SNAP_STATUS%)，正在取消以確保無痛升級...
-    "%FB%" snapshot-update cancel
+echo.
+echo ========================================================================
+echo 請選擇本次安裝模式（全部模式皆「絕不鎖 BL」）：
+echo.
+echo   [1] 保留資料無痛升級（不三清 · 預設）
+echo       -> 同步底層韌體 + KernelSU + super，保留全部 App、資料與 KSU 模組
+echo.
+echo   [2] 三清全新安裝（清除全部資料 · 建議首次跨系統轉官改時使用）
+echo       -> 刷完後執行三清（userdata / metadata / cache），需輸入 YES 確認
+echo.
+echo   [3] 緊急救磚：僅刷回原版 init_boot_stock.img（2 秒完成 · 不三清）
+echo       -> 不重刷 super，遇到模組衝突卡開機時快速移除 KernelSU 救機
+echo.
+echo   [4] 刷入完整官改 ROM（不含 KernelSU Root · 不三清）
+echo       -> 使用原版 init_boot_stock.img 刷入完整官改系統
+echo ========================================================================
+echo.
+set /p "MODE_SEL=請輸入選項 [1/2/3/4] (直接按 Enter 預設選 1 - 不三清升級): "
+if "%MODE_SEL%"=="" set "MODE_SEL=1"
+
+:: 模式 3：2 秒快速救磚（只刷原版 init_boot_stock.img）
+if "%MODE_SEL%"=="3" (
+    if not exist "%IMAGES_DIR%\init_boot_stock.img" (
+        echo [錯誤] 找不到原版備份映像檔：%IMAGES_DIR%\init_boot_stock.img
+        pause
+        exit /b 1
+    )
+    echo.
+    echo [救磚] 正在刷回原版 init_boot_stock.img 至 a/b 雙槽（不清資料、不鎖 BL）...
+    "%FB%" flash init_boot_a "%IMAGES_DIR%\init_boot_stock.img" || goto :fail
+    "%FB%" flash init_boot_b "%IMAGES_DIR%\init_boot_stock.img" || goto :fail
+    echo.
+    echo [完成] 已恢復原版無 Root 開機映像，正在重啟手機...
+    "%FB%" reboot
+    pause
+    exit /b 0
 )
 
-echo.
-echo 請選擇刷機模式：
-echo   [1] 無痛保留資料升級（預設：同步底層韌體 + KernelSU init_boot + super，絕不清資料）
-echo   [2] 雙清全新刷機（清除全部手機資料，需輸入大寫 YES 確認）
-echo   [3] 緊急救磚模式（刷回原版 init_boot_stock.img，不含 KernelSU）
-echo.
-set /p "MODE_SEL=請輸入選項 [1/2/3] (預設 1): "
-if "%MODE_SEL%"=="" set "MODE_SEL=1"
+if not exist "%IMAGES_DIR%\super.img" (
+    echo [錯誤] 找不到 %IMAGES_DIR%\super.img ！
+    echo        請於已建置完成的 out\nezha_xxx\ 資料夾內執行本腳本。
+    pause
+    exit /b 1
+)
 
 set "INIT_IMG=%IMAGES_DIR%\init_boot.img"
 set "DO_WIPE=0"
 
 if "%MODE_SEL%"=="2" (
     echo.
-    echo [警告] 雙清模式將永久清除所有照片、應用程式與內部儲存！
-    set /p "CONFIRM_YES=請輸入大寫 YES 確認繼續，其他任意鍵取消: "
+    echo [警告] 您選擇了「三清全新安裝」，將永久清除所有照片、應用程式與內部儲存！
+    echo        （請放心：只清除使用者資料，絕不會回鎖 Bootloader）
+    set /p "CONFIRM_YES=請輸入大寫 YES 確認執行三清並刷機，其他任意鍵取消: "
     if not "!CONFIRM_YES!"=="YES" (
-        echo 已取消刷機。
+        echo 已取消刷機，未對手機進行任何變更。
         pause
         exit /b 0
     )
     set "DO_WIPE=1"
-) else if "%MODE_SEL%"=="3" (
+) else if "%MODE_SEL%"=="4" (
     set "INIT_IMG=%IMAGES_DIR%\init_boot_stock.img"
+) else if not "%MODE_SEL%"=="1" (
+    echo [錯誤] 無效選項：%MODE_SEL%
+    pause
+    exit /b 1
 )
 
 if not exist "%INIT_IMG%" (
     echo [錯誤] 找不到映像檔：%INIT_IMG%
     pause
     exit /b 1
+)
+
+:: 取消任何殘留的 Virtual A/B 官方 OTA 快照，避免無痛升級 super 失敗
+set "SNAP_STATUS="
+for /f "tokens=2 delims=: " %%A in ('"%FB%" getvar snapshot-update-status 2^>^&1 ^| findstr /I "snapshot-update-status:"') do set "SNAP_STATUS=%%A"
+set "SNAP_STATUS=%SNAP_STATUS: =%"
+if not "%SNAP_STATUS%"=="" if /I not "%SNAP_STATUS%"=="none" (
+    echo [處理] 偵測到殘留 Virtual A/B 快照 (%SNAP_STATUS%)，正在取消以確保順利刷入...
+    "%FB%" snapshot-update cancel
 )
 
 echo.
@@ -152,16 +187,19 @@ echo [步驟 4/4] 刷入動態分區 super.img（檔案較大，請勿拔除傳�
 
 if "%DO_WIPE%"=="1" (
     echo.
-    echo [雙清] 正在清除 userdata 與 metadata...
-    "%FB%" erase metadata
-    "%FB%" erase userdata || goto :fail
+    echo [三清] 正在清除 userdata / metadata / cache（不鎖 BL）...
+    "%FB%" erase metadata >nul 2>&1
+    "%FB%" erase cache >nul 2>&1
+    "%FB%" -w || "%FB%" erase userdata || goto :fail
 )
 
 echo.
 echo ========================================================================
-echo [完成] 小米 17 Ultra (nezha) 官改 ROM 線刷完成！
+echo [完成] 小米 17 Ultra (nezha) 官改 ROM 線刷完成！（Bootloader 維持解鎖）
 if "%DO_WIPE%"=="0" (
-    echo        已保留全部使用者資料、控制台設定與 KernelSU 模組（免三清）！
+    echo        本次為「保留資料升級」：全部 App、控制台設定與 KSU 模組皆已保留！
+) else (
+    echo        本次已完成「三清全新安裝」：首次開機約需 2-3 分鐘，請耐心等候。
 )
 echo        正在重啟手機...
 echo ========================================================================

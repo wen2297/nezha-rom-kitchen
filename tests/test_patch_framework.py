@@ -522,3 +522,18 @@ def test_dirty_upgrade_cache_cleaner_script_syntax():
     assert "ro.build.version.incremental" in text
 
 
+def test_flash_scripts_never_lock_bootloader_and_support_wipe_choice():
+    forbidden_lock_cmds = ("oem lock", "flashing lock", "flashing lock_critical")
+    for fname in ("flash_rom.sh", "flash_rom.bat"):
+        text = (REPO_ROOT / fname).read_text(encoding="utf-8")
+        low = text.lower()
+        for bad in forbidden_lock_cmds:
+            assert bad not in low, f"Dangerous bootloader lock command '{bad}' found in {fname}!"
+        assert "nezha" in text
+        assert "unlocked" in low
+        assert "三清" in text
+        assert "保留資料" in text
+        assert "init_boot_stock.img" in text
+
+
+
