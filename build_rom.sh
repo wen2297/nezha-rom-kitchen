@@ -300,21 +300,22 @@ if [[ "${INPUT_EXT}" == "tgz" ]]; then
     "${LPUNPACK_BIN}" "${SUPER_RAW}" "${WORK_DIR}/partitions"
     rm -f "${SUPER_RAW}"
 else
-    PAYLOAD_BIN_SRC="${WORK_DIR}/raw_rom/payload.bin"
     if [[ "${INPUT_EXT}" == "bin" ]]; then
-        log_info "Step 1: Using direct payload.bin input..."
-        PAYLOAD_BIN_SRC="${INPUT_ROM}"
+        log_info "Step 1: Dumping partitions directly from payload.bin using payload-dumper-go..."
+        "${PDG_BIN}" -o "${WORK_DIR}/raw_rom/dumped" "${INPUT_ROM}"
     else
-        log_info "Step 1: Extracting Recovery .zip (payload.bin)..."
-        unzip -q -o "${INPUT_ROM}" payload.bin -d "${WORK_DIR}/raw_rom"
-        if [[ ! -f "${PAYLOAD_BIN_SRC}" ]]; then
-            log_err "payload.bin not found inside ${INPUT_ROM}."
-            exit 1
+        log_info "Step 1: Streaming partitions directly from Recovery .zip using payload-dumper-go (zero extra 7GB payload.bin copy)..."
+        if ! "${PDG_BIN}" -o "${WORK_DIR}/raw_rom/dumped" "${INPUT_ROM}"; then
+            log_warn "Direct .zip streaming failed; falling back to unzipping payload.bin..."
+            unzip -q -o "${INPUT_ROM}" payload.bin -d "${WORK_DIR}/raw_rom"
+            if [[ ! -f "${WORK_DIR}/raw_rom/payload.bin" ]]; then
+                log_err "payload.bin not found inside ${INPUT_ROM}."
+                exit 1
+            fi
+            "${PDG_BIN}" -o "${WORK_DIR}/raw_rom/dumped" "${WORK_DIR}/raw_rom/payload.bin"
+            rm -f "${WORK_DIR}/raw_rom/payload.bin"
         fi
     fi
-
-    log_info "Dumping partitions from payload.bin using payload-dumper-go..."
-    "${PDG_BIN}" -o "${WORK_DIR}/raw_rom/dumped" "${PAYLOAD_BIN_SRC}"
 
     # Separate logical dynamic partitions from direct flash images
     DYNAMIC_CANDIDATES=(
@@ -364,6 +365,8 @@ extract_erofs_partition() {
     else
         "${FSCK_EROFS_BIN}" --extract="${dest_dir}" --overwrite "${img_path}" >/dev/null
     fi
+    # Free original image immediately (will be replaced by repacked image in Step 8)
+    rm -f "${img_path}"
 }
 
 for part in "${MODIFIABLE_PARTITIONS[@]}"; do
@@ -635,8 +638,9 @@ for part in "${MODIFIABLE_PARTITIONS[@]}"; do
         "${out_img}" \
         "${part_dir}" >/dev/null
 
-    # Replace unpacked partition image with newly repacked image
+    # Replace unpacked partition image with newly repacked image & free extracted tree
     mv -f "${out_img}" "${WORK_DIR}/partitions/${part}${SLOT_SUFFIX}.img"
+    rm -rf "${part_dir}"
 done
 
 log_info "Building Virtual A/B dynamic super.img via lpmake..."

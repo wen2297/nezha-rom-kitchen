@@ -91,10 +91,37 @@ if [[ "${NEED_TOOLS}" -eq 1 ]]; then
     AUTO_INSTALL=1 "${REPO_ROOT}/scripts/setup_tools.sh"
 fi
 
-# 3. Build ROM using fast native WSL ext4 temp workspace (/tmp/nezha_work_*)
+# 3. Clean stale temporary work dirs & pick a drive with enough free space (>= 18 GB)
+rm -rf /tmp/nezha_work_* 2>/dev/null || true
+
 BUILD_TS="$(date +%Y%m%d_%H%M%S)"
-WORK_WSL="/tmp/nezha_work_${BUILD_TS}"
 OUT_WSL="${REPO_ROOT}/out/nezha_${BUILD_TS}"
+
+get_avail_gb() {
+    df -BG --output=avail "$1" 2>/dev/null | tail -n 1 | tr -dc '0-9' || echo "0"
+}
+
+TMP_AVAIL_GB="$(get_avail_gb /tmp)"
+REPO_AVAIL_GB="$(get_avail_gb "${REPO_ROOT}")"
+TMP_AVAIL_GB="${TMP_AVAIL_GB:-0}"
+REPO_AVAIL_GB="${REPO_AVAIL_GB:-0}"
+
+if (( TMP_AVAIL_GB >= 20 )); then
+    WORK_WSL="/tmp/nezha_work_${BUILD_TS}"
+    WORK_LABEL="WSL 高速暫存 (/tmp，剩餘 ${TMP_AVAIL_GB} GB)"
+elif (( REPO_AVAIL_GB > TMP_AVAIL_GB )); then
+    WORK_WSL="${REPO_ROOT}/work/nezha_${BUILD_TS}"
+    WORK_LABEL="倉庫所在磁碟 (${WORK_WSL}，剩餘 ${REPO_AVAIL_GB} GB；因 /tmp 僅剩 ${TMP_AVAIL_GB} GB)"
+    log_info "偵測到 C 槽 (/tmp) 剩餘空間不足 (${TMP_AVAIL_GB} GB)，自動改用資料夾所在磁碟 (${REPO_AVAIL_GB} GB) 作為暫存區！"
+else
+    WORK_WSL="/tmp/nezha_work_${BUILD_TS}"
+    WORK_LABEL="/tmp（剩餘 ${TMP_AVAIL_GB} GB；倉庫磁碟剩餘 ${REPO_AVAIL_GB} GB）"
+fi
+
+if (( TMP_AVAIL_GB < 14 && REPO_AVAIL_GB < 14 )); then
+    log_err "磁碟剩餘空間不足！/tmp 剩餘 ${TMP_AVAIL_GB} GB，倉庫磁碟剩餘 ${REPO_AVAIL_GB} GB（建議至少保留 18 GB 以上可用空間）。"
+    exit 1
+fi
 
 EXTRA_ARGS=()
 if [[ "${KSU_MODE}" == "no" || "${KSU_MODE}" == "N" || "${KSU_MODE}" == "n" ]]; then
@@ -103,7 +130,7 @@ fi
 
 log_info "輸入底包   : ${ROM_WSL}"
 log_info "精簡模式   : ${REGION_ARG}"
-log_info "工作暫存區 : ${WORK_WSL} (WSL 高速原生 ext4)"
+log_info "工作暫存區 : ${WORK_LABEL}"
 log_info "輸出目錄   : ${OUT_WSL}"
 echo ""
 
