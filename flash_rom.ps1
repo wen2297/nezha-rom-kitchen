@@ -355,7 +355,7 @@ if ($devSuperHex -match '^0x([0-9a-fA-F]+)$') {
 }
 
 # 刷寫前先校驗所有核心映像檔 SHA256，防止寫入殘缺檔案
-Verify-ImageChecksums @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", $initName, "boot.img", "vendor_boot.img", "dtbo.img", "super.img")
+Verify-ImageChecksums @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", $initName, "boot.img", "vendor_boot.img", "vendor_kernel_boot.img", "dtbo.img", "super.img")
 
 # 取消任何殘留的 Virtual A/B 官方 OTA 快照
 $snapStatus = Get-FbVar "snapshot-update-status"
@@ -379,7 +379,7 @@ Invoke-Fb @("flash", "init_boot_a", $initImg)
 
 Write-Host ""
 Write-Host "[步驟 3/4] 僅同步安全核心與無線分區至 slot a（嚴格鎖死高通引導鏈，絕不影響 Fastboot）..." -ForegroundColor Cyan
-$safeParts = @("boot", "vendor_boot", "dtbo", "modem", "dsp", "bluetooth")
+$safeParts = @("boot", "vendor_boot", "vendor_kernel_boot", "dtbo", "recovery", "modem", "dsp", "bluetooth")
 foreach ($part in $safeParts) {
     $pImg = Join-Path $ImagesDir "$part.img"
     if (Test-Path $pImg) {

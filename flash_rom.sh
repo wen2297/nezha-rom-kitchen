@@ -294,7 +294,7 @@ if [[ "${FLASH_MODE}" == "clean" ]]; then
 fi
 
 # Verify SHA256 checksums BEFORE writing a single partition
-verify_checksums "vbmeta.img" "vbmeta_system.img" "vbmeta_vendor.img" "${INIT_BOOT_NAME}" "boot.img" "vendor_boot.img" "dtbo.img" "super.img"
+verify_checksums "vbmeta.img" "vbmeta_system.img" "vbmeta_vendor.img" "${INIT_BOOT_NAME}" "boot.img" "vendor_boot.img" "vendor_kernel_boot.img" "dtbo.img" "super.img"
 
 # Cancel any pending Virtual A/B OTA snapshot so super.img flashes cleanly
 if [[ "${DRY_RUN}" -eq 0 ]]; then
@@ -325,7 +325,7 @@ fb flash init_boot_a "${INIT_BOOT_IMG}"
 if [[ "${FLASH_SAFE_FW}" -eq 1 ]]; then
     log_info "僅同步安全核心與無線分區至 slot a（嚴格排除高通引導鏈，100% 永保 Fastboot）..."
     # Safe allowlist ONLY: never touches Qualcomm bootloader chain or calibration partitions
-    SAFE_PARTS=(boot vendor_boot dtbo modem dsp bluetooth)
+    SAFE_PARTS=(boot vendor_boot vendor_kernel_boot dtbo recovery modem dsp bluetooth)
     for part in "${SAFE_PARTS[@]}"; do
         img="${IMAGES_DIR}/${part}.img"
         if [[ -f "${img}" ]]; then
