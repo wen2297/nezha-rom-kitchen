@@ -43,20 +43,29 @@ Write-Host ""
 $RomWin = $RomPath.Trim().Trim('"')
 
 if ([string]::IsNullOrWhiteSpace($RomWin)) {
-    $candidates = @(
+    $fileCands = @(
         Get-ChildItem -Path $InputDir -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '\.(tgz|tar\.gz|zip|bin)$' } |
-        Sort-Object LastWriteTime -Descending
+        Where-Object { $_.Name -match '\.(tgz|tar\.gz|zip|bin)$' }
     )
+    $dirCands = @(
+        Get-ChildItem -Path $InputDir -Directory -ErrorAction SilentlyContinue |
+        Where-Object {
+            (Test-Path (Join-Path $_.FullName "images\super.img")) -or
+            (Test-Path (Join-Path $_.FullName "super.img"))
+        }
+    )
+    $candidates = @($dirCands + $fileCands | Sort-Object LastWriteTime -Descending)
+
     if ($candidates.Count -eq 1) {
         $RomWin = $candidates[0].FullName
-        Write-Host "[偵測] 已於 input\ 自動找到官方底包：" -ForegroundColor Green
+        Write-Host "[偵測] 已於 input\ 自動找到官方底包（支援已解壓資料夾，免重解壓！）：" -ForegroundColor Green
         Write-Host "       $RomWin"
         Write-Host ""
     } elseif ($candidates.Count -gt 1) {
-        Write-Host "[偵測] 在 input\ 找到多個底包檔案，請輸入編號選擇：" -ForegroundColor Yellow
+        Write-Host "[偵測] 在 input\ 找到多個底包檔案/資料夾，請輸入編號選擇：" -ForegroundColor Yellow
         for ($i = 0; $i -lt $candidates.Count; $i++) {
-            Write-Host ("  [{0}] {1}" -f ($i + 1), $candidates[$i].Name)
+            $tag = if ($candidates[$i].PSIsContainer) { "[已解壓資料夾·免解壓]" } else { "[壓縮包]" }
+            Write-Host ("  [{0}] {1} {2}" -f ($i + 1), $tag, $candidates[$i].Name)
         }
         Write-Host ""
         $pick = Read-Host "請輸入編號 (直接按 Enter 預設 1)"
@@ -68,15 +77,15 @@ if ([string]::IsNullOrWhiteSpace($RomWin)) {
         }
         $RomWin = $candidates[$idx - 1].FullName
     } else {
-        Write-Host "[提示] 尚未在 input\ 偵測到官方 ROM 檔案！" -ForegroundColor Yellow
-        $RomWin = (Read-Host "請直接將官方 .tgz 或 .zip 拖曳到此視窗中，再按 Enter").Trim().Trim('"')
+        Write-Host "[提示] 尚未在 input\ 偵測到官方 ROM 檔案或已解壓資料夾！" -ForegroundColor Yellow
+        $RomWin = (Read-Host "請直接將已解壓資料夾或 .tgz / .zip 拖曳到此視窗中，再按 Enter").Trim().Trim('"')
     }
 }
 
-if ([string]::IsNullOrWhiteSpace($RomWin) -or -not (Test-Path -LiteralPath $RomWin -PathType Leaf)) {
+if ([string]::IsNullOrWhiteSpace($RomWin) -or -not (Test-Path -LiteralPath $RomWin)) {
     Write-Host ""
-    Write-Host "[錯誤] 找不到官方底包檔案：$RomWin" -ForegroundColor Red
-    Write-Host "       請將小米 17 Ultra (nezha) 官方 .tgz 或 .zip 放入 input\ 後重試。" -ForegroundColor Yellow
+    Write-Host "[錯誤] 找不到官方底包檔案或資料夾：$RomWin" -ForegroundColor Red
+    Write-Host "       請將已解壓的官方線刷資料夾（含 images\super.img）或 .tgz / .zip 放入 input\ 後重試。" -ForegroundColor Yellow
     Pause-Exit 1
 }
 

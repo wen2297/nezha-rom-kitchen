@@ -102,8 +102,8 @@ if [[ -z "${INPUT_ROM}" ]]; then
     exit 1
 fi
 
-if [[ ! -f "${INPUT_ROM}" ]]; then
-    log_err "Input ROM file not found: ${INPUT_ROM}"
+if [[ ! -e "${INPUT_ROM}" ]]; then
+    log_err "Input ROM file or directory not found: ${INPUT_ROM}"
     exit 1
 fi
 
@@ -113,15 +113,19 @@ case "${REGION}" in
 esac
 
 INPUT_EXT=""
-case "${INPUT_ROM}" in
-    *.tgz|*.tar.gz) INPUT_EXT="tgz" ;;
-    *.zip)          INPUT_EXT="zip" ;;
-    *.bin)          INPUT_EXT="bin" ;;
-    *)
-        log_err "Unsupported ROM format: ${INPUT_ROM} (expected .tgz, .tar.gz, .zip, or payload.bin)"
-        exit 1
-        ;;
-esac
+if [[ -d "${INPUT_ROM}" ]]; then
+    INPUT_EXT="dir"
+else
+    case "${INPUT_ROM}" in
+        *.tgz|*.tar.gz) INPUT_EXT="tgz" ;;
+        *.zip)          INPUT_EXT="zip" ;;
+        *.bin)          INPUT_EXT="bin" ;;
+        *)
+            log_err "Unsupported ROM format: ${INPUT_ROM} (expected extracted folder, .tgz, .tar.gz, .zip, or payload.bin)"
+            exit 1
+            ;;
+    esac
+fi
 
 BUILD_TS="$(date +%Y%m%d_%H%M%S)"
 ROM_BASENAME="$(basename "${INPUT_ROM}")"
@@ -187,7 +191,7 @@ MKFS_EROFS_BIN="$(require_tool mkfs.erofs)"
 LPMAKE_BIN="$(require_tool lpmake)"
 PYTHON3_BIN="$(require_tool python3)"
 
-if [[ "${INPUT_EXT}" == "tgz" ]]; then
+if [[ "${INPUT_EXT}" == "tgz" || "${INPUT_EXT}" == "dir" ]]; then
     SIMG2IMG_BIN="$(require_tool simg2img)"
     LPUNPACK_BIN="$(require_tool lpunpack)"
 else
@@ -245,13 +249,18 @@ sys.exit(0 if magic == b"\x3a\xff\x26\xed" else 1)
 PYEOF
 }
 
-if [[ "${INPUT_EXT}" == "tgz" ]]; then
-    log_info "Step 1: Extracting Fastboot .tgz archive..."
-    if ! tar --no-same-owner --no-same-permissions -xzf "${INPUT_ROM}" -C "${WORK_DIR}/raw_rom" 2>"${WORK_DIR}/meta/tar.err"; then
-        if grep -qi "Function not implemented" "${WORK_DIR}/meta/tar.err"; then
-            log_warn "GNU tar hit WSL1 openat2 ENOSYS on Windows drive; extracting cleanly via Python tarfile..."
-            rm -rf "${WORK_DIR}/raw_rom"/*
-            "${PYTHON3_BIN}" - "${INPUT_ROM}" "${WORK_DIR}/raw_rom" << 'PYEOF'
+if [[ "${INPUT_EXT}" == "tgz" || "${INPUT_EXT}" == "dir" ]]; then
+    RAW_ROM_SRC="${WORK_DIR}/raw_rom"
+    if [[ "${INPUT_EXT}" == "dir" ]]; then
+        log_info "Step 1: Using already-extracted Fastboot ROM folder directly (skipping .tgz extraction!): ${INPUT_ROM}"
+        RAW_ROM_SRC="${INPUT_ROM}"
+    else
+        log_info "Step 1: Extracting Fastboot .tgz archive..."
+        if ! tar --no-same-owner --no-same-permissions -xzf "${INPUT_ROM}" -C "${WORK_DIR}/raw_rom" 2>"${WORK_DIR}/meta/tar.err"; then
+            if grep -qi "Function not implemented" "${WORK_DIR}/meta/tar.err"; then
+                log_warn "GNU tar hit WSL1 openat2 ENOSYS on Windows drive; extracting cleanly via Python tarfile..."
+                rm -rf "${WORK_DIR}/raw_rom"/*
+                "${PYTHON3_BIN}" - "${INPUT_ROM}" "${WORK_DIR}/raw_rom" << 'PYEOF'
 import os, sys, tarfile
 src, dst = sys.argv[1], sys.argv[2]
 dst_real = os.path.realpath(dst)
@@ -272,22 +281,29 @@ with tarfile.open(src, "r:*") as tf:
                     wf.write(buf)
 print("Python tarfile extraction completed.")
 PYEOF
-        else
-            cat "${WORK_DIR}/meta/tar.err" >&2
-            exit 1
+            else
+                cat "${WORK_DIR}/meta/tar.err" >&2
+                exit 1
+            fi
         fi
     fi
 
     # Extract Xiaomi Anti-Rollback version (CURRENT_ANTI_VER) if present in stock flash scripts
-    ANTI_VER="$("${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" extract-anti --raw-rom-dir "${WORK_DIR}/raw_rom" || true)"
+    ANTI_VER="$("${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" extract-anti --raw-rom-dir "${RAW_ROM_SRC}" || true)"
     if [[ -n "${ANTI_VER}" ]]; then
         echo "${ANTI_VER}" > "${OUT_DIR}/anti_ver.txt"
         log_ok "Captured stock Xiaomi Anti-Rollback (ARB) version: ${ANTI_VER}"
     fi
 
-    IMAGES_SRC="$(find "${WORK_DIR}/raw_rom" -type d -name images | head -n 1 || true)"
-    if [[ -z "${IMAGES_SRC}" ]]; then
-        log_err "Could not locate images/ directory inside .tgz archive."
+    if [[ -f "${RAW_ROM_SRC}/super.img" ]]; then
+        IMAGES_SRC="${RAW_ROM_SRC}"
+    elif [[ -d "${RAW_ROM_SRC}/images" ]]; then
+        IMAGES_SRC="${RAW_ROM_SRC}/images"
+    else
+        IMAGES_SRC="$(find "${RAW_ROM_SRC}" -maxdepth 3 -type d -name images | head -n 1 || true)"
+    fi
+    if [[ -z "${IMAGES_SRC}" || ! -f "${IMAGES_SRC}/super.img" ]]; then
+        log_err "Could not locate images/super.img inside ${RAW_ROM_SRC}."
         exit 1
     fi
 

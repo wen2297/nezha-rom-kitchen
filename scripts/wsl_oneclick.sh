@@ -46,8 +46,8 @@ convert_win_to_wsl() {
 
 ROM_WSL="$(convert_win_to_wsl "${ROM_INPUT_RAW}")"
 
-if [[ ! -f "${ROM_WSL}" ]]; then
-    log_err "找不到官方底包檔案: ${ROM_WSL}"
+if [[ ! -e "${ROM_WSL}" ]]; then
+    log_err "找不到官方底包檔案或資料夾: ${ROM_WSL}"
     log_err "（原始傳入參數: ${ROM_INPUT_RAW}）"
     exit 1
 fi
