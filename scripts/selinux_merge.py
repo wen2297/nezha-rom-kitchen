@@ -514,147 +514,6 @@ def extract_anti_ver_from_rom_dir(raw_rom_dir: Path) -> Optional[int]:
     return None
 
 
-EXCLUDED_FW_PARTS = {
-    "super",
-    "userdata",
-    "persist",
-    "vm-persist",
-    "misc",
-    "metadata",
-    "cache",
-    "frp",
-    "rescue",
-    "dummy",
-    "logfs",
-    "rawdump",
-    "spunvm",
-    "splash",
-    "logo",
-    "crclist",
-    "sparsecrclist",
-}
-
-STATIC_TGZ_FW_ALIASES: Dict[str, str] = {
-    "abl.elf": "abl",
-    "aop.mbn": "aop",
-    "aop_devcfg.mbn": "aop_config",
-    "BTFM.bin": "bluetooth",
-    "boot.img": "boot",
-    "countrycode.img": "countrycode",
-    "cpucp.elf": "cpucp",
-    "cpucp_dtb.elf": "cpucp_dtb",
-    "cust.img": "cust",
-    "dcp.bin": "dcp",
-    "devcfg.mbn": "devcfg",
-    "dspso.bin": "dsp",
-    "dtbo.img": "dtbo",
-    "featenabler.mbn": "featenabler",
-    "hypvm.mbn": "hyp",
-    "hyp.mbn": "hyp",
-    "hyp_ac_config.mbn": "hyp_ac_config",
-    "idmanager.mbn": "idmanager",
-    "imagefv.elf": "imagefv",
-    "init_boot.img": "init_boot",
-    "keymint.mbn": "keymaster",
-    "km41.mbn": "keymaster",
-    "NON-HLOS.bin": "modem",
-    "MODEM-FW.bin": "modemfirmware",
-    "multi_image_qti.mbn": "multiimgqti",
-    "pdp.elf": "pdp",
-    "pdp_cdb.elf": "pdp_cdb",
-    "pvmfw.img": "pvmfw",
-    "qtvm-dtbo.img": "qtvm_dtbo",
-    "qtvm_dtbo.img": "qtvm_dtbo",
-    "qupv3fw.elf": "qupfw",
-    "recovery.img": "recovery",
-    "secretkeeper.mbn": "secretkeeper",
-    "shrm.elf": "shrm",
-    "signed_firmware_soc_view.elf": "soccp",
-    "dcd.mbn": "soccp_dcd",
-    "soccp_debug.elf": "soccp_debug",
-    "soccp_debug.mbn": "soccp_debug",
-    "storsec.mbn": "spuservice",
-    "spuservice.mbn": "spuservice",
-    "tme_config.elf": "tme_config",
-    "tme_fw.elf": "tme_fw",
-    "sequencer_ram.elf": "tme_seq_patch",
-    "tz.mbn": "tz",
-    "tz_ac_config.mbn": "tz_ac_config",
-    "tz_qti_config.mbn": "tz_qti_config",
-    "uefi.elf": "uefi",
-    "uefi_sec.mbn": "uefisecapp",
-    "vbmeta.img": "vbmeta",
-    "vbmeta_system.img": "vbmeta_system",
-    "vbmeta_vendor.img": "vbmeta_vendor",
-    "vendor_boot.img": "vendor_boot",
-    "vendor_kernel_boot.img": "vendor_kernel_boot",
-    "vm-bootsys.img": "vm-bootsys",
-    "xbl_sc.elf": "xbl",
-    "xbl.elf": "xbl",
-    "xbl_ac_config.mbn": "xbl_ac_config",
-    "xbl_config.elf": "xbl_config",
-    "XblRamdump.elf": "xbl_ramdump",
-}
-
-FLASH_LINE_RE = re.compile(
-    r"\bflash\s+([A-Za-z0-9_.-]+)\s+[\"']?(?:[^\"'\s]*[/\\])?images[/\\]([A-Za-z0-9_.-]+)[\"']?",
-    re.IGNORECASE,
-)
-
-
-def collect_tgz_firmware(raw_rom_dir: Path, images_src: Path, out_images_dir: Path) -> List[str]:
-    """
-    Copy all official Xiaomi-signed SM8850 firmware images from a Fastboot .tgz
-    (or extracted ROM folder) into `out_images_dir` using canonical `<partition>.img` names.
-    Parses stock `flash_all.sh` / `flash_all.bat` first for 100% exact mapping, then
-    applies STATIC_TGZ_FW_ALIASES and direct `.img` files as fallback.
-    Never copies userdata, persist, misc, dummy, rescue, super, or gpt*.
-    """
-    import shutil
-
-    out_images_dir.mkdir(parents=True, exist_ok=True)
-    copied: Dict[str, Path] = {}
-
-    def _norm_part(raw_part: str) -> str:
-        p = raw_part.strip()
-        for suf in ("_ab", "_a", "_b"):
-            if p.endswith(suf):
-                p = p[: -len(suf)]
-                break
-        return p
-
-    def _try_copy(part_name: str, src_file: Path) -> None:
-        if not src_file.is_file():
-            return
-        if part_name in EXCLUDED_FW_PARTS or part_name.startswith(("gpt_", "preloader")):
-            return
-        if part_name in copied:
-            return
-        dst = out_images_dir / f"{part_name}.img"
-        shutil.copy2(src_file, dst)
-        copied[part_name] = src_file
-
-    # 1. Parse stock flash_all.sh / flash_all.bat for exact Xiaomi partition->file mapping
-    for script_name in ("flash_all.sh", "flash_all_except_storage.sh", "flash_all.bat", "flash_all_except_storage.bat"):
-        for sc in sorted(raw_rom_dir.rglob(script_name)):
-            txt = sc.read_text(encoding="utf-8", errors="ignore")
-            for m in FLASH_LINE_RE.finditer(txt):
-                part = _norm_part(m.group(1))
-                fname = m.group(2)
-                _try_copy(part, images_src / fname)
-
-    # 2. Static SM8850 alias map fallback
-    for fname, part in STATIC_TGZ_FW_ALIASES.items():
-        _try_copy(part, images_src / fname)
-
-    # 3. Direct canonical *.img files in images_src
-    for img in sorted(images_src.glob("*.img")):
-        part = _norm_part(img.stem)
-        _try_copy(part, img)
-
-    return sorted(copied.keys())
-
-
 def inspect_recovery_zip(zip_path: Path) -> Dict[str, str]:
     """
     Pre-flight inspect a Xiaomi Recovery .zip without extracting it:
@@ -735,11 +594,6 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     p_zip = sub.add_parser("inspect-zip", help="Pre-flight inspect Recovery .zip metadata")
     p_zip.add_argument("--zip", type=Path, required=True)
 
-    p_fw = sub.add_parser("collect-tgz-firmware", help="Copy & normalize all official SM8850 firmware images from Fastboot ROM")
-    p_fw.add_argument("--raw-rom-dir", type=Path, required=True)
-    p_fw.add_argument("--images-src", type=Path, required=True)
-    p_fw.add_argument("--out-images-dir", type=Path, required=True)
-
     args = parser.parse_args(list(argv) if argv is not None else None)
 
     if args.cmd == "prepare-erofs-repack":
@@ -801,12 +655,6 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         info = inspect_recovery_zip(args.zip)
         for k, v in info.items():
             print(f"{k}={v}")
-        return 0
-
-    if args.cmd == "collect-tgz-firmware":
-        parts = collect_tgz_firmware(args.raw_rom_dir, args.images_src, args.out_images_dir)
-        print(f"collected_count={len(parts)}")
-        print("collected_parts=" + ",".join(parts))
         return 0
 
     return 1

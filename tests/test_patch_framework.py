@@ -658,14 +658,23 @@ def test_dirty_upgrade_cache_cleaner_script_syntax():
 
 def test_flash_scripts_never_lock_bootloader_and_support_wipe_choice():
     forbidden_lock_cmds = ("oem lock", "flashing lock", "flashing lock_critical")
-    required_sm8850_fw = ("xbl", "abl", "uefi", "tz", "hyp", "tme_fw", "pvmfw", "vm-bootsys", "modem")
+    dangerous_bl_parts = ("xbl", "abl", "uefi", "tz", "hyp", "keymaster", "keymint", "aop", "shrm")
     for fname in ("flash_rom.sh", "flash_rom.ps1"):
         text = (REPO_ROOT / fname).read_text(encoding="utf-8-sig")
         low = text.lower()
         for bad in forbidden_lock_cmds:
             assert bad not in low, f"Dangerous bootloader lock command '{bad}' found in {fname}!"
-        for fw in required_sm8850_fw:
-            assert fw in low, f"Expected SM8850 dual-slot firmware partition '{fw}' in {fname}!"
+        # Ensure non-comment executable lines NEVER flash Qualcomm Fastboot/EDL bootloader partitions
+        code_lines = [
+            ln.lower()
+            for ln in text.splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        code_body = "\n".join(code_lines)
+        for bl_part in dangerous_bl_parts:
+            assert f'"{bl_part}"' not in code_body and f" {bl_part} " not in code_body, (
+                f"Dangerous Qualcomm bootloader partition '{bl_part}' must not be flashed in {fname}!"
+            )
         assert "nezha" in text
         assert "unlocked" in low
         assert "SHA256SUMS.txt" in text
@@ -1007,9 +1016,9 @@ def test_end_to_end_build_rom_from_extracted_tgz_folder(tmp_path: Path):
     assert (out_dir / "images" / "dsp.img").read_bytes() == b"DSP_DATA"
     assert (out_dir / "images" / "bluetooth.img").read_bytes() == b"BT_DATA"
     assert (out_dir / "images" / "qtvm_dtbo.img").read_bytes() == b"QTVM_DTBO"
-    assert (out_dir / "images" / "xbl.img").read_bytes() == b"BOOTLOADER_XBL"
     assert not (out_dir / "images" / "userdata.img").exists()
     assert not (out_dir / "images" / "persist.img").exists()
+    assert not (out_dir / "images" / "xbl_sc.elf").exists()
     assert "Debloated APKs   : 1" in (out_dir / "BUILD_INFO.txt").read_text(encoding="utf-8")
 
     # 7. Unsparse & lpunpack the generated super.img and verify repacked EROFS partitions!
