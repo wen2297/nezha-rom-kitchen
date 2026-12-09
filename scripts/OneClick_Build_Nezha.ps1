@@ -43,6 +43,16 @@ Write-Host ""
 $RomWin = $RomPath.Trim().Trim('"')
 
 if ([string]::IsNullOrWhiteSpace($RomWin)) {
+    # 支援直接把 images\ 或 super.img 倒進 input\，也支援任意名稱的子資料夾
+    if ((Test-Path (Join-Path $InputDir "images\super.img")) -or (Test-Path (Join-Path $InputDir "super.img"))) {
+        $RomWin = $InputDir
+        Write-Host "[偵測] 已於 input\ 直接找到解壓後的官方 ROM（不限資料夾名稱，免重解壓！）：" -ForegroundColor Green
+        Write-Host "       $RomWin"
+        Write-Host ""
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($RomWin)) {
     $fileCands = @(
         Get-ChildItem -Path $InputDir -File -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match '\.(tgz|tar\.gz|zip|bin)$' }
@@ -51,7 +61,9 @@ if ([string]::IsNullOrWhiteSpace($RomWin)) {
         Get-ChildItem -Path $InputDir -Directory -ErrorAction SilentlyContinue |
         Where-Object {
             (Test-Path (Join-Path $_.FullName "images\super.img")) -or
-            (Test-Path (Join-Path $_.FullName "super.img"))
+            (Test-Path (Join-Path $_.FullName "super.img")) -or
+            (@(Get-ChildItem -Path $_.FullName -Directory -ErrorAction SilentlyContinue |
+               Where-Object { Test-Path (Join-Path $_.FullName "images\super.img") }).Count -gt 0)
         }
     )
     $candidates = @($dirCands + $fileCands | Sort-Object LastWriteTime -Descending)
