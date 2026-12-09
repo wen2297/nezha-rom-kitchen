@@ -243,6 +243,7 @@ if ($modeSel -eq "3") {
     Write-Host ""
     Write-Host "[救磚] 正在刷回原版 init_boot_stock.img 至 slot a（不清資料、不鎖 BL）..." -ForegroundColor Cyan
     Invoke-Fb @("flash", "init_boot_a", $stockBoot)
+    Invoke-Fb @("set_active", "a") -AllowFail
     Write-Host "[完成] 已恢復原版無 Root 開機映像，正在重啟手機..." -ForegroundColor Green
     Invoke-Fb @("reboot")
     Pause-Exit 0
@@ -378,8 +379,8 @@ Write-Host "[步驟 2/4] 刷入 init_boot ($initName) 至 slot a..." -Foreground
 Invoke-Fb @("flash", "init_boot_a", $initImg)
 
 Write-Host ""
-Write-Host "[步驟 3/4] 僅同步安全核心與無線分區至 slot a（嚴格鎖死高通引導鏈，絕不影響 Fastboot）..." -ForegroundColor Cyan
-$safeParts = @("boot", "vendor_boot", "vendor_kernel_boot", "dtbo", "recovery", "modem", "dsp", "bluetooth")
+Write-Host "[步驟 3/4] 僅同步安全核心、VM 與無線分區至 slot a（嚴格鎖死高通引導鏈，絕不影響 Fastboot）..." -ForegroundColor Cyan
+$safeParts = @("boot", "vendor_boot", "vendor_kernel_boot", "dtbo", "recovery", "pvmfw", "vm-bootsys", "qtvm_dtbo", "modem", "modemfirmware", "dsp", "bluetooth", "countrycode")
 foreach ($part in $safeParts) {
     $pImg = Join-Path $ImagesDir "$part.img"
     if (Test-Path $pImg) {

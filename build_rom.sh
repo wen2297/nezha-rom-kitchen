@@ -339,7 +339,7 @@ else
 
     # Separate logical dynamic partitions from direct flash images
     DYNAMIC_CANDIDATES=(
-        system system_ext product mi_ext vendor odm
+        system system_ext product mi_ext mi_product vendor odm
         system_dlkm vendor_dlkm odm_dlkm
     )
     for img in "${WORK_DIR}/raw_rom/dumped"/*.img; do

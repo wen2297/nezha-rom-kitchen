@@ -256,6 +256,7 @@ if [[ "${FLASH_MODE}" == "rescue" ]]; then
     verify_checksums "init_boot_stock.img"
     log_info "[緊急救磚] 刷回原版 init_boot_stock.img 至 slot a（不清資料、不鎖 BL）..."
     fb flash init_boot_a "${STOCK_BOOT_IMG}"
+    fb set_active a || true
     log_ok "已恢復原版無 Root 開機映像！"
     [[ "${SKIP_REBOOT}" -eq 0 ]] && fb reboot
     exit 0
@@ -325,7 +326,7 @@ fb flash init_boot_a "${INIT_BOOT_IMG}"
 if [[ "${FLASH_SAFE_FW}" -eq 1 ]]; then
     log_info "僅同步安全核心與無線分區至 slot a（嚴格排除高通引導鏈，100% 永保 Fastboot）..."
     # Safe allowlist ONLY: never touches Qualcomm bootloader chain or calibration partitions
-    SAFE_PARTS=(boot vendor_boot vendor_kernel_boot dtbo recovery modem dsp bluetooth)
+    SAFE_PARTS=(boot vendor_boot vendor_kernel_boot dtbo recovery pvmfw vm-bootsys qtvm_dtbo modem modemfirmware dsp bluetooth countrycode)
     for part in "${SAFE_PARTS[@]}"; do
         img="${IMAGES_DIR}/${part}.img"
         if [[ -f "${img}" ]]; then
