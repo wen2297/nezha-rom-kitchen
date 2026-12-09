@@ -31,6 +31,7 @@ import logging
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -279,7 +280,7 @@ def patch_window_state_smali(smali_text: str) -> Tuple[str, List[str], List[str]
 
     def builder(name: str, params: str, ret: str, access: str) -> List[str]:
         return [
-            "invoke-virtual {p0}, Lcom/android/server/wm/WindowState;->getOwningPackage()Ljava/lang/String;",
+            "invoke-virtual/range {p0 .. p0}, Lcom/android/server/wm/WindowState;->getOwningPackage()Ljava/lang/String;",
             "move-result-object v0",
             f"invoke-static {{v0}}, {HOOK_CLASS}->shouldBypassSecureFlag(Ljava/lang/String;)Z",
             "move-result v0",
@@ -546,28 +547,35 @@ def clean_art_caches(system_root: Path) -> List[Path]:
         return removed
 
     target_patterns = [
-        "oat/*/services.odex",
-        "oat/*/services.vdex",
-        "oat/*/services.art",
-        "oat/*/framework.odex",
-        "oat/*/framework.vdex",
-        "oat/*/framework.art",
-        "*/boot-framework.oat",
-        "*/boot-framework.vdex",
-        "*/boot-framework.art",
-        "services.jar.prof",
-        "services.jar.bprof",
-        "framework.jar.prof",
-        "framework.jar.bprof",
+        "oat/*/services.odex*",
+        "oat/*/services.vdex*",
+        "oat/*/services.art*",
+        "oat/*/framework.odex*",
+        "oat/*/framework.vdex*",
+        "oat/*/framework.art*",
+        "boot-framework.oat*",
+        "boot-framework.vdex*",
+        "boot-framework.art*",
+        "*/boot-framework.oat*",
+        "*/boot-framework.vdex*",
+        "*/boot-framework.art*",
+        "services.jar.prof*",
+        "services.jar.bprof*",
+        "services.jar.fsv_meta",
+        "framework.jar.prof*",
+        "framework.jar.bprof*",
+        "framework.jar.fsv_meta",
     ]
 
+    seen_removed = set()
     for fw_dir in framework_dirs:
         for pattern in target_patterns:
             for artifact in sorted(fw_dir.glob(pattern)):
-                if artifact.is_file() or artifact.is_symlink():
+                if artifact not in seen_removed and (artifact.is_file() or artifact.is_symlink()):
                     artifact.unlink()
+                    seen_removed.add(artifact)
                     removed.append(artifact)
-                    LOG.info("Removed stale ART cache: %s", artifact)
+                    LOG.info("Removed stale ART/fs-verity cache: %s", artifact)
 
     return removed
 
@@ -700,13 +708,41 @@ def _dex_contains_hooks(dex_bytes: bytes) -> bool:
     return b"Lcom/nezha/hooks/NezhaHooks;" in dex_bytes
 
 
+def verify_dex_header(dex_bytes: bytes, label: str = "DEX") -> None:
+    """
+    Validate binary DEX header invariants enforced by Android ART DexFileVerifier:
+      - magic == b"dex\\n0XX\\x00"
+      - file_size == len(dex_bytes)
+      - header_size == 120 for DEX v041+, or 112 for DEX v035..v040
+        ( catches smali 3.0.10 `-a 35` upstream bug that emits v041 with header_size=112! )
+      - endian_tag == 0x12345678
+    """
+    if len(dex_bytes) < 112:
+        return
+    if dex_bytes[:4] != b"dex\n" or dex_bytes[7:8] != b"\x00":
+        raise RuntimeError(f"{label} has invalid DEX magic: {dex_bytes[:8]!r}")
+    ver = int(dex_bytes[4:7].decode("ascii"))
+    file_sz, hdr_sz, endian = struct.unpack_from("<III", dex_bytes, 32)
+    expected_hdr = 120 if ver >= 41 else 112
+    if hdr_sz != expected_hdr:
+        raise RuntimeError(
+            f"{label} DEX v{ver:03d} has invalid header_size={hdr_sz} (ART expects {expected_hdr})!"
+        )
+    if file_sz != len(dex_bytes):
+        raise RuntimeError(
+            f"{label} DEX v{ver:03d} file_size={file_sz} != actual size {len(dex_bytes)}!"
+        )
+    if endian != 0x12345678:
+        raise RuntimeError(f"{label} has invalid DEX endian_tag=0x{endian:08x}!")
+
+
 def patch_jar(
     jar_path: Path,
     target_kind: str,
     baksmali_jar: Path,
     smali_jar: Path,
     hooks_dex: Optional[Path] = None,
-    api_level: int = 35,
+    api_level: int = 34,
     output_path: Optional[Path] = None,
 ) -> Dict[str, object]:
     """
@@ -722,9 +758,10 @@ def patch_jar(
     if hooks_dex is not None and not hooks_dex.is_file():
         raise FileNotFoundError(f"nezha_hooks.dex not found: {hooks_dex}")
 
-    # smali 3.0.x HeaderItem.getMagicForApi() supports up to API 35 (DEX v041),
-    # which runs natively on Android 15, 16, and 17 ART.
-    effective_api = min(api_level, 35)
+    # CRITICAL: smali 3.0.10 `-a 35` writes DEX v041 magic with a 112-byte header instead of
+    # v041's 120-byte header, which ART DexFileVerifier rejects on boot! Clamping smali assembly
+    # to API 34 produces valid DEX v040 (112-byte header), supported natively on Android 11-17.
+    effective_smali_api = min(api_level, 34)
 
     dest_jar = output_path or jar_path
     summary: Dict[str, object] = {
@@ -762,6 +799,7 @@ def patch_jar(
                 dex_file.write_bytes(dex_bytes)
                 smali_dir = tmp_dir / f"smali_{dex_name}"
 
+                # Omit `-a` on baksmali so dexlib2 auto-detects the input DEX's own opcode version
                 _run_cmd(
                     [
                         "java",
@@ -770,8 +808,6 @@ def patch_jar(
                         str(baksmali_jar),
                         "d",
                         "-l",
-                        "-a",
-                        str(effective_api),
                         "-o",
                         str(smali_dir),
                         str(dex_file),
@@ -793,7 +829,7 @@ def patch_jar(
                             "-j",
                             "2",
                             "-a",
-                            str(effective_api),
+                            str(effective_smali_api),
                             "-o",
                             str(rebuilt_dex),
                             str(smali_dir),
@@ -806,7 +842,9 @@ def patch_jar(
                             f"(patched: {patched_files})\n"
                             f"STDOUT:\n{out_txt}\nSTDERR:\n{err_txt}"
                         )
-                    replaced_dexes[dex_name] = rebuilt_dex.read_bytes()
+                    rebuilt_bytes = rebuilt_dex.read_bytes()
+                    verify_dex_header(rebuilt_bytes, f"{jar_path.name}:{dex_name}")
+                    replaced_dexes[dex_name] = rebuilt_bytes
                     summary["patched_dexes"].append(dex_name)
 
             # Decide whether to inject nezha_hooks.dex
@@ -839,6 +877,18 @@ def patch_jar(
                     new_info = zipfile.ZipInfo(extra_dex_name)
                     new_info.compress_type = zipfile.ZIP_STORED
                     out_zf.writestr(new_info, extra_dex_bytes)
+
+            # Integrity check on repacked JAR before replacing target
+            with zipfile.ZipFile(staged_jar, "r") as vzf:
+                bad_entry = vzf.testzip()
+                if bad_entry is not None:
+                    raise RuntimeError(f"Corrupted entry '{bad_entry}' in repacked {jar_path.name}")
+                v_dexes = [n for n in vzf.namelist() if re.match(r"^classes\d*\.dex$", n)]
+                if not v_dexes:
+                    raise RuntimeError(f"Repacked {jar_path.name} contains no classes*.dex!")
+                if hooks_dex is not None:
+                    if not any(_dex_contains_hooks(vzf.read(dn)) for dn in v_dexes):
+                        raise RuntimeError(f"NezhaHooks missing from repacked {jar_path.name}!")
 
             dest_jar.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(staged_jar), str(dest_jar))
@@ -880,8 +930,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--api-level",
         type=int,
-        default=35,
-        help="Target Android API level for baksmali/smali (default: 35 / DEX v041, compatible with Android 15-17)",
+        default=34,
+        help="Target Android API level for smali assembly (default: 34 / DEX v040, compatible with Android 14-17 ART)",
     )
     parser.add_argument(
         "--embed-hooks-in-services",

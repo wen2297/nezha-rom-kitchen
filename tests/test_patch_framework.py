@@ -704,6 +704,365 @@ def test_windows_bat_safety_and_wsl_driver():
         assert b"\r\n" in raw, f"{fname} must use CRLF line endings"
 
 
+def test_clean_art_caches_hyperos4_fsv_meta_and_root_vdex(tmp_path: Path):
+    fw_dir = tmp_path / "system" / "framework"
+    (fw_dir / "oat" / "arm64").mkdir(parents=True)
+    (fw_dir / "arm64").mkdir(parents=True)
+
+    stale = [
+        fw_dir / "boot-framework.vdex",
+        fw_dir / "boot-framework.vdex.fsv_meta",
+        fw_dir / "arm64" / "boot-framework.oat.fsv_meta",
+        fw_dir / "oat" / "arm64" / "services.odex.fsv_meta",
+        fw_dir / "oat" / "arm64" / "services.vdex.fsv_meta",
+        fw_dir / "framework.jar.fsv_meta",
+        fw_dir / "services.jar.fsv_meta",
+    ]
+    keep = [
+        fw_dir / "boot.vdex",
+        fw_dir / "boot.vdex.fsv_meta",
+        fw_dir / "framework.jar",
+        fw_dir / "services.jar",
+    ]
+    for f in stale + keep:
+        f.write_bytes(b"meta")
+
+    removed = pf.clean_art_caches(tmp_path)
+    assert set(removed) == set(stale)
+    for f in stale:
+        assert not f.exists()
+    for f in keep:
+        assert f.exists()
 
 
+def test_prepare_partition_erofs_meta_preserves_per_partition_selinux_without_collision(tmp_path: Path):
+    import selinux_merge as sm
 
+    ext_root = tmp_path / "extracted"
+    cfg_dir = ext_root / "config"
+    cfg_dir.mkdir(parents=True)
+
+    # Simulate extract.erofs config dumps for BOTH system and mi_ext
+    (cfg_dir / "mi_ext_file_contexts").write_text(
+        "/ u:object_r:system_file:s0\n/etc u:object_r:system_file:s0\n",
+        encoding="utf-8",
+    )
+    (cfg_dir / "system_file_contexts").write_text(
+        "/ u:object_r:rootfs:s0\n"
+        "/dev u:object_r:device:s0\n"
+        "/system u:object_r:system_file:s0\n"
+        "/system/bin u:object_r:system_file:s0\n"
+        "/system/bin/run-as u:object_r:runas_exec:s0\n"
+        "/system/etc/foo\\(1\\)\\.xml u:object_r:vendor_configs_file:s0\n",
+        encoding="utf-8",
+    )
+    (cfg_dir / "system_fs_config").write_text(
+        "/ 0 0 0755\n"
+        "/dev 0 0 0755\n"
+        "/system 0 0 0755\n"
+        "/system/bin 0 2000 0755\n"
+        "/system/bin/run-as 0 2000 0750 capabilities=0xc0\n"
+        "/system/etc/foo(1).xml 0 0 0644\n",
+        encoding="utf-8",
+    )
+    (cfg_dir / "system_mkfs_options").write_text(
+        "Filesystem UUID: 42a975c2-e704-7224-a9a9-c4fb6c0c8bd9\n"
+        "mkfs.erofs options: -zlz4hc -T 1700000000 -U 42a975c2-e704-7224-a9a9-c4fb6c0c8bd9\n",
+        encoding="utf-8",
+    )
+
+    sys_dir = ext_root / "system"
+    (sys_dir / "dev").mkdir(parents=True)
+    (sys_dir / "system" / "bin").mkdir(parents=True)
+    (sys_dir / "system" / "bin" / "run-as").write_bytes(b"\x7fELF")
+    (sys_dir / "system" / "etc").mkdir(parents=True)
+    (sys_dir / "system" / "etc" / "foo(1).xml").write_text("<x/>", encoding="utf-8")
+    (sys_dir / "system" / "priv-app" / "NezhaControl").mkdir(parents=True)
+    (sys_dir / "system" / "priv-app" / "NezhaControl" / "NezhaControl.apk").write_bytes(b"PK")
+
+    out_fs = tmp_path / "out_sys_fs"
+    out_fc = tmp_path / "out_sys_fc"
+    meta = sm.prepare_partition_erofs_meta(ext_root, "system", sys_dir, out_fs, out_fc)
+
+    assert meta["mode"] == "unprefixed"
+    assert meta["uuid"] == "42a975c2-e704-7224-a9a9-c4fb6c0c8bd9"
+    assert meta["timestamp"] == "1700000000"
+
+    fc_lines = out_fc.read_text(encoding="utf-8").splitlines()
+    # `/` MUST stay rootfs (never polluted by mi_ext's `/ u:object_r:system_file:s0`!)
+    assert fc_lines[0] == "/ u:object_r:rootfs:s0"
+    assert "/ u:object_r:system_file:s0" not in fc_lines
+    # Escaped `(1)` file MUST keep its vendor_configs_file label without being overridden
+    assert fc_lines.count("/system/etc/foo\\(1\\)\\.xml u:object_r:vendor_configs_file:s0") == 1
+    assert "/system/etc/foo\\(1\\)\\.xml u:object_r:system_file:s0" not in fc_lines
+    # Newly injected APK must be explicitly labeled
+    assert "/system/priv-app/NezhaControl/NezhaControl\\.apk u:object_r:system_file:s0" in fc_lines
+
+    fs_lines = out_fs.read_text(encoding="utf-8").splitlines()
+    assert "/system/bin/run-as 0 2000 0750 capabilities=0xc0" in fs_lines
+
+
+def test_pure_python_unsparse_and_parse_lpdump(tmp_path: Path):
+    import struct
+    import selinux_merge as sm
+
+    # Build a synthetic Android sparse image: 1 RAW block (4096B) + 2 DONT_CARE blocks + 1 FILL block
+    blk_sz = 4096
+    sparse_file = tmp_path / "test.sparse.img"
+    raw_file = tmp_path / "test.raw.img"
+
+    hdr = struct.pack("<IHHHHIIII", 0xED26FF3A, 1, 0, 28, 12, blk_sz, 4, 3, 0)
+    c_raw = struct.pack("<HHII", 0xCAC1, 0, 1, 12 + blk_sz) + (b"A" * blk_sz)
+    c_hole = struct.pack("<HHII", 0xCAC3, 0, 2, 12)
+    c_fill = struct.pack("<HHII", 0xCAC2, 0, 1, 12 + 4) + b"Z9Y8"
+    sparse_file.write_bytes(hdr + c_raw + c_hole + c_fill)
+
+    sz = sm.unsparse_image(sparse_file, raw_file)
+    assert sz == 4 * blk_sz
+    raw_bytes = raw_file.read_bytes()
+    assert raw_bytes[:blk_sz] == b"A" * blk_sz
+    assert raw_bytes[blk_sz : 3 * blk_sz] == b"\x00" * (2 * blk_sz)
+    assert raw_bytes[3 * blk_sz :] == b"Z9Y8" * (blk_sz // 4)
+
+    info = sm.parse_lpdump_info(
+        "Metadata max size: 65536 bytes\nMetadata slot count: 3\nHeader flags: virtual_ab_device\n",
+        '{"super_device":{"total_size":"15300820992"},"groups":[{"name":"default"},{"name":"qti_dynamic_partitions_a","maximum_size":"15296626688"}]}',
+    )
+    assert info["total_size"] == "15300820992"
+    assert info["group_base"] == "qti_dynamic_partitions"
+    assert info["group_max_size"] == "15296626688"
+    assert info["virtual_ab"] == "1"
+
+
+def test_end_to_end_build_rom_from_extracted_tgz_folder(tmp_path: Path):
+    """
+    Full live end-to-end integration test of build_rom.sh using real mkfs.erofs,
+    extract.erofs, lpmake, lpunpack, lpdump, baksmali.jar, smali.jar, and aapt2
+    against a realistic Xiaomi 17 Ultra (nezha) Fastboot ROM folder with _a/_b super.img.
+    """
+    tools_dir = REPO_ROOT / "tools"
+    required_bins = ["mkfs.erofs", "extract.erofs", "lpmake", "lpunpack", "lpdump", "baksmali.jar", "smali.jar"]
+    if not all((tools_dir / b).exists() for b in required_bins):
+        pytest.skip("Binary tools in tools/ not installed; skipping live E2E build test")
+
+    aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
+    android_jar = Path("/opt/android-sdk/platforms/android-35/android.jar")
+    if not android_jar.is_file():
+        hits = sorted(Path("/opt/android-sdk/platforms").glob("*/android.jar"))
+        if hits:
+            android_jar = hits[-1]
+    if not (aapt2.is_file() and android_jar.is_file()):
+        pytest.skip("Android SDK aapt2/android.jar not available")
+
+    smali_jar = tools_dir / "smali.jar"
+    mkfs_erofs = tools_dir / "mkfs.erofs"
+    extract_erofs = tools_dir / "extract.erofs"
+    lpmake = tools_dir / "lpmake"
+    lpunpack = tools_dir / "lpunpack"
+
+    # 1. Assemble real framework.jar & services.jar DEX files with smali.jar (-a 34 = valid DEX v040)
+    fw_smali_dir = tmp_path / "src_fw_smali"
+    (fw_smali_dir / "android/content/pm").mkdir(parents=True)
+    (fw_smali_dir / "android/util/apk").mkdir(parents=True)
+    (fw_smali_dir / "android/content/pm/SigningDetails.smali").write_text(SIGNING_DETAILS_SMALI, encoding="utf-8")
+    (fw_smali_dir / "android/util/apk/ApkSignatureVerifier.smali").write_text(APK_SIG_VERIFIER_SMALI, encoding="utf-8")
+    fw_dex = tmp_path / "fw_classes.dex"
+    subprocess.check_call(["java", "-jar", str(smali_jar), "a", "-a", "34", "-o", str(fw_dex), str(fw_smali_dir)])
+
+    svc_smali_dir = tmp_path / "src_svc_smali"
+    (svc_smali_dir / "com/android/server/wm").mkdir(parents=True)
+    (svc_smali_dir / "com/android/server/pm").mkdir(parents=True)
+    ws_full = WINDOW_STATE_SMALI.replace(
+        ".end method",
+        ".end method\n.method public getOwningPackage()Ljava/lang/String;\n    .locals 1\n    const/4 v0, 0x0\n    return-object v0\n.end method",
+    )
+    (svc_smali_dir / "com/android/server/wm/WindowState.smali").write_text(ws_full, encoding="utf-8")
+    (svc_smali_dir / "com/android/server/pm/PackageManagerServiceUtils.smali").write_text(PM_UTILS_SMALI, encoding="utf-8")
+    svc_dex = tmp_path / "svc_classes.dex"
+    subprocess.check_call(["java", "-jar", str(smali_jar), "a", "-a", "34", "-o", str(svc_dex), str(svc_smali_dir)])
+
+    # 2. Build a real minimal bloatware APK (`com.facebook.appmanager`) via aapt2
+    bloat_manifest = tmp_path / "BloatManifest.xml"
+    bloat_manifest.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>'
+        '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.facebook.appmanager">'
+        '<application android:label="FBAppManager"/></manifest>',
+        encoding="utf-8",
+    )
+    bloat_apk = tmp_path / "FBAppManager.apk"
+    subprocess.check_call([str(aapt2), "link", "-I", str(android_jar), "--manifest", str(bloat_manifest), "-o", str(bloat_apk)])
+
+    # 3. Build stock EROFS images: system_a.img, system_ext_a.img, product_a.img, mi_ext_a.img, vendor_a.img
+    parts_staging = tmp_path / "stock_parts"
+    parts_staging.mkdir()
+
+    import selinux_merge as sm
+
+    def build_stock_erofs(part_name: str, tree_dir: Path, fc_text: str, extra_stock_fs: str = "") -> Path:
+        fc_f = tmp_path / f"{part_name}.fc"
+        fs_f = tmp_path / f"{part_name}.fs"
+        fc_f.write_text(fc_text, encoding="utf-8")
+        stock_hint = None
+        if extra_stock_fs:
+            stock_hint = tmp_path / f"{part_name}.hint.fs"
+            stock_hint.write_text(extra_stock_fs, encoding="utf-8")
+        sm.generate_fs_config(part_name, tree_dir, fs_f, stock_fs_config=stock_hint, unprefixed=False)
+        out_i = parts_staging / f"{part_name}_a.img"
+        mnt = "/" if part_name == "system" else f"/{part_name}"
+        subprocess.check_call([
+            str(mkfs_erofs), f"--mount-point={mnt}",
+            f"--fs-config-file={fs_f}", f"--file-contexts={fc_f}",
+            str(out_i), str(tree_dir),
+        ])
+        return out_i
+
+    # system tree
+    t_sys = tmp_path / "t_sys"
+    (t_sys / "dev").mkdir(parents=True)
+    (t_sys / "system" / "bin").mkdir(parents=True)
+    (t_sys / "system" / "bin" / "run-as").write_bytes(b"\x7fELFrunas")
+    (t_sys / "system" / "framework" / "oat" / "arm64").mkdir(parents=True)
+    (t_sys / "system" / "framework" / "boot-framework.vdex.fsv_meta").write_bytes(b"stale")
+    (t_sys / "system" / "framework" / "oat" / "arm64" / "services.odex").write_bytes(b"stale")
+    with zipfile.ZipFile(t_sys / "system" / "framework" / "framework.jar", "w") as zf:
+        zf.writestr("classes.dex", fw_dex.read_bytes())
+    with zipfile.ZipFile(t_sys / "system" / "framework" / "services.jar", "w") as zf:
+        zf.writestr("classes.dex", svc_dex.read_bytes())
+    (t_sys / "system" / "build.prop").write_text("ro.product.device=nezha\n", encoding="utf-8")
+    build_stock_erofs(
+        "system", t_sys,
+        "/ u:object_r:rootfs:s0\n/dev u:object_r:device:s0\n/system(/.*)? u:object_r:system_file:s0\n/system/bin/run-as u:object_r:runas_exec:s0\n",
+        "/ 0 0 0755\nsystem/bin/run-as 0 2000 0750 capabilities=0xc0\n",
+    )
+
+    # system_ext tree
+    t_ext = tmp_path / "t_ext"
+    (t_ext / "priv-app").mkdir(parents=True)
+    build_stock_erofs("system_ext", t_ext, "/system_ext(/.*)? u:object_r:system_file:s0\n")
+
+    # product tree (with global region prop + bloatware APK)
+    t_prod = tmp_path / "t_prod"
+    (t_prod / "etc").mkdir(parents=True)
+    (t_prod / "etc" / "build.prop").write_text("ro.product.mod_device=nezha_global\n", encoding="utf-8")
+    (t_prod / "app" / "FBAppManager").mkdir(parents=True)
+    (t_prod / "app" / "FBAppManager" / "FBAppManager.apk").write_bytes(bloat_apk.read_bytes())
+    build_stock_erofs("product", t_prod, "/product(/.*)? u:object_r:system_file:s0\n")
+
+    # mi_ext & vendor trees
+    t_mi = tmp_path / "t_mi"
+    (t_mi / "etc").mkdir(parents=True)
+    build_stock_erofs("mi_ext", t_mi, "/mi_ext(/.*)? u:object_r:system_file:s0\n")
+
+    t_ven = tmp_path / "t_ven"
+    (t_ven / "etc").mkdir(parents=True)
+    build_stock_erofs("vendor", t_ven, "/vendor(/.*)? u:object_r:vendor_file:s0\n")
+
+    # 4. Pack sparse super.img into realistic extracted Fastboot ROM folder
+    rom_dir = tmp_path / "nezha_global_images_OS4.0.3.0.XPAMIXM_17.0"
+    imgs_dir = rom_dir / "images"
+    imgs_dir.mkdir(parents=True)
+    (rom_dir / "flash_all.bat").write_text("@echo off\r\nset CURRENT_ANTI_VER=1\r\n", encoding="utf-8")
+
+    # Safe firmware + .tgz aliases + dangerous/bloat files that MUST be filtered out
+    (imgs_dir / "vbmeta.img").write_bytes(b"AVB0vbmeta")
+    (imgs_dir / "vbmeta_system.img").write_bytes(b"AVB0vbmeta_sys")
+    (imgs_dir / "boot.img").write_bytes(b"ANDROID!boot_6.12.23-android16-5")
+    (imgs_dir / "init_boot.img").write_bytes(b"ANDROID!init_boot_dummy")
+    (imgs_dir / "NON-HLOS.bin").write_bytes(b"MODEM_DATA")
+    (imgs_dir / "MODEM-FW.bin").write_bytes(b"MODEM_FW")
+    (imgs_dir / "dspso.bin").write_bytes(b"DSP_DATA")
+    (imgs_dir / "BTFM.bin").write_bytes(b"BT_DATA")
+    (imgs_dir / "qtvm-dtbo.img").write_bytes(b"QTVM_DTBO")
+    (imgs_dir / "userdata.img").write_bytes(b"UNUSED_USERDATA")
+    (imgs_dir / "persist.img").write_bytes(b"SENSITIVE_PERSIST")
+    (imgs_dir / "xbl_sc.elf").write_bytes(b"BOOTLOADER_XBL")
+
+    lp_cmd = [
+        str(lpmake),
+        "--metadata-size", "65536",
+        "--super-name", "super",
+        "--metadata-slots", "3",
+        "--virtual-ab",
+        "--device", "super:67108864",
+        "--group", "qti_dynamic_partitions_a:62914560",
+        "--group", "qti_dynamic_partitions_b:62914560",
+    ]
+    for p in ("system", "system_ext", "product", "mi_ext", "vendor"):
+        p_file = parts_staging / f"{p}_a.img"
+        sz = (p_file.stat().st_size + 4095) // 4096 * 4096
+        lp_cmd += [
+            "--partition", f"{p}_a:readonly:{sz}:qti_dynamic_partitions_a",
+            "--image", f"{p}_a={p_file}",
+            "--partition", f"{p}_b:readonly:0:qti_dynamic_partitions_b",
+        ]
+    lp_cmd += ["--sparse", "--output", str(imgs_dir / "super.img")]
+    subprocess.check_call(lp_cmd)
+
+    # 5. Execute real ./build_rom.sh end-to-end (--skip-ksu only because dummy init_boot isn't a full cpio ramdisk)
+    out_dir = tmp_path / "out_release"
+    work_dir = tmp_path / "work_dir"
+    subprocess.check_call([
+        str(REPO_ROOT / "build_rom.sh"),
+        "--input", str(rom_dir),
+        "--output", str(out_dir),
+        "--work-dir", str(work_dir),
+        "--skip-ksu",
+    ])
+
+    # 6. Verify release bundle, ARB, firmware alias normalization, and bootloader/userdata exclusion
+    assert (out_dir / "anti_ver.txt").read_text().strip() == "1"
+    assert (out_dir / "images" / "modem.img").read_bytes() == b"MODEM_DATA"
+    assert (out_dir / "images" / "modemfirmware.img").read_bytes() == b"MODEM_FW"
+    assert (out_dir / "images" / "dsp.img").read_bytes() == b"DSP_DATA"
+    assert (out_dir / "images" / "bluetooth.img").read_bytes() == b"BT_DATA"
+    assert (out_dir / "images" / "qtvm_dtbo.img").read_bytes() == b"QTVM_DTBO"
+    assert not (out_dir / "images" / "userdata.img").exists()
+    assert not (out_dir / "images" / "persist.img").exists()
+    assert not (out_dir / "images" / "xbl_sc.elf").exists()
+    assert "Debloated APKs   : 1" in (out_dir / "BUILD_INFO.txt").read_text(encoding="utf-8")
+
+    # 7. Unsparse & lpunpack the generated super.img and verify repacked EROFS partitions!
+    import selinux_merge as sm
+    verify_raw = tmp_path / "verify_super.raw.img"
+    sm.unsparse_image(out_dir / "images" / "super.img", verify_raw)
+    verify_parts = tmp_path / "verify_parts"
+    verify_parts.mkdir()
+    subprocess.check_call([str(lpunpack), str(verify_raw), str(verify_parts)])
+
+    verify_ext = tmp_path / "verify_ext"
+    verify_ext.mkdir()
+    subprocess.check_call([str(extract_erofs), "-i", str(verify_parts / "system_a.img"), "-x", "-o", str(verify_ext)])
+    subprocess.check_call([str(extract_erofs), "-i", str(verify_parts / "system_ext_a.img"), "-x", "-o", str(verify_ext)])
+    subprocess.check_call([str(extract_erofs), "-i", str(verify_parts / "product_a.img"), "-x", "-o", str(verify_ext)])
+
+    # Verify system_a SELinux `/` stayed rootfs, run-as kept capabilities=0xc0, stale caches removed, NezhaHooks injected!
+    sys_fc_out = (verify_ext / "config" / "system_a_file_contexts").read_text(encoding="utf-8")
+    sys_fs_out = (verify_ext / "config" / "system_a_fs_config").read_text(encoding="utf-8")
+    assert "/ u:object_r:rootfs:s0" in sys_fc_out
+    assert "/dev u:object_r:device:s0" in sys_fc_out
+    assert "/system/bin/run-as u:object_r:runas_exec:s0" in sys_fc_out
+    assert "capabilities=0xc0" in sys_fs_out.lower()
+    assert not (verify_ext / "system_a" / "system" / "framework" / "boot-framework.vdex.fsv_meta").exists()
+    assert not (verify_ext / "system_a" / "system" / "framework" / "oat" / "arm64" / "services.odex").exists()
+
+    dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
+    for jar_rel in ("framework.jar", "services.jar"):
+        jar_p = verify_ext / "system_a" / "system" / "framework" / jar_rel
+        with zipfile.ZipFile(jar_p, "r") as zf:
+            if jar_rel == "framework.jar":
+                assert "classes2.dex" in zf.namelist()
+                assert b"Lcom/nezha/hooks/NezhaHooks;" in zf.read("classes2.dex")
+            for dn in [n for n in zf.namelist() if n.endswith(".dex")]:
+                dbytes = zf.read(dn)
+                pf.verify_dex_header(dbytes, f"{jar_rel}:{dn}")
+                if dexdump.is_file():
+                    tmp_d = tmp_path / f"chk_{jar_rel}_{dn}"
+                    tmp_d.write_bytes(dbytes)
+                    subprocess.check_call([str(dexdump), "-f", str(tmp_d)], stdout=subprocess.DEVNULL)
+
+    # Verify NezhaControl.apk injected into system_ext_a & FBAppManager removed from product_a & tweaks applied
+    assert (verify_ext / "system_ext_a" / "priv-app" / "NezhaControl" / "NezhaControl.apk").is_file()
+    assert (verify_ext / "system_ext_a" / "etc" / "permissions" / "privapp-permissions-nezha.xml").is_file()
+    assert not (verify_ext / "product_a" / "app" / "FBAppManager").exists()
+    prod_prop = (verify_ext / "product_a" / "etc" / "build.prop").read_text(encoding="utf-8")
+    assert "ro.nezha.rom.edition=PlanB-CustomStock" in prod_prop

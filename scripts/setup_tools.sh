@@ -25,6 +25,8 @@ FALLBACK_SMALI_URL="https://github.com/baksmali/smali/releases/download/3.0.10/s
 FALLBACK_KSUD_X86_URL="https://github.com/tiann/KernelSU/releases/latest/download/ksud-x86_64-unknown-linux-musl"
 FALLBACK_KSUD_ARM_URL="https://github.com/tiann/KernelSU/releases/latest/download/ksud-aarch64-unknown-linux-musl"
 FALLBACK_PDG_VERSION="2.1.0"
+FALLBACK_EROFS_X86_URL="https://github.com/sekaiacg/erofs-tools/releases/download/v1.9.4-261112/erofs-tools-v1.9.4-gf36cadb5-261112-Linux_x86_64.zip"
+FALLBACK_EROFS_ARM_URL="https://github.com/sekaiacg/erofs-tools/releases/download/v1.9.4-261112/erofs-tools-v1.9.4-gf36cadb5-261112-Linux_aarch64.zip"
 LPTOOLS_RAW_BASE="https://raw.githubusercontent.com/ravindu644/android-lptools-static-x86_64/main"
 
 log_info() { printf '\033[1;34m[setup]\033[0m %s\n' "$*"; }
@@ -67,12 +69,14 @@ case "${HOST_ARCH}" in
         KSUD_ARCH="x86_64"
         EROFS_ARCH="Linux_x86_64"
         FALLBACK_KSUD_URL="${FALLBACK_KSUD_X86_URL}"
+        FALLBACK_EROFS_URL="${FALLBACK_EROFS_X86_URL}"
         ;;
     aarch64|arm64)
         PDG_ARCH="linux_arm64"
         KSUD_ARCH="aarch64"
         EROFS_ARCH="Linux_aarch64"
         FALLBACK_KSUD_URL="${FALLBACK_KSUD_ARM_URL}"
+        FALLBACK_EROFS_URL="${FALLBACK_EROFS_ARM_URL}"
         ;;
     *)
         log_err "Unsupported host architecture: ${HOST_ARCH}"
@@ -194,18 +198,14 @@ install_payload_dumper_go() {
 }
 
 install_erofs_tools() {
-    local dest="${TOOLS_DIR}/extract.erofs"
-    if [[ "${FORCE_DOWNLOAD}" -eq 0 && -x "${dest}" ]]; then
-        log_ok "extract.erofs already installed (${dest})"
+    if [[ "${FORCE_DOWNLOAD}" -eq 0 && -x "${TOOLS_DIR}/extract.erofs" && -x "${TOOLS_DIR}/mkfs.erofs" && -x "${TOOLS_DIR}/fsck.erofs" ]]; then
+        log_ok "erofs-tools already installed (${TOOLS_DIR}/{extract,mkfs,fsck}.erofs)"
         return 0
     fi
 
     local url
-    url="$(gh_latest_asset_url "sekaiacg/erofs-utils" "${EROFS_ARCH}\.zip$")"
-    if [[ -z "${url}" ]]; then
-        log_warn "Could not resolve sekaiacg/erofs-utils release URL; falling back to system fsck.erofs/mkfs.erofs."
-        return 0
-    fi
+    url="$(gh_latest_asset_url "sekaiacg/erofs-tools" "${EROFS_ARCH}\.zip$")"
+    [[ -z "${url}" ]] && url="${FALLBACK_EROFS_URL}"
 
     local tmp_dir
     tmp_dir="$(mktemp -d)"
@@ -217,7 +217,7 @@ install_erofs_tools() {
         else
             python3 -m zipfile -e "${tmp_dir}/erofs.zip" "${tmp_dir}"
         fi
-        for bin_name in extract.erofs mkfs.erofs fsck.erofs; do
+        for bin_name in extract.erofs mkfs.erofs fsck.erofs dump.erofs; do
             local hit
             hit="$(find "${tmp_dir}" -type f -name "${bin_name}" | head -n 1 || true)"
             if [[ -n "${hit}" ]]; then
@@ -226,6 +226,8 @@ install_erofs_tools() {
                 log_ok "Installed ${bin_name} -> ${TOOLS_DIR}/${bin_name}"
             fi
         done
+    else
+        log_warn "Failed to download erofs-tools; falling back to system erofs-utils."
     fi
 }
 
@@ -255,20 +257,28 @@ install_lp_tools() {
 }
 
 if [[ "${INSTALL_APT}" -eq 1 ]]; then
-    log_info "Installing system packages via apt-get..."
-    sudo apt-get update -y
-    sudo apt-get install -y \
-        erofs-utils \
-        android-sdk-libsparse-utils \
-        adb \
-        fastboot \
-        aapt \
-        unzip \
-        zip \
-        tar \
-        curl \
-        python3 \
-        openjdk-21-jre-headless
+    APT_PKGS=()
+    command -v java >/dev/null 2>&1    || APT_PKGS+=(openjdk-21-jre-headless)
+    command -v python3 >/dev/null 2>&1 || APT_PKGS+=(python3)
+    command -v curl >/dev/null 2>&1    || APT_PKGS+=(curl ca-certificates)
+    command -v unzip >/dev/null 2>&1   || APT_PKGS+=(unzip)
+    command -v zip >/dev/null 2>&1     || APT_PKGS+=(zip)
+    command -v tar >/dev/null 2>&1     || APT_PKGS+=(tar)
+    command -v simg2img >/dev/null 2>&1 || APT_PKGS+=(android-sdk-libsparse-utils)
+    if ! command -v aapt2 >/dev/null 2>&1 && ! command -v aapt >/dev/null 2>&1; then
+        APT_PKGS+=(aapt)
+    fi
+    if [[ ! -x "${TOOLS_DIR}/mkfs.erofs" ]] && ! command -v mkfs.erofs >/dev/null 2>&1; then
+        APT_PKGS+=(erofs-utils)
+    fi
+
+    if (( ${#APT_PKGS[@]} > 0 )); then
+        log_info "Installing missing system packages via apt-get: ${APT_PKGS[*]}"
+        sudo DEBIAN_FRONTEND=noninteractive apt-get update -y
+        sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-upgrade --no-install-recommends "${APT_PKGS[@]}"
+    else
+        log_ok "All required Ubuntu system packages are already installed."
+    fi
 fi
 
 if [[ "${AUTO_INSTALL}" == "1" ]]; then

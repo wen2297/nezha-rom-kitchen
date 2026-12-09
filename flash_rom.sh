@@ -306,14 +306,49 @@ if [[ "${DRY_RUN}" -eq 0 ]]; then
     fi
 fi
 
+resolve_fb_target() {
+    local part="$1"
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        echo "${part}_a"
+        return 0
+    fi
+    local has_slot
+    has_slot="$(fb_getvar "has-slot:${part}")"
+    if [[ "${has_slot}" == "yes" ]]; then
+        echo "${part}_a"
+        return 0
+    elif [[ "${has_slot}" == "no" ]]; then
+        local sz_no
+        sz_no="$(fb_getvar "partition-size:${part}")"
+        if [[ -n "${sz_no}" ]]; then
+            echo "${part}"
+            return 0
+        fi
+    fi
+    local sz_a sz_raw
+    sz_a="$(fb_getvar "partition-size:${part}_a")"
+    if [[ -n "${sz_a}" ]]; then
+        echo "${part}_a"
+        return 0
+    fi
+    sz_raw="$(fb_getvar "partition-size:${part}")"
+    if [[ -n "${sz_raw}" ]]; then
+        echo "${part}"
+        return 0
+    fi
+    echo ""
+}
+
 # ==============================================================================
 # Step 3: Disable AVB on slot a ONLY (keep slot b untouched as fallback airbag)
 # ==============================================================================
 for part in vbmeta vbmeta_system vbmeta_vendor; do
     img="${IMAGES_DIR}/${part}.img"
     if [[ -f "${img}" ]]; then
-        log_info "停用 AVB 驗證並刷入 ${part}_a（保留 ${part}_b 不動）..."
-        fb --disable-verity --disable-verification flash "${part}_a" "${img}"
+        target_part="$(resolve_fb_target "${part}")"
+        [[ -z "${target_part}" ]] && target_part="${part}_a"
+        log_info "停用 AVB 驗證並刷入 ${target_part}（保留備用槽位不動）..."
+        fb --disable-verity --disable-verification flash "${target_part}" "${img}"
     fi
 done
 
@@ -324,14 +359,22 @@ log_info "刷入 init_boot (${INIT_BOOT_NAME}) 至 slot a..."
 fb flash init_boot_a "${INIT_BOOT_IMG}"
 
 if [[ "${FLASH_SAFE_FW}" -eq 1 ]]; then
-    log_info "僅同步安全核心與無線分區至 slot a（嚴格排除高通引導鏈，100% 永保 Fastboot）..."
+    log_info "僅同步安全核心、VM 與無線分區（自動偵測裝置 GPT 槽位，嚴格排除高通引導鏈，100% 永保 Fastboot）..."
     # Safe allowlist ONLY: never touches Qualcomm bootloader chain or calibration partitions
     SAFE_PARTS=(boot vendor_boot vendor_kernel_boot dtbo recovery pvmfw vm-bootsys qtvm_dtbo modem modemfirmware dsp bluetooth countrycode)
     for part in "${SAFE_PARTS[@]}"; do
         img="${IMAGES_DIR}/${part}.img"
+        if [[ ! -f "${img}" && "${part}" == "qtvm_dtbo" && -f "${IMAGES_DIR}/qtvm-dtbo.img" ]]; then
+            img="${IMAGES_DIR}/qtvm-dtbo.img"
+        fi
         if [[ -f "${img}" ]]; then
-            log_info "  刷入 ${part}_a..."
-            fb flash "${part}_a" "${img}"
+            target_part="$(resolve_fb_target "${part}")"
+            if [[ -n "${target_part}" ]]; then
+                log_info "  刷入 ${target_part}..."
+                fb flash "${target_part}" "${img}"
+            else
+                log_warn "  裝置 GPT 無 '${part}' 分區，已安全略過。"
+            fi
         fi
     done
 elif [[ -f "${IMAGES_DIR}/boot.img" ]]; then

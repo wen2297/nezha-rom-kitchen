@@ -3,6 +3,8 @@ work/
 out/
 tmp/
 backup/
+input/*
+!input/README.md
 *.tgz
 *.tar.gz
 *.zip

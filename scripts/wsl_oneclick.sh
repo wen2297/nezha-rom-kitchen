@@ -61,38 +61,39 @@ chmod +x \
     "${REPO_ROOT}"/scripts/ksu_boot/*.sh \
     "${REPO_ROOT}/app/build_apk.sh" 2>/dev/null || true
 
-# 1. Check and install Ubuntu system packages FIRST (so unzip/java/aapt/simg2img exist)
+# 1. Check and install Ubuntu system packages FIRST only when genuinely missing
 NEED_APT=0
-for cmd in simg2img java python3 unzip zip curl; do
+for cmd in java python3 curl; do
     command -v "${cmd}" >/dev/null 2>&1 || NEED_APT=1
 done
 if ! command -v aapt2 >/dev/null 2>&1 && ! command -v aapt >/dev/null 2>&1; then
-    NEED_APT=1
+    local_sdk_aapt2="$(find /opt/android-sdk/build-tools -maxdepth 2 -name aapt2 -type f 2>/dev/null | head -n 1 || true)"
+    [[ -z "${local_sdk_aapt2}" ]] && NEED_APT=1
 fi
 
 if [[ "${NEED_APT}" -eq 1 ]]; then
-    log_info "偵測到缺少 Ubuntu 系統套件（unzip/java/aapt/simg2img 等），將透過 sudo apt-get 自動安裝（請輸入您剛才設定的 Ubuntu 密碼）..."
+    log_info "偵測到缺少必要 Ubuntu 套件（java/aapt/curl），將透過 sudo apt-get 快速補齊（請輸入 Ubuntu 密碼）..."
     "${REPO_ROOT}/scripts/setup_tools.sh" --install-apt
 fi
 
-# 2. Auto-download binary tools if missing
+# 2. Auto-download static binary tools if missing
 NEED_TOOLS=0
 for jar in baksmali.jar smali.jar; do
     [[ ! -s "${REPO_ROOT}/tools/${jar}" ]] && NEED_TOOLS=1
 done
-for bin in ksud payload-dumper-go extract.erofs lpmake lpunpack; do
+for bin in ksud payload-dumper-go extract.erofs mkfs.erofs fsck.erofs lpmake lpunpack lpdump; do
     if [[ ! -x "${REPO_ROOT}/tools/${bin}" ]] && ! command -v "${bin}" >/dev/null 2>&1; then
         NEED_TOOLS=1
     fi
 done
 
 if [[ "${NEED_TOOLS}" -eq 1 ]]; then
-    log_info "自動下載缺失的工具鏈（baksmali / smali / ksud / payload-dumper-go / extract.erofs / lpmake / lpunpack）..."
+    log_info "自動下載缺失的工具鏈（baksmali / smali / ksud / payload-dumper-go / erofs-tools / lptools）..."
     AUTO_INSTALL=1 "${REPO_ROOT}/scripts/setup_tools.sh"
 fi
 
-# 3. Clean stale temporary work dirs & pick a drive with enough free space (>= 18 GB)
-rm -rf /tmp/nezha_work_* 2>/dev/null || true
+# 3. Clean stale temporary work dirs & pick optimal storage layout
+rm -rf /tmp/nezha_work_* /tmp/nezha_ext_* 2>/dev/null || true
 
 BUILD_TS="$(date +%Y%m%d_%H%M%S)"
 OUT_WSL="${REPO_ROOT}/out/nezha_${BUILD_TS}"
@@ -106,26 +107,32 @@ REPO_AVAIL_GB="$(get_avail_gb "${REPO_ROOT}")"
 TMP_AVAIL_GB="${TMP_AVAIL_GB:-0}"
 REPO_AVAIL_GB="${REPO_AVAIL_GB:-0}"
 
-if (( TMP_AVAIL_GB >= 20 )); then
+EXTRA_ARGS=()
+if [[ "${KSU_MODE}" == "no" || "${KSU_MODE}" == "N" || "${KSU_MODE}" == "n" ]]; then
+    EXTRA_ARGS+=(--skip-ksu)
+fi
+
+if (( TMP_AVAIL_GB >= 22 )); then
     WORK_WSL="/tmp/nezha_work_${BUILD_TS}"
-    WORK_LABEL="WSL 高速暫存 (/tmp，剩餘 ${TMP_AVAIL_GB} GB)"
+    WORK_LABEL="WSL 原生暫存 (/tmp，剩餘 ${TMP_AVAIL_GB} GB)"
+elif (( TMP_AVAIL_GB >= 8 && REPO_AVAIL_GB >= 16 )); then
+    # Split storage: heavy flat .img staging on F: drive, EROFS symlink/case-sensitive extraction on POSIX /tmp!
+    WORK_WSL="${REPO_ROOT}/work/nezha_${BUILD_TS}"
+    EXT_WSL="/tmp/nezha_ext_${BUILD_TS}"
+    EXTRA_ARGS+=(--extract-dir "${EXT_WSL}")
+    WORK_LABEL="混合雙碟加速（大型映像於倉庫磁碟 ${REPO_AVAIL_GB} GB + EROFS 解包於原生 /tmp ${TMP_AVAIL_GB} GB）"
+    log_info "啟用混合雙碟暫存：大型 .img 放倉庫磁碟（不擠爆 C 槽），EROFS 解包放 Linux /tmp（保留完整軟連結與權限）！"
 elif (( REPO_AVAIL_GB > TMP_AVAIL_GB )); then
     WORK_WSL="${REPO_ROOT}/work/nezha_${BUILD_TS}"
     WORK_LABEL="倉庫所在磁碟 (${WORK_WSL}，剩餘 ${REPO_AVAIL_GB} GB；因 /tmp 僅剩 ${TMP_AVAIL_GB} GB)"
-    log_info "偵測到 C 槽 (/tmp) 剩餘空間不足 (${TMP_AVAIL_GB} GB)，自動改用資料夾所在磁碟 (${REPO_AVAIL_GB} GB) 作為暫存區！"
 else
     WORK_WSL="/tmp/nezha_work_${BUILD_TS}"
     WORK_LABEL="/tmp（剩餘 ${TMP_AVAIL_GB} GB；倉庫磁碟剩餘 ${REPO_AVAIL_GB} GB）"
 fi
 
 if (( TMP_AVAIL_GB < 14 && REPO_AVAIL_GB < 14 )); then
-    log_err "磁碟剩餘空間不足！/tmp 剩餘 ${TMP_AVAIL_GB} GB，倉庫磁碟剩餘 ${REPO_AVAIL_GB} GB（建議至少保留 18 GB 以上可用空間）。"
+    log_err "磁碟剩餘空間不足！/tmp 剩餘 ${TMP_AVAIL_GB} GB，倉庫磁碟剩餘 ${REPO_AVAIL_GB} GB（建議至少保留 16 GB 以上可用空間）。"
     exit 1
-fi
-
-EXTRA_ARGS=()
-if [[ "${KSU_MODE}" == "no" || "${KSU_MODE}" == "N" || "${KSU_MODE}" == "n" ]]; then
-    EXTRA_ARGS+=(--skip-ksu)
 fi
 
 log_info "輸入底包   : ${ROM_WSL}"

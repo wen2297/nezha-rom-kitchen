@@ -31,11 +31,12 @@ public class TilePerfOverlayService extends TileService {
         } else {
             new Thread(() -> {
                 PrivilegedHelper.execRoot("appops set " + getPackageName() + " SYSTEM_ALERT_WINDOW allow");
-                if (Settings.canDrawOverlays(this)) {
+                boolean granted = Settings.canDrawOverlays(this);
+                if (granted) {
                     startForegroundService(new Intent(this, RefreshRateOverlayService.class));
                 }
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> updateTile(granted));
             }).start();
-            updateTile(true);
         }
     }
 

@@ -228,7 +228,12 @@ public class RefreshRateOverlayService extends Service {
         });
 
         if (mWindowManager != null) {
-            mWindowManager.addView(mBadgeView, mParams);
+            try {
+                mWindowManager.addView(mBadgeView, mParams);
+            } catch (Throwable ignored) {
+                mBadgeView = null;
+                stopSelf();
+            }
         }
     }
 

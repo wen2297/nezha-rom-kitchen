@@ -365,12 +365,29 @@ if ($snapStatus -and $snapStatus -ine "none") {
     Invoke-Fb @("snapshot-update", "cancel") -AllowFail
 }
 
+function Resolve-FbTarget([string]$PartName) {
+    $hasSlot = Get-FbVar "has-slot:$PartName"
+    if ($hasSlot -ieq "yes") {
+        return "${PartName}_a"
+    } elseif ($hasSlot -ieq "no") {
+        $szNo = Get-FbVar "partition-size:$PartName"
+        if ($szNo) { return $PartName }
+    }
+    $szA = Get-FbVar "partition-size:${PartName}_a"
+    if ($szA) { return "${PartName}_a" }
+    $szRaw = Get-FbVar "partition-size:$PartName"
+    if ($szRaw) { return $PartName }
+    return ""
+}
+
 Write-Host ""
-Write-Host "[步驟 1/4] 停用 AVB 驗證並刷入 vbmeta 至 slot a（保留 slot b 不動）..." -ForegroundColor Cyan
+Write-Host "[步驟 1/4] 停用 AVB 驗證並刷入 vbmeta 至 slot a（保留備用槽位不動）..." -ForegroundColor Cyan
 foreach ($vb in @("vbmeta", "vbmeta_system", "vbmeta_vendor")) {
     $vbPath = Join-Path $ImagesDir "$vb.img"
     if (Test-Path $vbPath) {
-        Invoke-Fb @("--disable-verity", "--disable-verification", "flash", "${vb}_a", $vbPath)
+        $vbTarget = Resolve-FbTarget $vb
+        if (-not $vbTarget) { $vbTarget = "${vb}_a" }
+        Invoke-Fb @("--disable-verity", "--disable-verification", "flash", $vbTarget, $vbPath)
     }
 }
 
@@ -379,13 +396,22 @@ Write-Host "[步驟 2/4] 刷入 init_boot ($initName) 至 slot a..." -Foreground
 Invoke-Fb @("flash", "init_boot_a", $initImg)
 
 Write-Host ""
-Write-Host "[步驟 3/4] 僅同步安全核心、VM 與無線分區至 slot a（嚴格鎖死高通引導鏈，絕不影響 Fastboot）..." -ForegroundColor Cyan
+Write-Host "[步驟 3/4] 僅同步安全核心、VM 與無線分區（自動偵測 GPT 槽位，嚴格鎖死高通引導鏈，絕不影響 Fastboot）..." -ForegroundColor Cyan
 $safeParts = @("boot", "vendor_boot", "vendor_kernel_boot", "dtbo", "recovery", "pvmfw", "vm-bootsys", "qtvm_dtbo", "modem", "modemfirmware", "dsp", "bluetooth", "countrycode")
 foreach ($part in $safeParts) {
     $pImg = Join-Path $ImagesDir "$part.img"
+    if ((-not (Test-Path $pImg)) -and ($part -eq "qtvm_dtbo")) {
+        $altImg = Join-Path $ImagesDir "qtvm-dtbo.img"
+        if (Test-Path $altImg) { $pImg = $altImg }
+    }
     if (Test-Path $pImg) {
-        Write-Host "  - 刷入 ${part}_a"
-        Invoke-Fb @("flash", "${part}_a", $pImg)
+        $fbTarget = Resolve-FbTarget $part
+        if ($fbTarget) {
+            Write-Host "  - 刷入 $fbTarget"
+            Invoke-Fb @("flash", $fbTarget, $pImg)
+        } else {
+            Write-Host "  - 裝置 GPT 無 '$part' 分區，已安全略過" -ForegroundColor DarkGray
+        }
     }
 }
 

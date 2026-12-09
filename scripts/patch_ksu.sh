@@ -81,11 +81,56 @@ if [[ -z "${KSUD_BIN}" ]]; then
     fi
 fi
 
-# Auto-detect KMI from boot.img (kernel image) or init_boot.img
+# Auto-detect KMI from boot.img (raw or GZIP-compressed GKI v4 kernel) or init_boot.img
 detect_kmi() {
     local img="$1"
     [[ ! -f "${img}" ]] && return 0
-    # Look for standard GKI UTS string like "6.12.23-android16-5-g..." -> "android16-6.12"
+    if command -v python3 >/dev/null 2>&1; then
+        local py_kmi
+        py_kmi="$(python3 - "${img}" << 'PYEOF' 2>/dev/null || true
+import re, sys, zlib
+data = open(sys.argv[1], "rb").read()
+pat1 = re.compile(rb"([0-9]+\.[0-9]+)\.[0-9]+-(android[0-9]{2})")
+pat2 = re.compile(rb"(android[0-9]{2}-[0-9]+\.[0-9]+)")
+
+def search_buf(buf: bytes) -> str:
+    m = pat1.search(buf)
+    if m:
+        return f"{m.group(2).decode()}-{m.group(1).decode()}"
+    m2 = pat2.search(buf)
+    if m2:
+        return m2.group(1).decode()
+    return ""
+
+hit = search_buf(data)
+if hit:
+    print(hit)
+    sys.exit(0)
+
+# Scan embedded GZIP streams inside GKI boot.img
+idx = 0
+while True:
+    pos = data.find(b"\x1f\x8b\x08", idx)
+    if pos < 0:
+        break
+    idx = pos + 3
+    try:
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        chunk = d.decompress(data[pos : pos + 16 * 1024 * 1024], 32 * 1024 * 1024)
+        hit = search_buf(chunk)
+        if hit:
+            print(hit)
+            sys.exit(0)
+    except Exception:
+        pass
+PYEOF
+)"
+        if [[ -n "${py_kmi}" ]]; then
+            echo "${py_kmi}"
+            return 0
+        fi
+    fi
+
     local match
     match="$(grep -aoE '[0-9]+\.[0-9]+\.[0-9]+-android[0-9]{2}' "${img}" 2>/dev/null | head -n 1 || true)"
     if [[ -n "${match}" ]]; then
@@ -95,7 +140,6 @@ detect_kmi() {
         echo "${android_ver}-${kver}"
         return 0
     fi
-    # Fallback: direct androidXX-X.YY pattern
     match="$(grep -aoE 'android[0-9]{2}-[0-9]+\.[0-9]+' "${img}" 2>/dev/null | head -n 1 || true)"
     if [[ -n "${match}" ]]; then
         echo "${match}"
