@@ -423,11 +423,17 @@ extract_erofs_partition() {
     local dest_dir="${WORK_DIR}/extracted/${part}"
     [[ ! -f "${img_path}" || ! -s "${img_path}" ]] && return 0
 
-    mkdir -p "${dest_dir}"
     log_info "Extracting EROFS partition: ${part} (${img_path})..."
     if [[ -n "${EXTRACT_EROFS_BIN}" ]]; then
+        mkdir -p "${WORK_DIR}/extracted"
         "${EXTRACT_EROFS_BIN}" -i "${img_path}" -x -o "${WORK_DIR}/extracted" -T 4 >/dev/null
+        # extract.erofs names the output folder after the image filename stem (e.g. system_a -> system)
+        if [[ -n "${SLOT_SUFFIX}" && -d "${WORK_DIR}/extracted/${part}${SLOT_SUFFIX}" ]]; then
+            rm -rf "${dest_dir}"
+            mv -f "${WORK_DIR}/extracted/${part}${SLOT_SUFFIX}" "${dest_dir}"
+        fi
     else
+        mkdir -p "${dest_dir}"
         "${FSCK_EROFS_BIN}" --extract="${dest_dir}" --overwrite "${img_path}" >/dev/null
     fi
     # Free original image immediately (will be replaced by repacked image in Step 8)
