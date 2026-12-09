@@ -48,13 +48,10 @@ DRY_RUN=0
 # Partitions we unpack, modify, and repack as EROFS
 MODIFIABLE_PARTITIONS=("system" "system_ext" "product" "mi_ext")
 
-# Strict allowlist of safe non-bootloader images copied into out/nezha_*/images/.
-# Excludes userdata, persist, gpt_*, and Qualcomm bootloader chain (xbl/abl/tz/hyp/uefi/aop/shrm/keymint).
-SAFE_FLASH_IMAGES=(
-    vbmeta vbmeta_system vbmeta_vendor
-    init_boot boot vendor_boot vendor_kernel_boot dtbo recovery
-    pvmfw vm-bootsys qtvm_dtbo
-    modem modemfirmware dsp bluetooth countrycode
+# Partitions we NEVER copy into out/nezha_*/images/ (user data, calibration, scratch, GPT)
+EXCLUDED_FW_IMAGES=(
+    super userdata persist vm-persist misc metadata cache frp
+    rescue dummy logfs rawdump spunvm splash logo
 )
 
 log_info() { printf '\033[1;34m[build]\033[0m %s\n' "$*"; }
@@ -273,41 +270,16 @@ sys.exit(0 if magic == b"\x3a\xff\x26\xed" else 1)
 PYEOF
 }
 
-is_safe_flash_image() {
+is_excluded_fw_image() {
     local cand="$1"
-    local s
-    for s in "${SAFE_FLASH_IMAGES[@]}"; do
-        if [[ "${cand}" == "${s}" ]]; then
+    local e
+    for e in "${EXCLUDED_FW_IMAGES[@]}"; do
+        if [[ "${cand}" == "${e}" ]]; then
             return 0
         fi
     done
+    [[ "${cand}" == gpt_* || "${cand}" == preloader* ]] && return 0
     return 1
-}
-
-copy_safe_tgz_firmware() {
-    local src_dir="$1"
-    local dst_dir="$2"
-    local part
-    for part in "${SAFE_FLASH_IMAGES[@]}"; do
-        if [[ -f "${src_dir}/${part}.img" ]]; then
-            cp -a "${src_dir}/${part}.img" "${dst_dir}/${part}.img"
-        fi
-    done
-    # Normalize Xiaomi Fastboot .tgz image aliases to canonical partition names
-    declare -A TGZ_ALIAS_MAP=(
-        ["qtvm-dtbo.img"]="qtvm_dtbo.img"
-        ["NON-HLOS.bin"]="modem.img"
-        ["MODEM-FW.bin"]="modemfirmware.img"
-        ["dspso.bin"]="dsp.img"
-        ["BTFM.bin"]="bluetooth.img"
-    )
-    local src_name dst_name
-    for src_name in "${!TGZ_ALIAS_MAP[@]}"; do
-        dst_name="${TGZ_ALIAS_MAP[${src_name}]}"
-        if [[ -f "${src_dir}/${src_name}" && ! -f "${dst_dir}/${dst_name}" ]]; then
-            cp -a "${src_dir}/${src_name}" "${dst_dir}/${dst_name}"
-        fi
-    done
 }
 
 if [[ "${INPUT_EXT}" == "tgz" || "${INPUT_EXT}" == "dir" ]]; then
@@ -368,8 +340,15 @@ PYEOF
         exit 1
     fi
 
-    log_info "Copying safe non-bootloader firmware images (vbmeta, init_boot, boot, radio, VM)..."
-    copy_safe_tgz_firmware "${IMAGES_SRC}" "${OUT_DIR}/images"
+    log_info "Collecting all official Xiaomi-signed SM8850 firmware images (for full dual-slot sync)..."
+    FW_COL_OUT="$(
+        "${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" collect-tgz-firmware \
+            --raw-rom-dir "${RAW_ROM_SRC}" \
+            --images-src "${IMAGES_SRC}" \
+            --out-images-dir "${OUT_DIR}/images"
+    )"
+    FW_COL_CNT="$(echo "${FW_COL_OUT}" | awk -F= '$1=="collected_count"{print $2}')"
+    log_ok "Collected ${FW_COL_CNT:-0} official SM8850 firmware image(s) into out/images/."
 
     STOCK_SUPER="${IMAGES_SRC}/super.img"
     # If extracted from .tgz into WORK_DIR/raw_rom, purge unused raw_rom files (userdata.img, etc.) immediately
@@ -489,10 +468,9 @@ else
         done
         if [[ "${is_dyn}" -eq 1 ]]; then
             mv -f "${img}" "${WORK_DIR}/partitions/${base}.img"
-        elif is_safe_flash_image "${base}"; then
+        elif ! is_excluded_fw_image "${base}"; then
             mv -f "${img}" "${OUT_DIR}/images/${base}.img"
         else
-            # Drop unused/unsafe Qualcomm bootloader images (xbl/abl/tz/hyp/etc.) immediately to save disk space
             rm -f "${img}"
         fi
     done
