@@ -247,7 +247,36 @@ PYEOF
 
 if [[ "${INPUT_EXT}" == "tgz" ]]; then
     log_info "Step 1: Extracting Fastboot .tgz archive..."
-    tar -xzf "${INPUT_ROM}" -C "${WORK_DIR}/raw_rom"
+    if ! tar --no-same-owner --no-same-permissions -xzf "${INPUT_ROM}" -C "${WORK_DIR}/raw_rom" 2>"${WORK_DIR}/meta/tar.err"; then
+        if grep -qi "Function not implemented" "${WORK_DIR}/meta/tar.err"; then
+            log_warn "GNU tar hit WSL1 openat2 ENOSYS on Windows drive; extracting cleanly via Python tarfile..."
+            rm -rf "${WORK_DIR}/raw_rom"/*
+            "${PYTHON3_BIN}" - "${INPUT_ROM}" "${WORK_DIR}/raw_rom" << 'PYEOF'
+import os, sys, tarfile
+src, dst = sys.argv[1], sys.argv[2]
+dst_real = os.path.realpath(dst)
+with tarfile.open(src, "r:*") as tf:
+    for m in tf.getmembers():
+        target = os.path.realpath(os.path.join(dst_real, m.name))
+        if not (target == dst_real or target.startswith(dst_real + os.sep)):
+            continue
+        if m.isdir():
+            os.makedirs(target, exist_ok=True)
+        elif m.isfile():
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with tf.extractfile(m) as rf, open(target, "wb") as wf:
+                while True:
+                    buf = rf.read(4 * 1024 * 1024)
+                    if not buf:
+                        break
+                    wf.write(buf)
+print("Python tarfile extraction completed.")
+PYEOF
+        else
+            cat "${WORK_DIR}/meta/tar.err" >&2
+            exit 1
+        fi
+    fi
 
     # Extract Xiaomi Anti-Rollback version (CURRENT_ANTI_VER) if present in stock flash scripts
     ANTI_VER="$("${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" extract-anti --raw-rom-dir "${WORK_DIR}/raw_rom" || true)"
