@@ -101,7 +101,7 @@ def merge_file_contexts(
 
 def _parse_stock_fs_config(stock_cfg: Optional[Path]) -> Dict[str, str]:
     """
-    Load extract.erofs dumped fs_config mapping normalized path -> full 4/5-col line
+    Load extract.erofs dumped fs_config mapping normalized path -> "<uid> <gid> <mode> [capabilities=...]"
     (preserving real Android UID, GID, mode, and capabilities=0x... tokens).
     """
     entries: Dict[str, str] = {}
@@ -119,10 +119,8 @@ def _parse_stock_fs_config(stock_cfg: Optional[Path]) -> Dict[str, str]:
         # Keep only valid capabilities=... as optional 5th token (never symlink targets)
         extras = [t for t in tokens[4:] if t.startswith("capabilities=")]
         norm_key = "/" if path_tok == "/" else path_tok.lstrip("/")
-        if extras:
-            entries[norm_key] = f"{norm_key} {uid} {gid} {mode} {' '.join(extras)}"
-        else:
-            entries[norm_key] = f"{norm_key} {uid} {gid} {mode}"
+        attrs = f"{uid} {gid} {mode}" + (f" {' '.join(extras)}" if extras else "")
+        entries[norm_key] = attrs
     return entries
 
 
@@ -136,15 +134,16 @@ def generate_fs_config(
     Generate Android canned_fs_config file for mkfs.erofs.
     When `stock_fs_config` (dumped by extract.erofs) is provided, preserves exact
     original Android UID, GID, mode, and capabilities for every surviving file
-    (even when building on Windows NTFS via WSL!), while pruning debloated files
-    and assigning clean Android defaults to newly injected files.
+    (matching both mount-prefixed and unprefixed extract.erofs paths), while
+    pruning debloated files and assigning clean Android defaults to newly injected files.
     """
     stock_map = _parse_stock_fs_config(stock_fs_config)
     mount_prefix = "" if part == "system" else part
 
-    fs_lines: List[str] = [stock_map.get("/", "/ 0 0 0755")]
+    fs_lines: List[str] = [f"/ {stock_map.get('/', '0 0 0755')}"]
     if part != "system":
-        fs_lines.append(stock_map.get(part, f"{part} 0 0 0755"))
+        part_attrs = stock_map.get(part) or stock_map.get("/") or "0 0 0755"
+        fs_lines.append(f"{part} {part_attrs}")
 
     for dirpath, dirnames, filenames in os.walk(part_root):
         rel_dir = Path(dirpath).relative_to(part_root)
@@ -152,11 +151,11 @@ def generate_fs_config(
             p = Path(dirpath) / name
             rel = (rel_dir / name).as_posix().lstrip("./")
             full = f"{mount_prefix}/{rel}".lstrip("/")
-            if full in stock_map:
-                fs_lines.append(stock_map[full])
+            stock_attrs = stock_map.get(full) or stock_map.get(rel)
+            if stock_attrs is not None:
+                fs_lines.append(f"{full} {stock_attrs}")
             else:
                 mode = oct(p.lstat().st_mode & 0o7777)[2:].zfill(4)
-                # Guard against Windows NTFS 0777 permissions on new directories
                 if mode == "0777":
                     mode = "0755"
                 fs_lines.append(f"{full} 0 0 {mode}")
@@ -164,8 +163,9 @@ def generate_fs_config(
             p = Path(dirpath) / name
             rel = (rel_dir / name).as_posix().lstrip("./")
             full = f"{mount_prefix}/{rel}".lstrip("/")
-            if full in stock_map:
-                fs_lines.append(stock_map[full])
+            stock_attrs = stock_map.get(full) or stock_map.get(rel)
+            if stock_attrs is not None:
+                fs_lines.append(f"{full} {stock_attrs}")
             elif os.path.islink(p):
                 fs_lines.append(f"{full} 0 0 0644")
             else:

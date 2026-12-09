@@ -234,7 +234,7 @@ mkdir -p "${WORK_DIR}"/{raw_rom,partitions,extracted,repacked,meta} "${OUT_DIR}/
 SUPER_META_SIZE=65536
 SUPER_META_SLOTS=3
 SUPER_GROUP_NAME="qti_dynamic_partitions_a"
-SUPER_TOTAL_SIZE=9663676416  # 9 GiB default fallback for SM8850 if lpdump unavailable
+SUPER_TOTAL_SIZE=15300820992  # 0x390000000 (14.25 GiB) exact Xiaomi 17 Ultra (nezha) super partition size
 
 is_sparse_image() {
     "${PYTHON3_BIN}" - "$1" << 'PYEOF'
