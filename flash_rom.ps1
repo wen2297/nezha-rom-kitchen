@@ -42,13 +42,46 @@ Write-Host "  【防死機保險 3】單槽寫入 slot a，保留 slot b 備用�
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host ""
 
+# 若在倉庫根目錄直接點選 flash_rom.bat，自動掃描 out\nezha_*\images\super.img
+if (-not (Test-Path (Join-Path $ImagesDir "super.img"))) {
+    $outRoot = Join-Path $BaseDir "out"
+    if (Test-Path $outRoot) {
+        $builds = @(
+            Get-ChildItem -Path $outRoot -Directory -ErrorAction SilentlyContinue |
+            Where-Object { Test-Path (Join-Path $_.FullName "images\super.img") } |
+            Sort-Object LastWriteTime -Descending
+        )
+        if ($builds.Count -eq 1) {
+            $BaseDir = $builds[0].FullName
+            $ImagesDir = Join-Path $BaseDir "images"
+            Write-Host "[自動定位] 已找到建置完成的官改 ROM：$BaseDir" -ForegroundColor Green
+        } elseif ($builds.Count -gt 1) {
+            Write-Host "[自動定位] 在 out\ 找到多個已建置的官改 ROM，請選擇要刷入的版本：" -ForegroundColor Yellow
+            for ($i = 0; $i -lt $builds.Count; $i++) {
+                Write-Host ("  [{0}] {1}" -f ($i + 1), $builds[$i].Name)
+            }
+            $pick = Read-Host "請輸入編號 (直接按 Enter 預設選最新 1)"
+            if ([string]::IsNullOrWhiteSpace($pick)) { $pick = "1" }
+            $idx = 0
+            if (-not [int]::TryParse($pick, [ref]$idx) -or $idx -lt 1 -or $idx -gt $builds.Count) {
+                Write-Host "[錯誤] 無效編號：$pick" -ForegroundColor Red
+                Pause-Exit 1
+            }
+            $BaseDir = $builds[$idx - 1].FullName
+            $ImagesDir = Join-Path $BaseDir "images"
+            Write-Host "[已選擇] $BaseDir" -ForegroundColor Green
+        }
+    }
+}
+
 # 尋找 fastboot.exe（支援本目錄、上層目錄、tools\platform-tools 與系統 PATH）
 $FbExe = $null
 $searchPaths = @(
+    (Join-Path $PSScriptRoot "fastboot.exe"),
     (Join-Path $BaseDir "fastboot.exe"),
     (Join-Path (Split-Path $BaseDir -Parent) "fastboot.exe"),
     (Join-Path (Split-Path (Split-Path $BaseDir -Parent) -Parent) "fastboot.exe"),
-    (Join-Path $BaseDir "tools\platform-tools\fastboot.exe")
+    (Join-Path $PSScriptRoot "tools\platform-tools\fastboot.exe")
 )
 foreach ($cand in $searchPaths) {
     if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
@@ -87,8 +120,9 @@ function Get-FbVar([string]$VarName) {
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $proc = [System.Diagnostics.Process]::Start($psi)
+    $stderrTask = $proc.StandardError.ReadToEndAsync()
     $stdout = $proc.StandardOutput.ReadToEnd()
-    $stderr = $proc.StandardError.ReadToEnd()
+    $stderr = $stderrTask.GetAwaiter().GetResult()
     $proc.WaitForExit()
     $combined = "$stdout`n$stderr"
     if ($combined -match "(?im)^\s*$([regex]::Escape($VarName))\s*:\s*(\S+)") {

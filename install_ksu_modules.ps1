@@ -12,10 +12,18 @@ try {
 } catch {}
 
 $BaseDir = $PSScriptRoot
-$ModDir = Join-Path $BaseDir "modules"
-if (-not (Test-Path $ModDir)) {
-    $ModDir = Join-Path (Split-Path $BaseDir -Parent) "modules"
+$ModDir = $null
+foreach ($cand in @(
+    (Join-Path $BaseDir "modules"),
+    (Join-Path (Split-Path $BaseDir -Parent) "modules"),
+    (Join-Path (Split-Path (Split-Path $BaseDir -Parent) -Parent) "modules")
+)) {
+    if ($cand -and (Test-Path -LiteralPath $cand -PathType Container)) {
+        $ModDir = $cand
+        break
+    }
 }
+if (-not $ModDir) { $ModDir = Join-Path $BaseDir "modules" }
 
 function Pause-Exit([int]$Code) {
     Write-Host ""

@@ -81,6 +81,14 @@ case "${FLASH_MODE}" in
 esac
 [[ "${FLASH_MODE}" == "wipe" ]] && FLASH_MODE="clean"
 
+if [[ "${FLASH_MODE}" != "switch-b" && ! -f "${IMAGES_DIR}/super.img" && -d "${SCRIPT_DIR}/out" ]]; then
+    latest_build="$(find "${SCRIPT_DIR}/out" -maxdepth 2 -path '*/images/super.img' -printf '%T@ %h\n' 2>/dev/null | sort -rn | head -n 1 | cut -d' ' -f2- || true)"
+    if [[ -n "${latest_build}" && -d "${latest_build}" ]]; then
+        IMAGES_DIR="${latest_build}"
+        log_ok "自動定位到最新打包完成的官改 ROM: ${IMAGES_DIR}"
+    fi
+fi
+
 if [[ "${FLASH_MODE}" != "switch-b" && ! -d "${IMAGES_DIR}" ]]; then
     log_err "找不到映像檔目錄: ${IMAGES_DIR}"
     exit 1

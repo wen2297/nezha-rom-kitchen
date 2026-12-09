@@ -11,7 +11,15 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
-MODULES_DIR="${MODULES_DIR:-${REPO_ROOT}/modules}"
+if [[ -z "${MODULES_DIR:-}" ]]; then
+    for cand in "${SCRIPT_DIR}/modules" "${REPO_ROOT}/modules" "$(cd "${REPO_ROOT}/.." 2>/dev/null && pwd)/modules"; do
+        if [[ -d "${cand}" ]]; then
+            MODULES_DIR="${cand}"
+            break
+        fi
+    done
+    MODULES_DIR="${MODULES_DIR:-${REPO_ROOT}/modules}"
+fi
 
 ZYGISK_ZIP=""
 INTEGRITY_ZIP=""
