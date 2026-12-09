@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nezha.control"
-    android:versionCode="110"
-    android:versionName="1.1.0">
+    android:versionCode="120"
+    android:versionName="1.2.0">
 
     <uses-sdk
         android:minSdkVersion="34"
@@ -65,6 +65,50 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="realtime_refresh_rate_overlay" />
+        </service>
+
+        <service
+            android:name=".TileLock120HzService"
+            android:exported="true"
+            android:icon="@drawable/ic_nezha_launcher"
+            android:label="鎖定 120Hz"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".TileScreenshotService"
+            android:exported="true"
+            android:icon="@drawable/ic_nezha_launcher"
+            android:label="截圖解除"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".TileBypassChargeService"
+            android:exported="true"
+            android:icon="@drawable/ic_nezha_launcher"
+            android:label="旁路供電"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name=".TilePerfOverlayService"
+            android:exported="true"
+            android:icon="@drawable/ic_nezha_launcher"
+            android:label="效能疊層"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
         </service>
 
     </application>

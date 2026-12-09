@@ -129,6 +129,49 @@ public final class BackupRestoreHelper {
                     ? "pm disable-user --user 0 com.android.updater 2>/dev/null || true"
                     : "pm enable com.android.updater 2>/dev/null || true");
 
+            String phantom = root.optString("phantom_unlock", "0");
+            if ("1".equals(phantom)) {
+                PrivilegedHelper.execRoot(
+                        "device_config set_sync_disabled_for_tests persistent\n"
+                        + "device_config put activity_manager max_phantom_processes 2147483647\n"
+                        + "settings put global settings_enable_monitor_phantom_procs false\n"
+                        + "setprop " + NezhaProps.PROP_PHANTOM_UNLOCK + " 1\n"
+                );
+            } else {
+                PrivilegedHelper.execRoot(
+                        "device_config set_sync_disabled_for_tests none\n"
+                        + "device_config put activity_manager max_phantom_processes 32\n"
+                        + "settings put global settings_enable_monitor_phantom_procs true\n"
+                        + "setprop " + NezhaProps.PROP_PHANTOM_UNLOCK + " 0\n"
+                );
+            }
+
+            String blockAds = root.optString("block_ads", "0");
+            String[] adPkgs = {
+                    "com.miui.systemAdSolution",
+                    "com.miui.analytics",
+                    "com.miui.msa.global",
+                    "com.miui.daemon"
+            };
+            StringBuilder adCmd = new StringBuilder();
+            if ("1".equals(blockAds)) {
+                adCmd.append("settings put global personalized_ad_enabled 0\n");
+                adCmd.append("settings put secure miui_rec_enable 0\n");
+                adCmd.append("settings put secure upload_log_pref 0\n");
+                for (String p : adPkgs) {
+                    adCmd.append("pm disable-user --user 0 ").append(p).append(" 2>/dev/null || true\n");
+                }
+                adCmd.append("setprop ").append(NezhaProps.PROP_BLOCK_ADS).append(" 1\n");
+            } else {
+                adCmd.append("settings put global personalized_ad_enabled 1\n");
+                adCmd.append("settings put secure miui_rec_enable 1\n");
+                for (String p : adPkgs) {
+                    adCmd.append("pm enable ").append(p).append(" 2>/dev/null || true\n");
+                }
+                adCmd.append("setprop ").append(NezhaProps.PROP_BLOCK_ADS).append(" 0\n");
+            }
+            PrivilegedHelper.execRoot(adCmd.toString());
+
             return true;
         } catch (Throwable ignored) {
             return false;

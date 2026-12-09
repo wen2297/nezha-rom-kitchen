@@ -304,6 +304,26 @@ else
         log_info "Step 1: Dumping partitions directly from payload.bin using payload-dumper-go..."
         "${PDG_BIN}" -o "${WORK_DIR}/raw_rom/dumped" "${INPUT_ROM}"
     else
+        log_info "Step 1: Pre-flight inspecting Recovery .zip metadata..."
+        ZIP_META="$("${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" inspect-zip --zip "${INPUT_ROM}" 2>/dev/null || true)"
+        ZIP_HAS_PAYLOAD="$(echo "${ZIP_META}" | awk -F= '$1=="has_payload"{print $2}')"
+        ZIP_PRE_DEVICE="$(echo "${ZIP_META}" | awk -F= '$1=="pre-device"{print $2}')"
+        ZIP_POST_VER="$(echo "${ZIP_META}" | awk -F= '$1=="post-build-incremental"{print $2}')"
+        ZIP_SUPER_SZ="$(echo "${ZIP_META}" | awk -F= '$1=="super_partition_size"{print $2}')"
+        if [[ "${ZIP_HAS_PAYLOAD}" != "1" ]]; then
+            log_err "Pre-flight failed: payload.bin not found inside ${INPUT_ROM}!"
+            exit 1
+        fi
+        [[ -n "${ZIP_PRE_DEVICE}" ]] && log_info "  ZIP pre-device   : ${ZIP_PRE_DEVICE}"
+        [[ -n "${ZIP_POST_VER}" ]] && log_info "  ZIP build version: ${ZIP_POST_VER}"
+        if [[ -n "${ZIP_PRE_DEVICE}" && "${ZIP_PRE_DEVICE}" != *nezha* ]]; then
+            log_warn "  WARNING: ZIP pre-device '${ZIP_PRE_DEVICE}' does not contain 'nezha'!"
+        fi
+        if [[ -n "${ZIP_SUPER_SZ}" && -z "${SUPER_SIZE_OVERRIDE}" ]]; then
+            SUPER_TOTAL_SIZE="${ZIP_SUPER_SZ}"
+            log_ok "  Detected exact stock super size from ZIP metadata: ${SUPER_TOTAL_SIZE} bytes"
+        fi
+
         log_info "Step 1: Streaming partitions directly from Recovery .zip using payload-dumper-go (zero extra 7GB payload.bin copy)..."
         if ! "${PDG_BIN}" -o "${WORK_DIR}/raw_rom/dumped" "${INPUT_ROM}"; then
             log_warn "Direct .zip streaming failed; falling back to unzipping payload.bin..."
@@ -577,6 +597,30 @@ PYEOF
 fi
 
 # ==============================================================================
+# Step 6.5: Inject Custom Overlays (extras/overlay/{system,system_ext,product,mi_ext})
+# ==============================================================================
+OVERLAY_ROOT="${EXTRAS_DIR}/overlay"
+if [[ -d "${OVERLAY_ROOT}" ]]; then
+    OVERLAY_COPIED=0
+    for part in "${MODIFIABLE_PARTITIONS[@]}"; do
+        src_part="${OVERLAY_ROOT}/${part}"
+        dst_part="${WORK_DIR}/extracted/${part}"
+        if [[ -d "${src_part}" && -d "${dst_part}" ]]; then
+            while IFS= read -r -d '' f; do
+                [[ "$(basename "${f}")" == "README.md" ]] && continue
+                rel="${f#${src_part}/}"
+                mkdir -p "$(dirname "${dst_part}/${rel}")"
+                cp -a "${f}" "${dst_part}/${rel}"
+                OVERLAY_COPIED=$((OVERLAY_COPIED + 1))
+            done < <(find "${src_part}" -type f -print0)
+        fi
+    done
+    if (( OVERLAY_COPIED > 0 )); then
+        log_ok "Step 6.5: Injected ${OVERLAY_COPIED} custom overlay file(s) from extras/overlay/."
+    fi
+fi
+
+# ==============================================================================
 # Step 7: KernelSU (LKM) Patch on init_boot.img (Keep init_boot_stock.img)
 # ==============================================================================
 if [[ "${SKIP_KSU}" -eq 0 ]]; then
@@ -599,18 +643,12 @@ fi
 # ==============================================================================
 # Step 8: Repack Modified EROFS Partitions & Build super.img
 # ==============================================================================
-generate_fs_metadata() {
-    local part="$1"
-    local _root_dir="$2"
-    local fs_cfg="$3"
-    local file_ctx="$4"
-
-    "${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" gen-erofs-meta \
-        --extracted-root "${WORK_DIR}/extracted" \
-        --part "${part}" \
-        --fs-config "${fs_cfg}" \
-        --file-contexts "${file_ctx}"
-}
+# CRITICAL: Merge ALL stock SELinux file_contexts ONCE before any extracted
+# partition directory is deleted during the repack loop!
+MERGED_FILE_CONTEXTS="${WORK_DIR}/meta/merged_file_contexts"
+"${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" merge-contexts \
+    --extracted-root "${WORK_DIR}/extracted" \
+    --out "${MERGED_FILE_CONTEXTS}"
 
 log_info "Step 8: Repacking modified EROFS partitions..."
 for part in "${MODIFIABLE_PARTITIONS[@]}"; do
@@ -618,11 +656,25 @@ for part in "${MODIFIABLE_PARTITIONS[@]}"; do
     [[ ! -d "${part_dir}" ]] && continue
 
     fs_cfg="${WORK_DIR}/meta/${part}_fs_config"
-    file_ctx="${WORK_DIR}/meta/${part}_file_contexts"
-    # Reuse extract.erofs config if present, otherwise generate cleanly
-    if [[ ! -f "${fs_cfg}" || ! -f "${file_ctx}" ]]; then
-        generate_fs_metadata "${part}" "${part_dir}" "${fs_cfg}" "${file_ctx}"
-    fi
+    # Locate real stock fs_config dumped by extract.erofs (preserves original UID/GID/capabilities even on NTFS!)
+    stock_fs_cfg=""
+    for cand in \
+        "${WORK_DIR}/extracted/config/${part}${SLOT_SUFFIX}_fs_config" \
+        "${WORK_DIR}/extracted/config/${part}_fs_config"; do
+        if [[ -f "${cand}" ]]; then
+            stock_fs_cfg="${cand}"
+            break
+        fi
+    done
+
+    FS_GEN_ARGS=(
+        "${SCRIPTS_DIR}/selinux_merge.py" gen-fs-config
+        --part "${part}"
+        --part-root "${part_dir}"
+        --out "${fs_cfg}"
+    )
+    [[ -n "${stock_fs_cfg}" ]] && FS_GEN_ARGS+=(--stock-fs-config "${stock_fs_cfg}")
+    "${PYTHON3_BIN}" "${FS_GEN_ARGS[@]}"
 
     out_img="${WORK_DIR}/repacked/${part}${SLOT_SUFFIX}.img"
     mount_pt="/${part}"
@@ -634,7 +686,7 @@ for part in "${MODIFIABLE_PARTITIONS[@]}"; do
         -T 1230768000 \
         --mount-point="${mount_pt}" \
         --fs-config-file="${fs_cfg}" \
-        --file-contexts="${file_ctx}" \
+        --file-contexts="${MERGED_FILE_CONTEXTS}" \
         "${out_img}" \
         "${part_dir}" >/dev/null
 

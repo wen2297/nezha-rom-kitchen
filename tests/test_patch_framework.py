@@ -563,6 +563,55 @@ def test_generate_fs_config_for_non_system_partition_and_symlinks(tmp_path: Path
         assert len(line.split()) == 4
 
 
+def test_generate_fs_config_preserves_stock_uid_gid_and_capabilities(tmp_path: Path):
+    import selinux_merge as sm
+
+    part_root = tmp_path / "system"
+    (part_root / "system" / "bin").mkdir(parents=True)
+    (part_root / "system" / "bin" / "run-as").write_bytes(b"elf")
+    (part_root / "system" / "priv-app" / "NezhaControl").mkdir(parents=True)
+    (part_root / "system" / "priv-app" / "NezhaControl" / "NezhaControl.apk").write_bytes(b"apk")
+
+    stock_cfg = tmp_path / "stock_system_fs_config"
+    stock_cfg.write_text(
+        "/ 0 0 0755\n"
+        "system/bin/run-as 0 2000 0750 capabilities=0xc0\n"
+        "system/app/DeletedBloat/DeletedBloat.apk 0 0 0644\n",
+        encoding="utf-8",
+    )
+
+    out_cfg = tmp_path / "merged_system_fs_config"
+    sm.generate_fs_config("system", part_root, out_cfg, stock_fs_config=stock_cfg)
+    lines = out_cfg.read_text(encoding="utf-8").splitlines()
+
+    assert "system/bin/run-as 0 2000 0750 capabilities=0xc0" in lines
+    assert "system/priv-app/NezhaControl/NezhaControl.apk 0 0 0644" in lines
+    # Debloated file must be pruned
+    assert not any("DeletedBloat" in ln for ln in lines)
+
+
+def test_inspect_recovery_zip_metadata(tmp_path: Path):
+    import selinux_merge as sm
+
+    zpath = tmp_path / "nezha_test.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("payload.bin", b"CrAUdummy")
+        zf.writestr(
+            "META-INF/com/android/metadata",
+            "pre-device=nezha\npost-build-incremental=OS4.0.3.0.XPAMIXM\n",
+        )
+        zf.writestr(
+            "META-INF/com/android/dynamic_partitions_info.txt",
+            "super_partition_size=10200547328\n",
+        )
+
+    info = sm.inspect_recovery_zip(zpath)
+    assert info["has_payload"] == "1"
+    assert info["pre-device"] == "nezha"
+    assert info["post-build-incremental"] == "OS4.0.3.0.XPAMIXM"
+    assert info["super_partition_size"] == "10200547328"
+
+
 def test_resolve_debloat_packages_with_custom_keep_and_extra(tmp_path: Path):
     import selinux_merge as sm
 

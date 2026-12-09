@@ -223,11 +223,13 @@ Write-Host ""
 Write-Host "  [4] 刷入完整官改 ROM（不含 KernelSU Root · 不三清）"
 Write-Host "      -> 使用原版 init_boot_stock.img 刷入完整官改系統"
 Write-Host ""
-Write-Host "  [5] 緊急逃生：切換回備用槽位 slot b（若刷完異常可一鍵切回原槽）" -ForegroundColor Magenta
+Write-Host "  [5] 進階救援（重啟至 Recovery / FastbootD / ADB 安全停用全部 KSU 模組）" -ForegroundColor Magenta
+Write-Host ""
+Write-Host "  [6] 刷前備份手機現有開機分區（需手機已開機並具 KSU Root）" -ForegroundColor DarkCyan
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host ""
 
-$modeSel = Read-Host "請輸入選項 [1/2/3/4/5] (直接按 Enter 預設選 1 - 不三清升級)"
+$modeSel = Read-Host "請輸入選項 [1/2/3/4/5/6] (直接按 Enter 預設選 1 - 不三清升級)"
 if ([string]::IsNullOrWhiteSpace($modeSel)) { $modeSel = "1" }
 
 # 模式 3：2 秒快速救磚
@@ -246,12 +248,63 @@ if ($modeSel -eq "3") {
     Pause-Exit 0
 }
 
-# 模式 5：緊急切換備用槽位 B
+# 模式 5：進階救援選單
 if ($modeSel -eq "5") {
     Write-Host ""
-    Write-Host "[逃生] 正在切換作用中槽位至備用槽 slot b 並重啟..." -ForegroundColor Magenta
-    Invoke-Fb @("set_active", "b")
-    Invoke-Fb @("reboot")
+    Write-Host "請選擇救援操作：" -ForegroundColor Magenta
+    Write-Host "  [A] 重啟進入 Recovery 模式"
+    Write-Host "  [B] 重啟進入 FastbootD 模式"
+    Write-Host "  [C] 透過 ADB 一鍵停用全部 KernelSU 模組並重啟（解決模組衝突卡開機）"
+    $sub = Read-Host "請輸入 [A/B/C]"
+    if ($sub -match '^[Aa]$') {
+        Invoke-Fb @("reboot", "recovery")
+        Pause-Exit 0
+    } elseif ($sub -match '^[Bb]$') {
+        Invoke-Fb @("reboot", "fastboot")
+        Pause-Exit 0
+    } elseif ($sub -match '^[Cc]$') {
+        $adbExe = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
+        if (-not $adbExe -and (Test-Path (Join-Path (Split-Path $FbExe -Parent) "adb.exe"))) {
+            $adbExe = Join-Path (Split-Path $FbExe -Parent) "adb.exe"
+        }
+        if (-not $adbExe) {
+            Write-Host "[錯誤] 找不到 adb.exe。" -ForegroundColor Red
+            Pause-Exit 1
+        }
+        Write-Host "[救援] 等待 ADB 連線並停用全部 /data/adb/modules/* ..." -ForegroundColor Cyan
+        & $adbExe wait-for-device
+        & $adbExe shell "su -c 'for d in /data/adb/modules/*; do [ -d \"`$d\" ] && touch \"`$d/disable\"; done'"
+        Write-Host "[完成] 已停用所有 KSU 模組，正在重啟..." -ForegroundColor Green
+        & $adbExe reboot
+        Pause-Exit 0
+    }
+    Pause-Exit 0
+}
+
+# 模式 6：透過 ADB Root 備份現有關鍵開機分區
+if ($modeSel -eq "6") {
+    $adbExe = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
+    if (-not $adbExe -and (Test-Path (Join-Path (Split-Path $FbExe -Parent) "adb.exe"))) {
+        $adbExe = Join-Path (Split-Path $FbExe -Parent) "adb.exe"
+    }
+    if (-not $adbExe) {
+        Write-Host "[錯誤] 找不到 adb.exe。" -ForegroundColor Red
+        Pause-Exit 1
+    }
+    $ts = Get-Date -Format "yyyyMMdd_HHmmss"
+    $bakDir = Join-Path $PSScriptRoot "backup\nezha_$ts"
+    New-Item -ItemType Directory -Path $bakDir -Force | Out-Null
+    Write-Host "[備份] 等待已開機的手機 ADB 連線..." -ForegroundColor Cyan
+    & $adbExe wait-for-device
+    $slot = ((& $adbExe shell getprop ro.boot.slot_suffix) -join "").Trim()
+    if ([string]::IsNullOrWhiteSpace($slot)) { $slot = "_a" }
+    foreach ($p in @("init_boot", "boot", "vendor_boot", "dtbo", "vbmeta", "vbmeta_system", "vbmeta_vendor")) {
+        Write-Host "  - 備份 ${p}${slot}.img"
+        & $adbExe shell "su -c 'dd if=/dev/block/by-name/${p}${slot} of=/data/local/tmp/bak_${p}.img bs=4M 2>/dev/null'"
+        & $adbExe pull "/data/local/tmp/bak_${p}.img" (Join-Path $bakDir "${p}${slot}.img") | Out-Null
+        & $adbExe shell "su -c 'rm -f /data/local/tmp/bak_${p}.img'" | Out-Null
+    }
+    Write-Host "[完成] 已備份至：$bakDir" -ForegroundColor Green
     Pause-Exit 0
 }
 
@@ -281,12 +334,24 @@ if ($modeSel -eq "1") {
 
 $superImg = Join-Path $ImagesDir "super.img"
 if (-not (Test-Path $superImg)) {
-    Write-Host "[錯誤] 找不到 $superImg！請於建置完成的 out\nezha_xxx\ 資料夾內執行。" -ForegroundColor Red
+    Write-Host "[錯誤] 找不到 $superImg！請先執行 OneClick_Build_Nezha.bat 打包官改 ROM。" -ForegroundColor Red
     Pause-Exit 1
 }
 if (-not (Test-Path $initImg)) {
     Write-Host "[錯誤] 找不到映像檔：$initImg" -ForegroundColor Red
     Pause-Exit 1
+}
+
+# 檢查手機實體 super 分區容量是否足以容納本刷機包
+$devSuperHex = Get-FbVar "partition-size:super"
+if ($devSuperHex -match '^0x([0-9a-fA-F]+)$') {
+    $devSuperBytes = [Convert]::ToInt64($Matches[1], 16)
+    $localSuperBytes = (Get-Item $superImg).Length
+    if ($localSuperBytes -gt $devSuperBytes) {
+        Write-Host "[安全中止] 本機 super.img ($localSuperBytes bytes) 大於手機實體 super 分區 ($devSuperBytes bytes)！" -ForegroundColor Red
+        Pause-Exit 1
+    }
+    Write-Host "[通過] 手機實體 super 容量充足 ($([math]::Round($devSuperBytes/1GB, 2)) GB)。" -ForegroundColor Green
 }
 
 # 刷寫前先校驗所有核心映像檔 SHA256，防止寫入殘缺檔案

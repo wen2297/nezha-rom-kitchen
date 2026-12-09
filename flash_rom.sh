@@ -212,7 +212,7 @@ if [[ "${FLASH_MODE}" == "ask" ]]; then
     echo "  [2] 三清全新安裝（清除全部資料 · 建議首次從官方轉官改時使用）"
     echo "  [3] 緊急救磚：僅刷回原版 init_boot_stock.img（2 秒完成 · 不三清）"
     echo "  [4] 刷入完整官改 ROM（不含 KernelSU Root · 不三清）"
-    echo "  [5] 緊急逃生：切換回備用槽位 slot b"
+    echo "  [5] 進階救援（重啟至 Recovery / FastbootD / ADB 停用全部 KSU 模組）"
     echo ""
     read -r -p "請輸入選項 [1/2/3/4/5] (直接按 Enter 預設選 1 - 不三清升級): " sel
     sel="${sel:-1}"
@@ -221,7 +221,21 @@ if [[ "${FLASH_MODE}" == "ask" ]]; then
         2) FLASH_MODE="clean" ;;
         3) FLASH_MODE="rescue" ;;
         4) FLASH_MODE="update"; USE_STOCK_BOOT=1 ;;
-        5) FLASH_MODE="switch-b" ;;
+        5)
+            echo "  [A] 重啟至 Recovery  |  [B] 重啟至 FastbootD  |  [C] ADB 停用全部 KSU 模組"
+            read -r -p "請選擇 [A/B/C]: " sub
+            case "${sub}" in
+                A|a) fb reboot recovery; exit 0 ;;
+                B|b) fb reboot fastboot; exit 0 ;;
+                C|c)
+                    adb wait-for-device
+                    adb shell 'su -c "for d in /data/adb/modules/*; do [ -d \"\$d\" ] && touch \"\$d/disable\"; done"'
+                    adb reboot
+                    exit 0
+                    ;;
+                *) exit 0 ;;
+            esac
+            ;;
         *) log_err "無效選項: ${sel}"; exit 1 ;;
     esac
 fi

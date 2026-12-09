@@ -2,6 +2,7 @@
 work/
 out/
 tmp/
+backup/
 *.tgz
 *.tar.gz
 *.zip
