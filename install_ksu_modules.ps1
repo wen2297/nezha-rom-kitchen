@@ -2,10 +2,14 @@
 # Nezha ROM Kitchen - Post-Boot KernelSU Module Ordered Installer (PowerShell)
 # Launched via install_ksu_modules.bat (pure ASCII wrapper).
 # ==============================================================================
-$ErrorActionPreference = "Stop"
-[Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$Host.UI.RawUI.WindowTitle = "小米 17 Ultra (nezha) KernelSU 模組依序安裝工具"
+$ErrorActionPreference = "Continue"
+try {
+    [Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+} catch {}
+try {
+    $Host.UI.RawUI.WindowTitle = "小米 17 Ultra (nezha) KernelSU 模組依序安裝工具"
+} catch {}
 
 $BaseDir = $PSScriptRoot
 $ModDir = Join-Path $BaseDir "modules"
@@ -25,12 +29,26 @@ Write-Host "  順序：1. ZygiskNext / ReZygisk -> 2. Integrity-Box -> 3. 升級
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host ""
 
-$adbCmd = Get-Command adb.exe -ErrorAction SilentlyContinue
-if (-not $adbCmd) {
+$AdbExe = $null
+foreach ($cand in @(
+    (Join-Path $BaseDir "adb.exe"),
+    (Join-Path (Split-Path $BaseDir -Parent) "adb.exe"),
+    (Join-Path (Split-Path (Split-Path $BaseDir -Parent) -Parent) "adb.exe"),
+    (Join-Path $BaseDir "tools\platform-tools\adb.exe")
+)) {
+    if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+        $AdbExe = $cand
+        break
+    }
+}
+if (-not $AdbExe) {
+    $adbCmd = Get-Command adb.exe -ErrorAction SilentlyContinue
+    if ($adbCmd) { $AdbExe = $adbCmd.Source }
+}
+if (-not $AdbExe) {
     Write-Host "[錯誤] 找不到 adb.exe，請先安裝 Android Platform Tools 並加入 PATH。" -ForegroundColor Red
     Pause-Exit 1
 }
-$AdbExe = $adbCmd.Source
 
 function Find-ModuleZip([string[]]$Patterns) {
     if (-not (Test-Path $ModDir)) { return $null }

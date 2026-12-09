@@ -10,10 +10,17 @@
 #   4. Flashes only slot _a and leaves slot _b untouched as fallback airbag
 #   5. Verifies product == nezha, unlocked == yes, and Xiaomi ARB anti-rollback
 # ==============================================================================
-$ErrorActionPreference = "Stop"
-[Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$Host.UI.RawUI.WindowTitle = "小米 17 Ultra (nezha) 防死機安全線刷工具（永保 Fastboot · 絕不鎖 BL）"
+# NOTE: Keep ErrorActionPreference="Continue" because fastboot.exe writes normal
+# output (including getvar and flashing progress) to STDERR, which causes PS 5.1
+# to throw NativeCommandError if ErrorActionPreference="Stop" is used with 2>&1.
+$ErrorActionPreference = "Continue"
+try {
+    [Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+} catch {}
+try {
+    $Host.UI.RawUI.WindowTitle = "小米 17 Ultra (nezha) 防死機安全線刷工具（永保 Fastboot · 絕不鎖 BL）"
+} catch {}
 
 $BaseDir = $PSScriptRoot
 $ImagesDir = Join-Path $BaseDir "images"
@@ -21,9 +28,11 @@ $ExpectedProduct = "nezha"
 
 function Pause-Exit([int]$Code) {
     Write-Host ""
-    Read-Host "請按 Enter 鍵結束視窗" | Out-Null
+    try { Read-Host "請按 Enter 鍵結束視窗" | Out-Null } catch {}
     exit $Code
 }
+
+try {
 
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host "  小米 17 Ultra (nezha / SM8850) 方案 B 官改 ROM 防死機安全線刷工具" -ForegroundColor Cyan
@@ -33,20 +42,30 @@ Write-Host "  【防死機保險 3】單槽寫入 slot a，保留 slot b 備用�
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host ""
 
-# 尋找 fastboot.exe
+# 尋找 fastboot.exe（支援本目錄、上層目錄、tools\platform-tools 與系統 PATH）
 $FbExe = $null
-$fbCmd = Get-Command fastboot.exe -ErrorAction SilentlyContinue
-if ($fbCmd) {
-    $FbExe = $fbCmd.Source
-} elseif (Test-Path (Join-Path $BaseDir "tools\platform-tools\fastboot.exe")) {
-    $FbExe = Join-Path $BaseDir "tools\platform-tools\fastboot.exe"
-} elseif (Test-Path (Join-Path $BaseDir "fastboot.exe")) {
-    $FbExe = Join-Path $BaseDir "fastboot.exe"
-} else {
+$searchPaths = @(
+    (Join-Path $BaseDir "fastboot.exe"),
+    (Join-Path (Split-Path $BaseDir -Parent) "fastboot.exe"),
+    (Join-Path (Split-Path (Split-Path $BaseDir -Parent) -Parent) "fastboot.exe"),
+    (Join-Path $BaseDir "tools\platform-tools\fastboot.exe")
+)
+foreach ($cand in $searchPaths) {
+    if ($cand -and (Test-Path -LiteralPath $cand -PathType Leaf)) {
+        $FbExe = $cand
+        break
+    }
+}
+if (-not $FbExe) {
+    $fbCmd = Get-Command fastboot.exe -ErrorAction SilentlyContinue
+    if ($fbCmd) { $FbExe = $fbCmd.Source }
+}
+if (-not $FbExe) {
     Write-Host "[錯誤] 找不到 fastboot.exe！" -ForegroundColor Red
-    Write-Host "       請安裝 Android Platform Tools 並加入 PATH，或將 fastboot.exe 放至本目錄。" -ForegroundColor Yellow
+    Write-Host "       請安裝 Android Platform Tools 並加入 PATH，或將 fastboot.exe 複製到本資料夾。" -ForegroundColor Yellow
     Pause-Exit 1
 }
+Write-Host "[工具] 使用 Fastboot：$FbExe" -ForegroundColor DarkGray
 
 function Invoke-Fb([string[]]$FbArgs, [switch]$AllowFail) {
     & $FbExe @FbArgs
@@ -60,8 +79,19 @@ function Invoke-Fb([string[]]$FbArgs, [switch]$AllowFail) {
 }
 
 function Get-FbVar([string]$VarName) {
-    $raw = (& $FbExe getvar $VarName 2>&1) -join "`n"
-    if ($raw -match "(?im)^\s*$([regex]::Escape($VarName))\s*:\s*(\S+)") {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $FbExe
+    $psi.Arguments = "getvar $VarName"
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    $stdout = $proc.StandardOutput.ReadToEnd()
+    $stderr = $proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    $combined = "$stdout`n$stderr"
+    if ($combined -match "(?im)^\s*$([regex]::Escape($VarName))\s*:\s*(\S+)") {
         return $Matches[1].Trim()
     }
     return ""
@@ -93,12 +123,25 @@ function Verify-ImageChecksums([string[]]$FileNames) {
     }
 }
 
-Write-Host "[檢查] 正在確認 Fastboot 裝置連線、機型代號、Bootloader 與防回滾狀態..."
+# 先檢查是否有 Fastboot 裝置連線，避免 getvar 無限等待
+Write-Host "[檢查] 正在偵測處於 Fastboot 模式的手機..."
+$devList = (& $FbExe devices) -join "`n"
+if ($devList -notmatch "fastboot") {
+    Write-Host ""
+    Write-Host "[未偵測到裝置] 目前沒有手機處於 Fastboot 模式！" -ForegroundColor Yellow
+    Write-Host "  請確認："
+    Write-Host "    1. 手機關機後長按「音量下 + 電源鍵」進入橘色 FASTBOOT 畫面"
+    Write-Host "    2. 使用原廠 USB 線連接電腦（建議插主機板後方 USB 孔）"
+    Write-Host "    3. 裝置管理員已正確安裝 Android Bootloader Interface 驅動"
+    Pause-Exit 1
+}
+
+Write-Host "[檢查] 正在確認機型代號、Bootloader 與防回滾狀態..."
 $actualProduct = Get-FbVar "product"
 if ($actualProduct -ne $ExpectedProduct) {
     Write-Host ""
     Write-Host "[安全中止] 裝置代號不符！預期 '$ExpectedProduct'（小米 17 Ultra），實際偵測：'$actualProduct'" -ForegroundColor Red
-    Write-Host "           請確認手機已進入 Fastboot 模式並正確連接 USB，拒絕跨機型刷入！" -ForegroundColor Yellow
+    Write-Host "           拒絕跨機型刷入以防變磚！" -ForegroundColor Yellow
     Pause-Exit 1
 }
 Write-Host "[通過] 機型驗證正確：$actualProduct" -ForegroundColor Green
@@ -237,7 +280,6 @@ Invoke-Fb @("flash", "init_boot_a", $initImg)
 
 Write-Host ""
 Write-Host "[步驟 3/4] 僅同步安全核心與無線分區至 slot a（嚴格鎖死高通引導鏈，絕不影響 Fastboot）..." -ForegroundColor Cyan
-# 僅包含不影響 Fastboot 的安全分區；絕對排除高通底層引導鏈與基頻校準分區
 $safeParts = @("boot", "vendor_boot", "dtbo", "modem", "dsp", "bluetooth")
 foreach ($part in $safeParts) {
     $pImg = Join-Path $ImagesDir "$part.img"
@@ -277,3 +319,10 @@ Write-Host "       正在重啟手機..."
 Write-Host "========================================================================" -ForegroundColor Green
 Invoke-Fb @("reboot")
 Pause-Exit 0
+
+} catch {
+    Write-Host ""
+    Write-Host "[未預期錯誤] $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host $_.ScriptStackTrace -ForegroundColor DarkGray
+    Pause-Exit 1
+}

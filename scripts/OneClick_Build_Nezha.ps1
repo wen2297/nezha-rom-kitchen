@@ -7,10 +7,14 @@ param(
     [string]$RomPath = ""
 )
 
-$ErrorActionPreference = "Stop"
-[Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$Host.UI.RawUI.WindowTitle = "小米 17 Ultra (nezha) 方案 B 一鍵官改 ROM 工具"
+$ErrorActionPreference = "Continue"
+try {
+    [Console]::InputEncoding  = [System.Text.UTF8Encoding]::new($false)
+    [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+} catch {}
+try {
+    $Host.UI.RawUI.WindowTitle = "小米 17 Ultra (nezha) 方案 B 一鍵官改 ROM 工具"
+} catch {}
 
 $RepoWin = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $InputDir = Join-Path $RepoWin "input"
