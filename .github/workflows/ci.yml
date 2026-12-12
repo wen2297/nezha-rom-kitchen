@@ -1,0 +1,42 @@
+name: Nezha ROM Kitchen Safety & Anti-Hardbrick CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  safety-and-unit-tests:
+    name: Anti-Hardbrick & Framework Patch Verification
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install pytest
+        run: python3 -m pip install --upgrade pytest
+
+      - name: Validate shell script syntax (LF & POSIX/Bash)
+        run: |
+          for s in build_rom.sh flash_rom.sh scripts/*.sh scripts/hooks/*.sh app/build_apk.sh; do
+            bash -n "$s"
+            echo "[OK] $s"
+          done
+          sh -n scripts/ksu_boot/nezha_upgrade_cleaner.sh
+          echo "[OK] scripts/ksu_boot/nezha_upgrade_cleaner.sh"
+
+      - name: Run Anti-Hardbrick & Patch Framework Test Suite
+        run: pytest tests/test_patch_framework.py -v
+
+      - name: Verify Pre-Flash Inspector & Gemini Context Exporter CLI
+        run: |
+          python3 scripts/verify_rom_package.py --help
+          python3 scripts/export_gemini_context.py --output out/GEMINI_PROJECT_SYNC.md
+          test -s out/GEMINI_PROJECT_SYNC.md
