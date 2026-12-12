@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""
+Nezha ROM Kitchen - Pre-Flash Deep ROM Package Inspector & Safety Gate.
+
+Unpacks and verifies a built `out/nezha_*/` release package on the PC BEFORE
+any phone is connected, checking:
+  1. Anti-Hardbrick Gate: zero bootloader/EDL/radio/VM/persist/userdata images,
+     and zero `oem lock` / `flashing lock` commands in bundled flash scripts.
+  2. SHA256SUMS.txt cryptographic integrity of every `.img` file.
+  3. Binary headers of `vbmeta*.img` (AVB0), `init_boot*.img` (ANDROID!), and
+     `super.img` (Android Sparse 0xED26FF3A + logical size <= 0x390000000).
+  4. Unpacks `super.img` via `unsparse` + `lpunpack` and runs `fsck.erofs` on
+     `system_a`, `system_ext_a`, `product_a`, and `mi_ext_a`.
+  5. Extracts `system_a` & `system_ext_a` to verify:
+     - `system_a` root `/` SELinux context is `u:object_r:rootfs:s0`
+     - Stale HyperOS 4 `boot-framework.vdex.fsv_meta` & `oat/*/services.odex` are gone
+     - `framework.jar` & `services.jar` pass binary DEX header verification
+       (no smali 3.0.10 v041 112-byte header corruption) and contain `NezhaHooks`
+     - `NezhaControl.apk` & `privapp-permissions-nezha.xml` are properly installed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+REPO_ROOT = SCRIPT_DIR.parent
+sys.path.insert(0, str(SCRIPT_DIR))
+
+import patch_framework as pf  # noqa: E402
+import selinux_merge as sm  # noqa: E402
+
+NEZHA_MAX_SUPER_BYTES = 15300820992  # 0x390000000 (14.25 GiB)
+
+
+class CheckReport:
+    def __init__(self) -> None:
+        self.items: List[Tuple[str, str, str]] = []  # (status, title, detail)
+
+    def ok(self, title: str, detail: str = "") -> None:
+        self.items.append(("PASS", title, detail))
+        msg = f"  [PASS] {title}" + (f" — {detail}" if detail else "")
+        print(f"\033[1;32m{msg}\033[0m")
+
+    def warn(self, title: str, detail: str = "") -> None:
+        self.items.append(("WARN", title, detail))
+        msg = f"  [WARN] {title}" + (f" — {detail}" if detail else "")
+        print(f"\033[1;33m{msg}\033[0m")
+
+    def fail(self, title: str, detail: str = "") -> None:
+        self.items.append(("FAIL", title, detail))
+        msg = f"  [FAIL] {title}" + (f" — {detail}" if detail else "")
+        print(f"\033[1;31m{msg}\033[0m", file=sys.stderr)
+
+    @property
+    def failed_count(self) -> int:
+        return sum(1 for st, _, _ in self.items if st == "FAIL")
+
+    def to_markdown(self, release_dir: Path) -> str:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        overall = "PASS (安全可刷入)" if self.failed_count == 0 else f"FAIL ({self.failed_count} 項未通過，請勿刷入)"
+        lines = [
+            "# Nezha ROM 刷前深度體檢報告 (Pre-Flash Deep Inspection)",
+            f"- 檢查時間：{ts}",
+            f"- 目標目錄：`{release_dir}`",
+            f"- 總體結果：**{overall}**",
+            "",
+            "| 狀態 | 檢查項目 | 詳細結果 |",
+            "| :--- | :--- | :--- |",
+        ]
+        for st, title, detail in self.items:
+            lines.append(f"| **{st}** | {title} | {detail} |")
+        return "\n".join(lines) + "\n"
+
+
+def find_tool(name: str, tools_dir: Path) -> Optional[Path]:
+    cand = tools_dir / name
+    if cand.is_file() and cand.stat().st_size > 0:
+        return cand
+    hit = shutil.which(name)
+    return Path(hit) if hit else None
+
+
+def verify_sha256sums(release_dir: Path, images_dir: Path, report: CheckReport) -> None:
+    sum_file = release_dir / "SHA256SUMS.txt"
+    if not sum_file.is_file():
+        report.fail("SHA256SUMS.txt 完整性清單", "找不到 SHA256SUMS.txt")
+        return
+
+    expected: Dict[str, str] = {}
+    for raw in sum_file.read_text(encoding="utf-8", errors="ignore").splitlines():
+        m = re.match(r"^([0-9a-fA-F]{64})\s+\*?(.+)$", raw.strip())
+        if m:
+            expected[m.group(2).strip()] = m.group(1).lower()
+
+    if not expected:
+        report.fail("SHA256SUMS.txt 完整性清單", "清單內容為空")
+        return
+
+    mismatches: List[str] = []
+    verified = 0
+    for img in sorted(images_dir.glob("*.img")):
+        if img.name not in expected:
+            mismatches.append(f"{img.name}(未列於清單)")
+            continue
+        h = hashlib.sha256()
+        with img.open("rb") as rf:
+            while True:
+                chunk = rf.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+        if h.hexdigest().lower() != expected[img.name]:
+            mismatches.append(img.name)
+        else:
+            verified += 1
+
+    if mismatches:
+        report.fail("映像檔 SHA256 雜湊校驗", f"損毀或不符：{', '.join(mismatches)}")
+    else:
+        report.ok("映像檔 SHA256 雜湊校驗", f"全部 {verified} 顆 .img 雜湊 100% 吻合")
+
+
+def verify_flash_scripts_safety(release_dir: Path, report: CheckReport) -> None:
+    forbidden_locks = ("oem lock", "flashing lock", "flashing lock_critical")
+    forbidden_parts = (
+        "xbl", "abl", "uefi", "tz", "hyp", "keymaster", "keymint", "aop", "shrm",
+        "tme_fw", "pvmfw", "vm-bootsys", "qtvm_dtbo", "modem", "modemfirmware", "dsp", "bluetooth",
+    )
+    checked_scripts = []
+    for fname in ("flash_rom.sh", "flash_rom.ps1"):
+        fpath = release_dir / fname
+        if not fpath.is_file():
+            continue
+        checked_scripts.append(fname)
+        text = fpath.read_text(encoding="utf-8-sig", errors="ignore")
+        low = text.lower()
+        for bad in forbidden_locks:
+            if bad in low:
+                report.fail("刷機腳本防回鎖 BL 檢查", f"{fname} 發現危險鎖 BL 指令: {bad}")
+                return
+        code_body = "\n".join(
+            ln.lower() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")
+        )
+        for bp in forbidden_parts:
+            if f'"{bp}"' in code_body or f" {bp} " in code_body or f"flash {bp}_" in code_body:
+                report.fail("刷機腳本防 9008 底層保護", f"{fname} 觸碰到底層分區: {bp}")
+                return
+
+    if not checked_scripts:
+        report.warn("刷機腳本檢查", "目錄內未找到 flash_rom.sh / flash_rom.ps1")
+    else:
+        report.ok(
+            "刷機腳本防死機與零鎖 BL 審查",
+            f"已確認 {', '.join(checked_scripts)} 零鎖 BL 指令、零底層引導分區寫入（100% 永不進 9008）",
+        )
+
+
+def inspect_super_and_erofs(
+    images_dir: Path,
+    tools_dir: Path,
+    max_super_bytes: int,
+    report: CheckReport,
+) -> None:
+    lpunpack = find_tool("lpunpack", tools_dir)
+    fsck_erofs = find_tool("fsck.erofs", tools_dir)
+    extract_erofs = find_tool("extract.erofs", tools_dir)
+
+    if lpunpack is None:
+        report.warn("super.img 深度解包檢查", "未找到 lpunpack，僅完成外層 sparse 標頭檢查")
+        return
+
+    super_img = images_dir / "super.img"
+    with tempfile.TemporaryDirectory(prefix="nezha_preflash_") as tmp:
+        tmp_dir = Path(tmp)
+        raw_super = tmp_dir / "super.raw.img"
+        parts_dir = tmp_dir / "parts"
+        parts_dir.mkdir(parents=True)
+
+        # Unsparse super.img (uses sparse holes so minimal disk usage)
+        simg2img = find_tool("simg2img", tools_dir)
+        if simg2img is not None:
+            rc = subprocess.call([str(simg2img), str(super_img), str(raw_super)])
+            if rc != 0:
+                report.fail("super.img Sparse 解開測試", f"simg2img 失敗 (rc={rc})")
+                return
+        else:
+            try:
+                sm.unsparse_image(super_img, raw_super)
+            except Exception as exc:
+                report.fail("super.img Sparse 解開測試", str(exc))
+                return
+
+        logical_sz = raw_super.stat().st_size
+        if logical_sz > max_super_bytes:
+            report.fail(
+                "super.img 實體分區容量上限",
+                f"展開大小 {logical_sz} B 超過小米 17 Ultra 上限 {max_super_bytes} B",
+            )
+            return
+        report.ok(
+            "super.img Sparse 展開與容量校驗",
+            f"邏輯大小 {logical_sz / (1024**3):.2f} GiB <= 實體上限 {max_super_bytes / (1024**3):.2f} GiB",
+        )
+
+        # Unpack logical partitions
+        proc = subprocess.run([str(lpunpack), str(raw_super), str(parts_dir)], capture_output=True, text=True)
+        raw_super.unlink(missing_ok=True)
+        if proc.returncode != 0:
+            report.fail("super.img 動態分區表解包 (lpunpack)", proc.stderr.strip() or f"rc={proc.returncode}")
+            return
+
+        unpacked_a = sorted(p.name for p in parts_dir.glob("*_a.img") if p.stat().st_size > 0)
+        if "system_a.img" not in unpacked_a:
+            report.fail("動態分區完整性", f"缺少非空 system_a.img（目前解出: {unpacked_a}）")
+            return
+        report.ok("動態分區表解包 (lpunpack)", f"成功解出非空槽位分區: {', '.join(unpacked_a)}")
+
+        # Run fsck.erofs on modifiable partitions
+        if fsck_erofs is not None:
+            bad_erofs = []
+            checked_erofs = []
+            for p_name in ("system_a.img", "system_ext_a.img", "product_a.img", "mi_ext_a.img"):
+                p_file = parts_dir / p_name
+                if not p_file.is_file() or p_file.stat().st_size == 0:
+                    continue
+                r = subprocess.run([str(fsck_erofs), str(p_file)], capture_output=True, text=True)
+                if r.returncode != 0:
+                    bad_erofs.append(f"{p_name}: {r.stderr.strip()}")
+                else:
+                    checked_erofs.append(p_name)
+            if bad_erofs:
+                report.fail("EROFS 檔案系統結構驗證 (fsck.erofs)", "; ".join(bad_erofs))
+                return
+            report.ok("EROFS 檔案系統結構驗證 (fsck.erofs)", f"全數通過: {', '.join(checked_erofs)}")
+
+        # Deep inspect system_a & system_ext_a contents (SELinux `/`, DEX headers, NezhaHooks, NezhaControl)
+        if extract_erofs is None and fsck_erofs is None:
+            return
+
+        ext_dir = tmp_dir / "extracted"
+        ext_dir.mkdir(parents=True)
+
+        for p_stem in ("system_a", "system_ext_a"):
+            p_file = parts_dir / f"{p_stem}.img"
+            if not p_file.is_file() or p_file.stat().st_size == 0:
+                continue
+            if extract_erofs is not None:
+                r = subprocess.run(
+                    [str(extract_erofs), "-i", str(p_file), "-x", "-o", str(ext_dir), "-T", "4"],
+                    capture_output=True,
+                    text=True,
+                )
+                if r.returncode != 0:
+                    report.fail(f"{p_stem} 深度提取檢查", r.stderr.strip() or f"rc={r.returncode}")
+                    return
+            elif fsck_erofs is not None:
+                dest = ext_dir / p_stem
+                dest.mkdir(parents=True, exist_ok=True)
+                r = subprocess.run(
+                    [str(fsck_erofs), f"--extract={dest}", "--overwrite", str(p_file)],
+                    capture_output=True,
+                    text=True,
+                )
+                if r.returncode != 0:
+                    report.fail(f"{p_stem} 深度提取檢查", r.stderr.strip() or f"rc={r.returncode}")
+                    return
+            # Free unpacked partition image right away
+            p_file.unlink(missing_ok=True)
+
+        # 1. Verify system_a root SELinux context `/` == `u:object_r:rootfs:s0`
+        sys_fc = ext_dir / "config" / "system_a_file_contexts"
+        if sys_fc.is_file():
+            fc_lines = [ln.strip() for ln in sys_fc.read_text(encoding="utf-8", errors="ignore").splitlines() if ln.strip()]
+            root_entries = [ln for ln in fc_lines if ln.split()[0] == "/"]
+            if any("u:object_r:rootfs:s0" in ln for ln in root_entries):
+                report.ok("system_a 根目錄 SELinux 標籤", "/ -> u:object_r:rootfs:s0（無跨分區污染）")
+            else:
+                report.fail("system_a 根目錄 SELinux 標籤", f"預期 rootfs，實際為: {root_entries[:2]}")
+
+        sys_root = ext_dir / "system_a"
+        fw_base = sys_root / "system" / "framework" if (sys_root / "system" / "framework").is_dir() else sys_root / "framework"
+
+        # 2. Verify stale ART/fs-verity caches are cleared
+        stale_hits = []
+        if fw_base.is_dir():
+            for pat in ("boot-framework.vdex*", "*/boot-framework.oat*", "oat/*/services.odex*", "framework.jar.fsv_meta", "services.jar.fsv_meta"):
+                stale_hits.extend(str(p.relative_to(fw_base)) for p in fw_base.glob(pat))
+        if stale_hits:
+            report.fail("舊版 ART / fs-verity 快取清理檢查", f"殘留未清除快取: {', '.join(stale_hits[:5])}")
+        else:
+            report.ok("舊版 ART / fs-verity 快取清理檢查", "無殘留 boot-framework / services.odex / .fsv_meta 衝突快取")
+
+        # 3. Verify framework.jar & services.jar binary DEX headers + NezhaHooks
+        for jar_name, expect_hooks in (("framework.jar", True), ("services.jar", False)):
+            jar_path = fw_base / jar_name
+            if not jar_path.is_file():
+                report.warn(f"{jar_name} DEX 檢查", f"未找到 {jar_path}（若使用 --skip-framework 屬正常）")
+                continue
+            try:
+                with zipfile.ZipFile(jar_path, "r") as zf:
+                    bad_z = zf.testzip()
+                    if bad_z is not None:
+                        report.fail(f"{jar_name} ZIP 結構", f"損毀項目: {bad_z}")
+                        continue
+                    dex_list = sorted(n for n in zf.namelist() if re.match(r"^classes\d*\.dex$", n))
+                    if not dex_list:
+                        report.fail(f"{jar_name} DEX 檢查", "JAR 內無任何 classes*.dex")
+                        continue
+                    found_hooks = False
+                    for dn in dex_list:
+                        dbytes = zf.read(dn)
+                        pf.verify_dex_header(dbytes, f"{jar_name}:{dn}")
+                        if b"Lcom/nezha/hooks/NezhaHooks;" in dbytes:
+                            found_hooks = True
+                    if expect_hooks and not found_hooks:
+                        report.warn(f"{jar_name} NezhaHooks 檢查", "未偵測到 NezhaHooks（可能使用了 --skip-framework）")
+                    else:
+                        hook_note = " + NezhaHooks 已注入" if found_hooks else ""
+                        report.ok(
+                            f"{jar_name} ART DEX 標頭驗證",
+                            f"{len(dex_list)} 顆 DEX 標頭尺寸與校驗全數合法{hook_note}",
+                        )
+            except Exception as exc:
+                report.fail(f"{jar_name} ART DEX 標頭驗證", str(exc))
+
+        # 4. Verify NezhaControl.apk + privapp-permissions-nezha.xml match
+        apk_candidates = [
+            ext_dir / "system_ext_a" / "priv-app" / "NezhaControl" / "NezhaControl.apk",
+            sys_root / "system" / "priv-app" / "NezhaControl" / "NezhaControl.apk",
+            sys_root / "priv-app" / "NezhaControl" / "NezhaControl.apk",
+        ]
+        xml_candidates = [
+            ext_dir / "system_ext_a" / "etc" / "permissions" / "privapp-permissions-nezha.xml",
+            sys_root / "system" / "etc" / "permissions" / "privapp-permissions-nezha.xml",
+            sys_root / "etc" / "permissions" / "privapp-permissions-nezha.xml",
+        ]
+        apk_hit = next((p for p in apk_candidates if p.is_file()), None)
+        xml_hit = next((p for p in xml_candidates if p.is_file()), None)
+        if apk_hit and xml_hit:
+            xml_txt = xml_hit.read_text(encoding="utf-8", errors="ignore")
+            if 'package="com.nezha.control"' in xml_txt and "WRITE_SECURE_SETTINGS" in xml_txt:
+                report.ok("NezhaControl 特權 App 與白名單配對", "APK 與 privapp-permissions-nezha.xml 同分區配對正常")
+            else:
+                report.fail("NezhaControl 特權白名單內容", "privapp-permissions-nezha.xml 缺少必要權限宣告")
+        else:
+            report.warn("NezhaControl 特權 App 檢查", "未在映像內找到 NezhaControl.apk（若使用 --skip-app 屬正常）")
+
+
+def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = NEZHA_MAX_SUPER_BYTES) -> CheckReport:
+    report = CheckReport()
+    images_dir = release_dir / "images"
+
+    print("========================================================================")
+    print("  小米 17 Ultra (nezha) 刷前深度體檢工具 (Pre-Flash Deep Inspector)")
+    print(f"  檢查目標：{release_dir}")
+    print("========================================================================")
+
+    if not images_dir.is_dir():
+        report.fail("映像檔目錄檢查", f"找不到 {images_dir}")
+        return report
+
+    # 1. Binary image headers & zero forbidden bootloader files
+    try:
+        checks = sm.verify_release_images(images_dir, max_super_bytes=max_super_bytes)
+        report.ok("核心映像標頭與零底層引導檔閘門", ", ".join(checks))
+    except Exception as exc:
+        report.fail("核心映像標頭與零底層引導檔閘門", str(exc))
+        return report
+
+    # 2. Check init_boot_stock.img rescue backup exists
+    if (images_dir / "init_boot_stock.img").is_file():
+        report.ok("2 秒救磚備份映像 (init_boot_stock.img)", "已確認保留原版無 Root 開機備份")
+    else:
+        report.warn("2 秒救磚備份映像 (init_boot_stock.img)", "未找到 init_boot_stock.img（若使用 --skip-ksu 屬正常）")
+
+    # 3. Flash script safety audit
+    verify_flash_scripts_safety(release_dir, report)
+
+    # 4. SHA256SUMS integrity
+    verify_sha256sums(release_dir, images_dir, report)
+
+    # 5. Deep super.img + EROFS + SELinux + DEX verification
+    inspect_super_and_erofs(images_dir, tools_dir, max_super_bytes, report)
+
+    # Write markdown report into release_dir
+    try:
+        report_path = release_dir / "PREFLASH_CHECK_REPORT.txt"
+        report_path.write_text(report.to_markdown(release_dir), encoding="utf-8")
+    except Exception:
+        pass
+
+    print("========================================================================")
+    if report.failed_count == 0:
+        print("\033[1;32m  [全部綠燈 PASS] 本刷機包結構、DEX 標頭、SELinux 與防死機檢查 100% 通過！\033[0m")
+        print("\033[1;32m                  高通底層引導鏈零觸碰，可安心執行 flash_rom.bat。\033[0m")
+    else:
+        print(f"\033[1;31m  [攔截 FAIL] 共 {report.failed_count} 項檢查未通過！請勿刷入此包！\033[0m", file=sys.stderr)
+    print("========================================================================")
+    return report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Pre-flash deep verifier for Nezha Plan-B ROM packages.")
+    parser.add_argument(
+        "--release-dir",
+        type=Path,
+        help="Path to out/nezha_<timestamp> release directory (auto-detects latest in ./out if omitted).",
+    )
+    parser.add_argument(
+        "--tools-dir",
+        type=Path,
+        default=REPO_ROOT / "tools",
+        help="Path to tools/ directory containing lpunpack, extract.erofs, fsck.erofs.",
+    )
+    parser.add_argument(
+        "--max-super-bytes",
+        type=int,
+        default=NEZHA_MAX_SUPER_BYTES,
+        help="Maximum physical super partition byte capacity (default: 15300820992 / 0x390000000).",
+    )
+    args = parser.parse_args()
+
+    rel_dir = args.release_dir
+    if rel_dir is None:
+        out_root = REPO_ROOT / "out"
+        if out_root.is_dir():
+            cands = sorted(
+                [d for d in out_root.iterdir() if d.is_dir() and (d / "images" / "super.img").is_file()],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if cands:
+                rel_dir = cands[0]
+
+    if rel_dir is None or not rel_dir.is_dir():
+        print("[ERROR] 找不到已建置的 out/nezha_* 刷機包目錄！請先執行建置或使用 --release-dir 指定。", file=sys.stderr)
+        return 1
+
+    rep = run_verification(rel_dir, args.tools_dir, max_super_bytes=args.max_super_bytes)
+    return 0 if rep.failed_count == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

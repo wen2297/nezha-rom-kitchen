@@ -939,6 +939,8 @@ cp -a "${SCRIPTS_DIR}/install_ksu_modules.sh" "${OUT_DIR}/install_ksu_modules.sh
 chmod +x "${OUT_DIR}/install_ksu_modules.sh"
 [[ -f "${REPO_ROOT}/flash_rom.bat" ]] && cp -a "${REPO_ROOT}/flash_rom.bat" "${OUT_DIR}/flash_rom.bat"
 [[ -f "${REPO_ROOT}/flash_rom.ps1" ]] && cp -a "${REPO_ROOT}/flash_rom.ps1" "${OUT_DIR}/flash_rom.ps1"
+[[ -f "${REPO_ROOT}/Check_ROM_Before_Flash.bat" ]] && cp -a "${REPO_ROOT}/Check_ROM_Before_Flash.bat" "${OUT_DIR}/Check_ROM_Before_Flash.bat"
+[[ -f "${REPO_ROOT}/Check_ROM_Before_Flash.ps1" ]] && cp -a "${REPO_ROOT}/Check_ROM_Before_Flash.ps1" "${OUT_DIR}/Check_ROM_Before_Flash.ps1"
 [[ -f "${REPO_ROOT}/install_ksu_modules.bat" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.bat" "${OUT_DIR}/install_ksu_modules.bat"
 [[ -f "${REPO_ROOT}/install_ksu_modules.ps1" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.ps1" "${OUT_DIR}/install_ksu_modules.ps1"
 if [[ -f "${SCRIPTS_DIR}/ksu_boot/nezha_upgrade_cleaner.sh" ]]; then

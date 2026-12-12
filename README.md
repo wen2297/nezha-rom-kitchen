@@ -76,22 +76,21 @@ nezha-rom-kitchen/
 
 ## 快速開始
 
-### Windows 一鍵懶人版（拖曳即可自動優化）
+### Windows 一鍵懶人版（含刷前深度體檢 + 零 9008 防死機）
 
-1. 下載本倉庫並解壓縮。
-2. 直接將小米 17 Ultra (`nezha`) 官方線刷包（`.tgz`）或卡刷包（`.zip`）**拖曳到 `OneClick_Build_Nezha.bat` 上**（或放入 `input\` 資料夾後雙擊 `OneClick_Build_Nezha.bat`）。
-3. 腳本將自動透過 WSL2 下載完整工具鏈（含 `baksmali`/`smali`/`ksud`/`payload-dumper-go`/`extract.erofs`/`lpmake`/`lpunpack`）並完成所有優化，完成後自動開啟輸出資料夾 `out\nezha_<時間>\`。
-4. 手機進入 Fastboot 後雙擊輸出資料夾內的 **`flash_rom.bat`** 安全線刷；**首次刷入**開機後雙擊 **`install_ksu_modules.bat`** 依序安裝 ZygiskNext/ReZygisk、Integrity-Box 及「無痛升級自動清快取守護腳本」。
+1. 下載本倉庫並解壓縮（或 `git clone`）。
+2. 將小米 17 Ultra (`nezha`) 已解壓的官方線刷資料夾（含 `images\super.img`）、`.tgz` 線刷包或 `.zip` 卡刷包放入 `input\` 資料夾，雙擊 **`OneClick_Build_Nezha.bat`**。
+3. 建置完成後，**先不用插手機**，直接雙擊 **`Check_ROM_Before_Flash.bat`**（或輸出資料夾內的同名檔案）：
+   - 自動在電腦端拆開 `super.img`，驗證 `fsck.erofs`、`system_a` 根目錄 SELinux `u:object_r:rootfs:s0`、`framework.jar`/`services.jar` DEX v040 標頭與 `NezhaHooks`、全映像 `SHA256SUMS.txt`，並確認 **0 顆底層引導檔、0 條鎖 BL 指令**，產出 `PREFLASH_CHECK_REPORT.txt` 全綠燈報告。
+4. **安全線刷黃金順序**：
+   - 若手機目前為不同地區或舊版底包（例如陸版切台版/國際版），請先執行小米官方線刷包內的 `flash_all.bat`（**切勿點 `flash_all_lock.bat`**）將原廠 SM8850 底層韌體對齊並開機一次。
+   - 手機進入 Fastboot 後雙擊 **`flash_rom.bat`**：僅安全寫入 `vbmeta*`（停用 AVB）、`init_boot_a`（KernelSU）與 `super` 三顆純系統分區（**永不觸碰 `xbl`/`abl`/`tz`/`hyp` 等底層引導鏈，100% 永不進 9008、永不鎖 BL**）。
+5. 首次開機後雙擊 **`install_ksu_modules.bat`** 依序安裝 `ZygiskNext/ReZygisk` → `Integrity-Box` → `nezha_upgrade_cleaner.sh` 無痛升級守護腳本。
 
-### 日後有新版 HyperOS 時的「無痛免三清升級」流程
+### 與 Gemini 雙 AI 聯動共用本專案 (`GEMINI.md` / `Sync_With_Gemini.bat`)
 
-1. 直接把新版官方 `.tgz` / `.zip` 丟給 `OneClick_Build_Nezha.bat`（或執行 `./build_rom.sh`）。
-   - 若想固定保留特定內建 App，可複製 `config/keep_custom.list.example` 為 `config/keep_custom.list`（不會被 `git pull` 覆蓋）。
-2. 手機進 Fastboot 執行新版輸出資料夾內的 **`flash_rom.bat`**（選預設 `[1] 無痛保留資料升級`）或 **`./flash_rom.sh`**：
-   - 自動驗證機型 `nezha`、Bootloader 解鎖、**小米 ARB 防回滾版本**。
-   - 自動取消殘留的 Virtual A/B 官方 OTA 快照（`snapshot-update cancel`）。
-   - 自動同步刷入新版底層韌體（`vendor_boot`/`dtbo`/`modem`/`dsp`/`tz`/`xbl` 等）＋ 新版 KernelSU `init_boot` ＋ `super.img`，**絕不碰 `userdata`/`metadata`/`persist`**。
-3. 升級後首次開機，`/data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh` 會自動清除舊版系統 `package_cache` 與 `resource-cache`，**全部 App、聊天紀錄、哪吒控制台開關與 Zygisk / Integrity-Box 模組無縫延續，免三清、免重裝模組**！
+- **Gemini CLI / Gemini Code Assist**：根目錄已內建標準 [`GEMINI.md`](./GEMINI.md)，在專案目錄執行 `gemini` 即自動載入完整硬體規格與六大防死機鐵律。
+- **Gemini 網頁版 / Google AI Studio**：雙擊 **`Sync_With_Gemini.bat`**（或執行 `python3 scripts/export_gemini_context.py`），會一鍵產出 `out/GEMINI_PROJECT_SYNC.md`（整合即時 Git 紀錄、最新刷前體檢報告與 `GEMINI.md` 全文）並自動複製到剪貼簿，直接到 Gemini 按 `Ctrl+V` 或拖曳該檔案即可無縫接手協作。
 
 ---
 

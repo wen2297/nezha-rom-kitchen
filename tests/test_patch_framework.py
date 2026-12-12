@@ -692,7 +692,13 @@ def test_windows_bat_safety_and_wsl_driver():
     subprocess.check_call(["bash", "-n", str(wsl_driver)])
 
     # All .bat launchers must be 100% pure ASCII + CRLF (completely immune to cmd.exe UTF-8 bugs)
-    for fname in ("OneClick_Build_Nezha.bat", "flash_rom.bat", "install_ksu_modules.bat"):
+    for fname in (
+        "OneClick_Build_Nezha.bat",
+        "flash_rom.bat",
+        "install_ksu_modules.bat",
+        "Check_ROM_Before_Flash.bat",
+        "Sync_With_Gemini.bat",
+    ):
         raw = (REPO_ROOT / fname).read_bytes()
         assert b"\r\n" in raw, f"{fname} must use CRLF line endings"
         assert all(b < 128 for b in raw), f"{fname} must be pure ASCII to prevent cmd.exe UTF-8 seek corruption"
@@ -700,7 +706,13 @@ def test_windows_bat_safety_and_wsl_driver():
         assert "powershell.exe" in text
 
     # All .ps1 drivers must have UTF-8 BOM + CRLF for flawless Windows PowerShell 5.1 CJK rendering
-    for fname in ("scripts/OneClick_Build_Nezha.ps1", "flash_rom.ps1", "install_ksu_modules.ps1"):
+    for fname in (
+        "scripts/OneClick_Build_Nezha.ps1",
+        "flash_rom.ps1",
+        "install_ksu_modules.ps1",
+        "Check_ROM_Before_Flash.ps1",
+        "scripts/Sync_With_Gemini.ps1",
+    ):
         raw = (REPO_ROOT / fname).read_bytes()
         assert raw.startswith(b"\xef\xbb\xbf"), f"{fname} must include UTF-8 BOM for PowerShell 5.1"
         assert b"\r\n" in raw, f"{fname} must use CRLF line endings"
@@ -1079,3 +1091,33 @@ def test_end_to_end_build_rom_from_extracted_tgz_folder(tmp_path: Path):
     assert not (verify_ext / "product_a" / "app" / "FBAppManager").exists()
     prod_prop = (verify_ext / "product_a" / "etc" / "build.prop").read_text(encoding="utf-8")
     assert "ro.nezha.rom.edition=PlanB-CustomStock" in prod_prop
+
+    # 8. Execute pre-flash deep inspector (verify_rom_package.py) end-to-end on the generated release!
+    subprocess.check_call([
+        sys.executable,
+        str(REPO_ROOT / "scripts" / "verify_rom_package.py"),
+        "--release-dir", str(out_dir),
+        "--tools-dir", str(tools_dir),
+    ])
+    rep_txt = (out_dir / "PREFLASH_CHECK_REPORT.txt").read_text(encoding="utf-8")
+    assert "PASS (安全可刷入)" in rep_txt
+    assert "u:object_r:rootfs:s0" in rep_txt
+    assert "NezhaHooks 已注入" in rep_txt
+
+
+def test_gemini_shared_context_and_exporter(tmp_path: Path):
+    import export_gemini_context as egc
+
+    gemini_md = REPO_ROOT / "GEMINI.md"
+    assert gemini_md.is_file()
+    gtxt = gemini_md.read_text(encoding="utf-8")
+    for required_rule in ("0x390000000", "15,300,820,992", "xbl_sc.elf", "-a 34", "u:object_r:rootfs:s0", "persist.sys.nezha."):
+        assert required_rule in gtxt
+
+    sync_out = tmp_path / "GEMINI_PROJECT_SYNC.md"
+    egc.build_sync_bundle(sync_out)
+    assert sync_out.is_file()
+    stxt = sync_out.read_text(encoding="utf-8")
+    assert "nezha-rom-kitchen" in stxt
+    assert "GEMINI.md" in stxt
+

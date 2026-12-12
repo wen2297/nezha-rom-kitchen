@@ -1,0 +1,11 @@
+@echo off
+setlocal
+if not exist "%~dp0scripts\Sync_With_Gemini.ps1" (
+    echo [ERROR] scripts\Sync_With_Gemini.ps1 not found!
+    pause
+    exit /b 1
+)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\Sync_With_Gemini.ps1"
+set "RC=%errorlevel%"
+if not "%RC%"=="0" pause
+exit /b %RC%
