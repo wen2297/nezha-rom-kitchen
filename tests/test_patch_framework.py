@@ -684,6 +684,38 @@ def test_flash_scripts_never_lock_bootloader_and_support_wipe_choice():
         assert "保留資料" in text
         assert "init_boot_stock.img" in text
         assert "set_active" in text
+        # High-level kernel partitions (boot/vendor_boot/dtbo) must be aligned on slot a
+        for kpart in ("boot", "vendor_boot", "dtbo"):
+            assert kpart in code_body, f"Expected high-level kernel partition '{kpart}' in {fname}"
+
+
+def test_flash_scripts_avb_flags_only_on_top_vbmeta(tmp_path: Path):
+    """Verify --disable-verity --disable-verification is applied ONLY to top-level vbmeta, never vbmeta_system/vbmeta_vendor."""
+    for fname in ("flash_rom.sh", "flash_rom.ps1"):
+        text = (REPO_ROOT / fname).read_text(encoding="utf-8-sig")
+        assert "--disable-verity" in text and "--disable-verification" in text
+        assert 'vb -eq "vbmeta"' in text or '"${part}" == "vbmeta"' in text
+
+    # Execute flash_rom.sh --dry-run with vbmeta, vbmeta_system, vbmeta_vendor, boot, vendor_boot, dtbo, init_boot, super
+    imgs = tmp_path / "images"
+    imgs.mkdir()
+    for name in ("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", "boot.img", "vendor_boot.img", "dtbo.img", "init_boot.img", "super.img"):
+        (imgs / name).write_bytes(b"dummy")
+
+    dry_out = subprocess.check_output(
+        [str(REPO_ROOT / "flash_rom.sh"), "--images-dir", str(imgs), "--dry-run", "--mode", "update"],
+        text=True,
+    )
+    cmds = [ln for ln in dry_out.splitlines() if ln.startswith("[DRY-RUN] fastboot ")]
+    assert any("--disable-verity --disable-verification flash vbmeta_a " in c for c in cmds)
+    assert any("fastboot flash vbmeta_system_a " in c for c in cmds)
+    assert any("fastboot flash vbmeta_vendor_a " in c for c in cmds)
+    assert not any("--disable-verity" in c and ("vbmeta_system" in c or "vbmeta_vendor" in c) for c in cmds)
+    assert any("fastboot flash boot_a " in c for c in cmds)
+    assert any("fastboot flash vendor_boot_a " in c for c in cmds)
+    assert any("fastboot flash dtbo_a " in c for c in cmds)
+    assert any("fastboot flash init_boot_a " in c for c in cmds)
+    assert any("fastboot flash super " in c for c in cmds)
 
 
 def test_windows_bat_safety_and_wsl_driver():

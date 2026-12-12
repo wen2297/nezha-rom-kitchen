@@ -875,12 +875,13 @@ for p_img in "${WORK_DIR}/partitions"/*.img; do
     PART_IMG_MAP["${base_name}"]="${p_img}"
 done
 
-# Ensure super_total_size can hold all partitions + metadata headroom (4 MiB)
+# Enforce physical super partition hardware capacity limit (never silently inflate!)
+MAX_SUPER_LIMIT="${SUPER_TOTAL_SIZE}"
 MIN_SUPER_NEEDED=$(( TOTAL_PARTS_BYTES + 4194304 ))
-if (( MIN_SUPER_NEEDED > SUPER_TOTAL_SIZE )); then
-    log_warn "Partition sum (${TOTAL_PARTS_BYTES}) exceeds super size (${SUPER_TOTAL_SIZE}); expanding super size."
-    SUPER_TOTAL_SIZE=$(( (MIN_SUPER_NEEDED + 1048575) / 1048576 * 1048576 ))
-    SUPER_GROUP_MAX_SIZE=""
+if (( MIN_SUPER_NEEDED > MAX_SUPER_LIMIT )); then
+    log_err "建置中止！所有動態分區總和 + metadata (${MIN_SUPER_NEEDED} bytes) 超出實體 super 分區容量上限 (${MAX_SUPER_LIMIT} bytes)！"
+    log_err "請在 config/debloat_custom.list 精簡更多 App，或提高 --erofs-comp 壓縮率後重試。"
+    exit 1
 fi
 
 if [[ -n "${SUPER_GROUP_MAX_SIZE}" ]] && (( SUPER_GROUP_MAX_SIZE >= TOTAL_PARTS_BYTES && SUPER_GROUP_MAX_SIZE < SUPER_TOTAL_SIZE )); then
@@ -928,7 +929,7 @@ log_ok "Built sparse super.img -> ${OUT_DIR}/images/super.img ($(du -h "${OUT_DI
 log_info "Verifying generated release images (sparse super, AVB0 vbmeta, ANDROID! boot, zero bootloader files)..."
 "${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" verify-images \
     --images-dir "${OUT_DIR}/images" \
-    --max-super-bytes "${SUPER_TOTAL_SIZE}"
+    --max-super-bytes "${MAX_SUPER_LIMIT}"
 
 # ==============================================================================
 # Step 9: Bundle Release Scripts & Checksums

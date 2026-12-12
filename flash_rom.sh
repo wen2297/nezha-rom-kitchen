@@ -295,10 +295,42 @@ if [[ "${FLASH_MODE}" == "clean" ]]; then
 fi
 
 # Verify SHA256 checksums BEFORE writing a single partition
-verify_checksums "vbmeta.img" "vbmeta_system.img" "vbmeta_vendor.img" "${INIT_BOOT_NAME}" "boot.img" "vendor_boot.img" "vendor_kernel_boot.img" "dtbo.img" "super.img"
+verify_checksums "vbmeta.img" "vbmeta_system.img" "vbmeta_vendor.img" "boot.img" "vendor_boot.img" "dtbo.img" "${INIT_BOOT_NAME}" "super.img"
 
-# Cancel any pending Virtual A/B OTA snapshot so super.img flashes cleanly
+get_sparse_logical_size() {
+    local img="$1"
+    if command -v python3 >/dev/null 2>&1; then
+        python3 - "$img" << 'PYEOF'
+import os, struct, sys
+p = sys.argv[1]
+sz = os.path.getsize(p)
+if sz >= 28:
+    with open(p, "rb") as f:
+        hdr = f.read(28)
+    magic, _maj, _min, _fh, _ch, blk_sz, total_blks, _tc, _crc = struct.unpack("<IHHHHIIII", hdr)
+    if magic == 0xED26FF3A and blk_sz > 0 and total_blks > 0:
+        print(blk_sz * total_blks)
+        sys.exit(0)
+print(sz)
+PYEOF
+    else
+        stat -c%s "$img"
+    fi
+}
+
+# Verify physical super partition capacity against sparse logical size & cancel pending OTA snapshot
 if [[ "${DRY_RUN}" -eq 0 ]]; then
+    DEV_SUPER_HEX="$(fb_getvar partition-size:super)"
+    if [[ "${DEV_SUPER_HEX}" =~ ^0x([0-9a-fA-F]+)$ ]]; then
+        DEV_SUPER_BYTES=$(( 16#${BASH_REMATCH[1]} ))
+        LOCAL_SUPER_BYTES="$(get_sparse_logical_size "${SUPER_IMG}")"
+        if (( LOCAL_SUPER_BYTES > DEV_SUPER_BYTES )); then
+            log_err "安全中止！本機 super.img 邏輯大小 (${LOCAL_SUPER_BYTES} bytes) 大於手機實體 super 分區 (${DEV_SUPER_BYTES} bytes)！"
+            exit 1
+        fi
+        log_ok "手機實體 super 容量充足 (邏輯大小 ${LOCAL_SUPER_BYTES} B <= 實體 ${DEV_SUPER_BYTES} B)。"
+    fi
+
     SNAP_STATUS="$(fb_getvar snapshot-update-status)"
     if [[ -n "${SNAP_STATUS}" && "${SNAP_STATUS}" != "none" ]]; then
         log_warn "偵測到未完成的 Virtual A/B 快照狀態 (${SNAP_STATUS})，正在自動取消以確保順利刷入..."
@@ -344,21 +376,36 @@ log_info "預先啟用 slot a 並重置開機重試計數..."
 fb set_active a || true
 
 # ==============================================================================
-# Step 3: Disable AVB on slot a ONLY (keep slot b untouched as fallback airbag)
+# Step 3: Flash vbmeta on slot a ONLY (AVB disable flags on top-level vbmeta only)
 # ==============================================================================
 for part in vbmeta vbmeta_system vbmeta_vendor; do
     img="${IMAGES_DIR}/${part}.img"
     if [[ -f "${img}" ]]; then
         target_part="$(resolve_fb_target "${part}")"
         [[ -z "${target_part}" ]] && target_part="${part}_a"
-        log_info "停用 AVB 驗證並刷入 ${target_part}（保留備用槽位不動）..."
-        fb --disable-verity --disable-verification flash "${target_part}" "${img}"
+        if [[ "${part}" == "vbmeta" ]]; then
+            log_info "停用 AVB 驗證並刷入 ${target_part}（保留備用槽位不動）..."
+            fb --disable-verity --disable-verification flash "${target_part}" "${img}"
+        else
+            log_info "刷入 ${target_part}（保留備用槽位不動）..."
+            fb flash "${target_part}" "${img}"
+        fi
     fi
 done
 
 # ==============================================================================
-# Step 4: Flash init_boot to slot a ONLY (never touches bootloader/radio/VM!)
+# Step 4: Flash high-level kernel partitions (boot/vendor_boot/dtbo) & init_boot to slot a
 # ==============================================================================
+for kpart in boot vendor_boot dtbo; do
+    kimg="${IMAGES_DIR}/${kpart}.img"
+    if [[ -f "${kimg}" ]]; then
+        ktarget="$(resolve_fb_target "${kpart}")"
+        [[ -z "${ktarget}" ]] && ktarget="${kpart}_a"
+        log_info "對齊高層核心分區 ${ktarget}..."
+        fb flash "${ktarget}" "${kimg}"
+    fi
+done
+
 log_info "刷入 init_boot (${INIT_BOOT_NAME}) 至 slot a..."
 fb flash init_boot_a "${INIT_BOOT_IMG}"
 

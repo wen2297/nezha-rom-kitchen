@@ -343,16 +343,41 @@ if (-not (Test-Path $initImg)) {
     Pause-Exit 1
 }
 
-# 檢查手機實體 super 分區容量是否足以容納本刷機包
+# 讀取 Android sparse image 標頭 (0xED26FF3A) 計算邏輯解壓大小 (total_blks * blk_sz)
+function Get-SparseLogicalSize([string]$ImgPath) {
+    $fi = Get-Item -LiteralPath $ImgPath
+    $fallback = [int64]$fi.Length
+    if ($fallback -lt 28) { return $fallback }
+    $fs = [System.IO.File]::OpenRead($ImgPath)
+    try {
+        $buf = New-Object byte[] 28
+        $read = $fs.Read($buf, 0, 28)
+        if ($read -eq 28) {
+            $magic = [BitConverter]::ToUInt32($buf, 0)
+            if ($magic -eq 0xED26FF3A) {
+                $blkSz = [int64][BitConverter]::ToUInt32($buf, 12)
+                $totalBlks = [int64][BitConverter]::ToUInt32($buf, 16)
+                if ($blkSz -gt 0 -and $totalBlks -gt 0) {
+                    return ($blkSz * $totalBlks)
+                }
+            }
+        }
+    } finally {
+        $fs.Dispose()
+    }
+    return $fallback
+}
+
+# 檢查手機實體 super 分區容量是否足以容納本刷機包（以 sparse 邏輯解壓大小比對）
 $devSuperHex = Get-FbVar "partition-size:super"
 if ($devSuperHex -match '^0x([0-9a-fA-F]+)$') {
     $devSuperBytes = [Convert]::ToInt64($Matches[1], 16)
-    $localSuperBytes = (Get-Item $superImg).Length
+    $localSuperBytes = Get-SparseLogicalSize $superImg
     if ($localSuperBytes -gt $devSuperBytes) {
-        Write-Host "[安全中止] 本機 super.img ($localSuperBytes bytes) 大於手機實體 super 分區 ($devSuperBytes bytes)！" -ForegroundColor Red
+        Write-Host "[安全中止] 本機 super.img 邏輯大小 ($localSuperBytes bytes) 大於手機實體 super 分區 ($devSuperBytes bytes)！" -ForegroundColor Red
         Pause-Exit 1
     }
-    Write-Host "[通過] 手機實體 super 容量充足 ($([math]::Round($devSuperBytes/1GB, 2)) GB)。" -ForegroundColor Green
+    Write-Host "[通過] 手機實體 super 容量充足 (映像邏輯大小 $([math]::Round($localSuperBytes/1GB, 2)) GB <= 實體 $([math]::Round($devSuperBytes/1GB, 2)) GB)。" -ForegroundColor Green
 }
 
 # 顯示本刷機包底包版本資訊，避免跨區/跨底包直接刷入造成卡 Fastboot
@@ -365,11 +390,11 @@ if (Test-Path $buildInfoFile) {
     }
     Write-Host "--------------------------------------------------" -ForegroundColor DarkCyan
 }
-Write-Host "[防卡 Fastboot 提醒] 本工具僅安全寫入 vbmeta / init_boot / super（絕不動底層引導鏈，100% 永不進 9008）。" -ForegroundColor Green
+Write-Host "[防卡 Fastboot 提醒] 本工具僅安全寫入 vbmeta / boot / vendor_boot / dtbo / init_boot / super（絕不動底層引導鏈，100% 永不進 9008）。" -ForegroundColor Green
 Write-Host "                     若手機目前為不同地區或舊版底包（如陸版切台/國際版），請先以官方 flash_all.bat（切勿用 lock 版）刷至同底包並開機一次後再刷本包！" -ForegroundColor Yellow
 
 # 刷寫前先校驗所有核心映像檔 SHA256，防止寫入殘缺檔案
-Verify-ImageChecksums @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", $initName, "super.img")
+Verify-ImageChecksums @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", "boot.img", "vendor_boot.img", "dtbo.img", $initName, "super.img")
 
 # 取消任何殘留的 Virtual A/B 官方 OTA 快照
 $snapStatus = Get-FbVar "snapshot-update-status"
@@ -399,18 +424,31 @@ Write-Host "[槽位] 預先啟用 slot a 並重置開機重試計數..." -Foregr
 Invoke-Fb @("set_active", "a") -AllowFail
 
 Write-Host ""
-Write-Host "[步驟 1/3] 停用 AVB 驗證並刷入 vbmeta 至 slot a（保留備用槽位不動）..." -ForegroundColor Cyan
+Write-Host "[步驟 1/3] 刷入 vbmeta 至 slot a（僅頂層 vbmeta 帶停用 AVB 旗標，保留備用槽位不動）..." -ForegroundColor Cyan
 foreach ($vb in @("vbmeta", "vbmeta_system", "vbmeta_vendor")) {
     $vbPath = Join-Path $ImagesDir "$vb.img"
     if (Test-Path $vbPath) {
         $vbTarget = Resolve-FbTarget $vb
         if (-not $vbTarget) { $vbTarget = "${vb}_a" }
-        Invoke-Fb @("--disable-verity", "--disable-verification", "flash", $vbTarget, $vbPath)
+        if ($vb -eq "vbmeta") {
+            Invoke-Fb @("--disable-verity", "--disable-verification", "flash", $vbTarget, $vbPath)
+        } else {
+            Invoke-Fb @("flash", $vbTarget, $vbPath)
+        }
     }
 }
 
 Write-Host ""
-Write-Host "[步驟 2/3] 刷入 init_boot ($initName) 至 slot a..." -ForegroundColor Cyan
+Write-Host "[步驟 2/3] 對齊高層核心分區 (boot / vendor_boot / dtbo) 與 init_boot ($initName) 至 slot a..." -ForegroundColor Cyan
+foreach ($kpart in @("boot", "vendor_boot", "dtbo")) {
+    $kpPath = Join-Path $ImagesDir "$kpart.img"
+    if (Test-Path $kpPath) {
+        $kpTarget = Resolve-FbTarget $kpart
+        if (-not $kpTarget) { $kpTarget = "${kpart}_a" }
+        Write-Host "  - 刷入 $kpTarget"
+        Invoke-Fb @("flash", $kpTarget, $kpPath)
+    }
+}
 Invoke-Fb @("flash", "init_boot_a", $initImg)
 
 Write-Host ""

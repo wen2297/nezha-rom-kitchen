@@ -22,8 +22,9 @@
 1. **【鐵律 1：永不鎖 Bootloader】**
    - 嚴禁在任何 `.sh`、`.ps1`、`.bat` 出現 `oem lock`、`flashing lock`、`flashing lock_critical`。
 2. **【鐵律 2：永不觸碰高通底層引導鏈（杜絕 9008 黑磚）】**
-   - `build_rom.sh` 產出的 `out/nezha_*/images/` 與 `flash_rom.{sh,ps1}` **只允許處理純系統層分區**：
-     `vbmeta`、`vbmeta_system`、`vbmeta_vendor`、`init_boot`（含 `init_boot_stock.img` 備份）、`super`（以及備查的 `boot`/`vendor_boot`/`dtbo`）。
+   - `build_rom.sh` 產出的 `out/nezha_*/images/` 與 `flash_rom.{sh,ps1}` **只允許處理純系統層與高層核心分區**：
+     `vbmeta`、`vbmeta_system`、`vbmeta_vendor`、`boot`、`vendor_boot`、`dtbo`、`init_boot`（含 `init_boot_stock.img` 備份）、`super`（核心與引導子分區僅寫入 `slot a`，與 `init_boot_a` 及 `super` 對齊同底包）。
+   - **AVB 停用旗標規範**：`--disable-verity --disable-verification` **僅可套用於頂層 `vbmeta`**；`vbmeta_system` 與 `vbmeta_vendor` 一律以一般 `flash` 刷入（防止 SM8850 ABL/libavb 拒絕鏈式子分區旗標）。
    - **絕對禁止**在 `out/images/` 放入或在刷機腳本刷寫：`xbl*`（尤其嚴禁將 `xbl_sc.elf` 當作 `xbl`！）、`abl`、`uefi*`、`tz*`、`hyp*`、`tme_*`、`aop*`、`shrm`、`devcfg`、`keymaster`/`keymint`、`cpucp*`、`soccp*`、`pvmfw`、`vm-bootsys`、`qtvm_dtbo`、`modem*`、`dsp`、`bluetooth`、`userdata`、`persist`。
    - 若使用者需跨地區（如陸版 ↔ 台版/國際版）或跨大版本對齊底層韌體，必須先以小米官方 `.tgz` 內的 `flash_all.bat`（非 lock 版）對齊底層並開機一次後，再刷本工具產出的官改包。
 3. **【鐵律 3：`smali 3.0.10` 必須鎖定 `-a 34`（DEX v040，112-byte Header）】**
@@ -53,7 +54,7 @@
 | `scripts/wsl_oneclick.sh` | WSL 1/2 驅動器（支援 C 槽空間不足時的 F 槽 + `/tmp` 混合雙碟暫存） |
 | `build_rom.sh` | 核心建置流水線（解包 → `aapt2` 精簡 → 框架修補 → 注入 `NezhaControl` → KSU 修補 → EROFS + `super.img` 重打包 → `verify-images` 安全閘門） |
 | `Check_ROM_Before_Flash.bat` / `scripts/verify_rom_package.py` | **刷前深度體檢工具**：未插手機前完整拆包驗證 `super.img`、`fsck.erofs`、SELinux `rootfs`、DEX 標頭、`NezhaHooks`、SHA256 與零底層檔案 |
-| `flash_rom.bat` / `flash_rom.ps1` / `flash_rom.sh` | 防死機安全線刷工具（驗 `nezha` / `unlocked=yes` / ARB / `super` 容量 / SHA256；可選保留資料或三清；僅刷 `vbmeta*` + `init_boot_a` + `super`） |
+| `flash_rom.bat` / `flash_rom.ps1` / `flash_rom.sh` | 防死機安全線刷工具（驗 `nezha` / `unlocked=yes` / ARB / `super` 邏輯容量 / SHA256；可選保留資料或三清；僅刷 `vbmeta*` + `boot_a`/`vendor_boot_a`/`dtbo_a` + `init_boot_a` + `super`） |
 | `scripts/patch_framework.py` + `scripts/hooks/NezhaHooks.java` | 無鎖零 Binder 讀取 `persist.sys.nezha.*`，修補 `services.jar` 與 `framework.jar` 並注入 `nezha_hooks.dex` |
 | `scripts/selinux_merge.py` | EROFS `fs_config` / `file_contexts` 無損回寫、純 Python `unsparse`、`lpdump` 解析與 `verify-images` 檢查 |
 | `scripts/patch_ksu.sh` | KernelSU LKM 自動偵測 KMI（含 GZIP 核心解壓掃描，預設 `android16-6.12`）修補 `init_boot.img` 並保留 `init_boot_stock.img` |
