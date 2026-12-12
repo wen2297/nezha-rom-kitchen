@@ -355,8 +355,21 @@ if ($devSuperHex -match '^0x([0-9a-fA-F]+)$') {
     Write-Host "[通過] 手機實體 super 容量充足 ($([math]::Round($devSuperBytes/1GB, 2)) GB)。" -ForegroundColor Green
 }
 
+# 顯示本刷機包底包版本資訊，避免跨區/跨底包直接刷入造成卡 Fastboot
+$buildInfoFile = Join-Path $BaseDir "BUILD_INFO.txt"
+if (Test-Path $buildInfoFile) {
+    Write-Host ""
+    Write-Host "---------------- 本刷機包底包資訊 ----------------" -ForegroundColor DarkCyan
+    Get-Content $buildInfoFile | Where-Object { $_ -match '^(Source ROM|Base Version|Region Profile|KernelSU)' } | ForEach-Object {
+        Write-Host "  $_" -ForegroundColor Gray
+    }
+    Write-Host "--------------------------------------------------" -ForegroundColor DarkCyan
+}
+Write-Host "[防卡 Fastboot 提醒] 本工具僅安全寫入 vbmeta / init_boot / super（絕不動底層引導鏈，100% 永不進 9008）。" -ForegroundColor Green
+Write-Host "                     若手機目前為不同地區或舊版底包（如陸版切台/國際版），請先以官方 flash_all.bat（切勿用 lock 版）刷至同底包並開機一次後再刷本包！" -ForegroundColor Yellow
+
 # 刷寫前先校驗所有核心映像檔 SHA256，防止寫入殘缺檔案
-Verify-ImageChecksums @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", $initName, "boot.img", "vendor_boot.img", "vendor_kernel_boot.img", "dtbo.img", "super.img")
+Verify-ImageChecksums @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", $initName, "super.img")
 
 # 取消任何殘留的 Virtual A/B 官方 OTA 快照
 $snapStatus = Get-FbVar "snapshot-update-status"
@@ -380,8 +393,13 @@ function Resolve-FbTarget([string]$PartName) {
     return ""
 }
 
+# 先重設並啟用 slot a（清除任何舊的 slot-unbootable:a 標記）
 Write-Host ""
-Write-Host "[步驟 1/4] 停用 AVB 驗證並刷入 vbmeta 至 slot a（保留備用槽位不動）..." -ForegroundColor Cyan
+Write-Host "[槽位] 預先啟用 slot a 並重置開機重試計數..." -ForegroundColor Cyan
+Invoke-Fb @("set_active", "a") -AllowFail
+
+Write-Host ""
+Write-Host "[步驟 1/3] 停用 AVB 驗證並刷入 vbmeta 至 slot a（保留備用槽位不動）..." -ForegroundColor Cyan
 foreach ($vb in @("vbmeta", "vbmeta_system", "vbmeta_vendor")) {
     $vbPath = Join-Path $ImagesDir "$vb.img"
     if (Test-Path $vbPath) {
@@ -392,50 +410,26 @@ foreach ($vb in @("vbmeta", "vbmeta_system", "vbmeta_vendor")) {
 }
 
 Write-Host ""
-Write-Host "[步驟 2/4] 刷入 init_boot ($initName) 至 slot a..." -ForegroundColor Cyan
+Write-Host "[步驟 2/3] 刷入 init_boot ($initName) 至 slot a..." -ForegroundColor Cyan
 Invoke-Fb @("flash", "init_boot_a", $initImg)
 
 Write-Host ""
-Write-Host "[步驟 3/4] 僅同步安全核心、VM 與無線分區（自動偵測 GPT 槽位，嚴格鎖死高通引導鏈，絕不影響 Fastboot）..." -ForegroundColor Cyan
-$safeParts = @("boot", "vendor_boot", "vendor_kernel_boot", "dtbo", "recovery", "pvmfw", "vm-bootsys", "qtvm_dtbo", "modem", "modemfirmware", "dsp", "bluetooth", "countrycode")
-foreach ($part in $safeParts) {
-    $pImg = Join-Path $ImagesDir "$part.img"
-    if ((-not (Test-Path $pImg)) -and ($part -eq "qtvm_dtbo")) {
-        $altImg = Join-Path $ImagesDir "qtvm-dtbo.img"
-        if (Test-Path $altImg) { $pImg = $altImg }
-    }
-    if (Test-Path $pImg) {
-        $fbTarget = Resolve-FbTarget $part
-        if ($fbTarget) {
-            Write-Host "  - 刷入 $fbTarget"
-            Invoke-Fb @("flash", $fbTarget, $pImg)
-        } else {
-            Write-Host "  - 裝置 GPT 無 '$part' 分區，已安全略過" -ForegroundColor DarkGray
-        }
-    }
-}
-
-Write-Host ""
-Write-Host "[步驟 4/4] 刷入動態分區 super.img（檔案較大，請勿拔除傳輸線）..." -ForegroundColor Cyan
+Write-Host "[步驟 3/3] 刷入動態分區 super.img（檔案較大，請勿拔除傳輸線）..." -ForegroundColor Cyan
 Invoke-Fb @("flash", "super", $superImg)
-Write-Host "[槽位] 切換作用中槽位至 a（對應 super.img 槽位）..." -ForegroundColor Cyan
+Write-Host "[槽位] 確認作用中槽位為 a..." -ForegroundColor Cyan
 Invoke-Fb @("set_active", "a") -AllowFail
 
 if ($doWipe) {
     Write-Host ""
-    Write-Host "[三清] 正在清除 userdata / metadata / cache（絕不回鎖 BL）..." -ForegroundColor Yellow
+    Write-Host "[三清] 正在清除 userdata 與 metadata（絕不回鎖 BL）..." -ForegroundColor Yellow
+    Invoke-Fb @("erase", "userdata")
     Invoke-Fb @("erase", "metadata") -AllowFail
-    Invoke-Fb @("erase", "cache") -AllowFail
-    & $FbExe -w
-    if ($LASTEXITCODE -ne 0) {
-        Invoke-Fb @("erase", "userdata")
-    }
 }
 
 Write-Host ""
 Write-Host "========================================================================" -ForegroundColor Green
 Write-Host "[完成] 小米 17 Ultra (nezha) 官改 ROM 線刷完成！" -ForegroundColor Green
-Write-Host "       Bootloader 維持解鎖 · 高通引導鏈完好 · Fastboot 100% 隨時可進！" -ForegroundColor Green
+Write-Host "       Bootloader 維持解鎖 · 高通引導鏈零改動 · Fastboot 100% 隨時可進！" -ForegroundColor Green
 if (-not $doWipe) {
     Write-Host "       本次為「保留資料升級」：全部 App、控制台設定與 KSU 模組皆已保留！"
 } else {

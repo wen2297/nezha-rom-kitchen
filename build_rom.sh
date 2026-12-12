@@ -48,13 +48,12 @@ DRY_RUN=0
 # Partitions we unpack, modify, and repack as EROFS
 MODIFIABLE_PARTITIONS=("system" "system_ext" "product" "mi_ext")
 
-# Strict allowlist of safe non-bootloader images copied into out/nezha_*/images/.
-# Excludes userdata, persist, gpt_*, and Qualcomm bootloader chain (xbl/abl/tz/hyp/uefi/aop/shrm/keymint).
+# Strict minimal allowlist of high-level OS/kernel images copied into out/nezha_*/images/.
+# NEVER touches Qualcomm bootloader/EDL chain (xbl/abl/tz/hyp/uefi/tme/aop/shrm/keymint),
+# radio/VM firmware (modem/dsp/bluetooth/pvmfw/vm-bootsys), userdata, persist, or gpt_*.
 SAFE_FLASH_IMAGES=(
     vbmeta vbmeta_system vbmeta_vendor
-    init_boot boot vendor_boot vendor_kernel_boot dtbo recovery
-    pvmfw vm-bootsys qtvm_dtbo
-    modem modemfirmware dsp bluetooth countrycode
+    init_boot boot vendor_boot dtbo
 )
 
 log_info() { printf '\033[1;34m[build]\033[0m %s\n' "$*"; }
@@ -291,21 +290,6 @@ copy_safe_tgz_firmware() {
     for part in "${SAFE_FLASH_IMAGES[@]}"; do
         if [[ -f "${src_dir}/${part}.img" ]]; then
             cp -a "${src_dir}/${part}.img" "${dst_dir}/${part}.img"
-        fi
-    done
-    # Normalize Xiaomi Fastboot .tgz image aliases to canonical partition names
-    declare -A TGZ_ALIAS_MAP=(
-        ["qtvm-dtbo.img"]="qtvm_dtbo.img"
-        ["NON-HLOS.bin"]="modem.img"
-        ["MODEM-FW.bin"]="modemfirmware.img"
-        ["dspso.bin"]="dsp.img"
-        ["BTFM.bin"]="bluetooth.img"
-    )
-    local src_name dst_name
-    for src_name in "${!TGZ_ALIAS_MAP[@]}"; do
-        dst_name="${TGZ_ALIAS_MAP[${src_name}]}"
-        if [[ -f "${src_dir}/${src_name}" && ! -f "${dst_dir}/${dst_name}" ]]; then
-            cp -a "${src_dir}/${src_name}" "${dst_dir}/${dst_name}"
         fi
     done
 }
@@ -794,6 +778,21 @@ else
     log_warn "Step 7: Skipping KernelSU patch (--skip-ksu)."
 fi
 
+# Capture exact stock HyperOS incremental version before Step 8 deletes extracted trees
+STOCK_BUILD_VER="unknown"
+for pf in \
+    "${EXTRACTED_DIR}/product/etc/build.prop" \
+    "${EXTRACTED_DIR}/system/system/build.prop" \
+    "${EXTRACTED_DIR}/mi_ext/etc/build.prop"; do
+    if [[ -f "${pf}" ]]; then
+        v="$(sed -nE 's/^ro\.(product\.|system\.)?build\.version\.incremental=(.+)$/\2/p' "${pf}" | head -n 1 | tr -d '\r\n' || true)"
+        if [[ -n "${v}" ]]; then
+            STOCK_BUILD_VER="${v}"
+            break
+        fi
+    fi
+done
+
 # ==============================================================================
 # Step 8: Repack Modified EROFS Partitions & Build super.img
 # ==============================================================================
@@ -926,6 +925,11 @@ if [[ ! -s "${OUT_DIR}/images/super.img" ]]; then
 fi
 log_ok "Built sparse super.img -> ${OUT_DIR}/images/super.img ($(du -h "${OUT_DIR}/images/super.img" | awk '{print $1}'))"
 
+log_info "Verifying generated release images (sparse super, AVB0 vbmeta, ANDROID! boot, zero bootloader files)..."
+"${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" verify-images \
+    --images-dir "${OUT_DIR}/images" \
+    --max-super-bytes "${SUPER_TOTAL_SIZE}"
+
 # ==============================================================================
 # Step 9: Bundle Release Scripts & Checksums
 # ==============================================================================
@@ -948,6 +952,7 @@ cat > "${OUT_DIR}/BUILD_INFO.txt" << EOF
 Device           : Xiaomi 17 Ultra (nezha / SM8850)
 Edition          : Nezha ROM Kitchen - Plan B Custom Stock (HyperOS 3/4)
 Source ROM       : ${ROM_BASENAME}
+Base Version     : ${STOCK_BUILD_VER}
 Region Profile   : ${REGION}
 Build Timestamp  : ${BUILD_TS}
 Debloated APKs   : ${DEBLOAT_COUNT} (freed ${DEBLOAT_FREED_MB} MB)

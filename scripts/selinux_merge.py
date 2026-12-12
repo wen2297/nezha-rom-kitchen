@@ -546,6 +546,63 @@ def inspect_recovery_zip(zip_path: Path) -> Dict[str, str]:
     return info
 
 
+def verify_release_images(images_dir: Path, max_super_bytes: int = 15300820992) -> List[str]:
+    """
+    Pre-release binary sanity check on generated out/images/*.img:
+      - super.img: valid Android sparse header (0xED26FF3A) and logical size <= max_super_bytes
+      - vbmeta*.img: valid AVB0 magic header
+      - init_boot*.img / boot.img: valid ANDROID! boot image magic header
+      - Ensures ZERO Qualcomm bootloader/EDL files (xbl/abl/tz/hyp/uefi/etc.) exist in out/images/
+    """
+    checks: List[str] = []
+    forbidden_stems = {
+        "xbl", "xbl_config", "xbl_ac_config", "xbl_ramdump", "xbl_sc",
+        "abl", "uefi", "uefisecapp", "tz", "tz_ac_config", "tz_qti_config",
+        "hyp", "hyp_ac_config", "keymaster", "keymint", "aop", "aop_config",
+        "shrm", "devcfg", "tme_fw", "tme_config", "tme_seq_patch",
+        "cpucp", "cpucp_dtb", "soccp", "soccp_dcd", "soccp_debug",
+        "userdata", "persist", "vm-persist", "misc",
+    }
+    for f in sorted(images_dir.iterdir()):
+        if not f.is_file():
+            continue
+        if f.stem.lower() in forbidden_stems or f.suffix.lower() in (".elf", ".mbn"):
+            raise ValueError(f"SAFETY ABORT: Forbidden low-level/sensitive file in release images: {f.name}")
+
+    super_img = images_dir / "super.img"
+    if not super_img.is_file() or super_img.stat().st_size < 28:
+        raise ValueError(f"Missing or empty super.img in {images_dir}")
+    with super_img.open("rb") as rf:
+        hdr = rf.read(28)
+        magic, _maj, _min, _fhdr, _chdr, blk_sz, total_blks, total_chunks, _crc = struct.unpack("<IHHHHIIII", hdr)
+        if magic != SPARSE_MAGIC:
+            raise ValueError(f"super.img is not a valid Android sparse image (magic=0x{magic:08x})")
+        logical_bytes = total_blks * blk_sz
+        if logical_bytes <= 0 or total_chunks <= 0:
+            raise ValueError(f"super.img has invalid sparse geometry (blocks={total_blks}, chunks={total_chunks})")
+        if max_super_bytes > 0 and logical_bytes > max_super_bytes:
+            raise ValueError(
+                f"super.img logical size ({logical_bytes} bytes) exceeds device super capacity ({max_super_bytes} bytes)"
+            )
+    checks.append(f"super.img:OK(sparse,{logical_bytes}B)")
+
+    for vb_name in ("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img"):
+        vb_p = images_dir / vb_name
+        if vb_p.is_file():
+            if vb_p.read_bytes()[:4] != b"AVB0":
+                raise ValueError(f"{vb_name} does not start with AVB0 magic!")
+            checks.append(f"{vb_name}:OK(AVB0)")
+
+    for boot_name in ("init_boot.img", "init_boot_stock.img", "boot.img"):
+        bp = images_dir / boot_name
+        if bp.is_file():
+            if bp.read_bytes()[:8] != b"ANDROID!":
+                raise ValueError(f"{boot_name} does not start with ANDROID! magic!")
+            checks.append(f"{boot_name}:OK(ANDROID!)")
+
+    return checks
+
+
 def main(argv: Optional[Iterable[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Nezha ROM Kitchen metadata & image utilities")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -593,6 +650,10 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
 
     p_zip = sub.add_parser("inspect-zip", help="Pre-flight inspect Recovery .zip metadata")
     p_zip.add_argument("--zip", type=Path, required=True)
+
+    p_ver = sub.add_parser("verify-images", help="Verify release out/images binary headers & safety")
+    p_ver.add_argument("--images-dir", type=Path, required=True)
+    p_ver.add_argument("--max-super-bytes", type=int, default=15300820992)
 
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -655,6 +716,11 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         info = inspect_recovery_zip(args.zip)
         for k, v in info.items():
             print(f"{k}={v}")
+        return 0
+
+    if args.cmd == "verify-images":
+        checks = verify_release_images(args.images_dir, max_super_bytes=args.max_super_bytes)
+        print("[verify] " + " ".join(checks))
         return 0
 
     return 1

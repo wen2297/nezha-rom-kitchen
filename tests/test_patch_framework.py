@@ -658,22 +658,24 @@ def test_dirty_upgrade_cache_cleaner_script_syntax():
 
 def test_flash_scripts_never_lock_bootloader_and_support_wipe_choice():
     forbidden_lock_cmds = ("oem lock", "flashing lock", "flashing lock_critical")
-    dangerous_bl_parts = ("xbl", "abl", "uefi", "tz", "hyp", "keymaster", "keymint", "aop", "shrm")
+    forbidden_low_level_parts = (
+        "xbl", "abl", "uefi", "tz", "hyp", "keymaster", "keymint", "aop", "shrm",
+        "tme_fw", "pvmfw", "vm-bootsys", "qtvm_dtbo", "modem", "modemfirmware", "dsp", "bluetooth",
+    )
     for fname in ("flash_rom.sh", "flash_rom.ps1"):
         text = (REPO_ROOT / fname).read_text(encoding="utf-8-sig")
         low = text.lower()
         for bad in forbidden_lock_cmds:
             assert bad not in low, f"Dangerous bootloader lock command '{bad}' found in {fname}!"
-        # Ensure non-comment executable lines NEVER flash Qualcomm Fastboot/EDL bootloader partitions
         code_lines = [
             ln.lower()
             for ln in text.splitlines()
             if ln.strip() and not ln.strip().startswith("#")
         ]
         code_body = "\n".join(code_lines)
-        for bl_part in dangerous_bl_parts:
+        for bl_part in forbidden_low_level_parts:
             assert f'"{bl_part}"' not in code_body and f" {bl_part} " not in code_body, (
-                f"Dangerous Qualcomm bootloader partition '{bl_part}' must not be flashed in {fname}!"
+                f"Low-level partition '{bl_part}' must not be flashed in {fname}!"
             )
         assert "nezha" in text
         assert "unlocked" in low
@@ -1009,17 +1011,28 @@ def test_end_to_end_build_rom_from_extracted_tgz_folder(tmp_path: Path):
         "--skip-ksu",
     ])
 
-    # 6. Verify release bundle, ARB, firmware alias normalization, and bootloader/userdata exclusion
+    # 6. Verify release bundle, ARB, strict exclusion of bootloader/radio/VM/userdata, & flash_rom.sh --dry-run
     assert (out_dir / "anti_ver.txt").read_text().strip() == "1"
-    assert (out_dir / "images" / "modem.img").read_bytes() == b"MODEM_DATA"
-    assert (out_dir / "images" / "modemfirmware.img").read_bytes() == b"MODEM_FW"
-    assert (out_dir / "images" / "dsp.img").read_bytes() == b"DSP_DATA"
-    assert (out_dir / "images" / "bluetooth.img").read_bytes() == b"BT_DATA"
-    assert (out_dir / "images" / "qtvm_dtbo.img").read_bytes() == b"QTVM_DTBO"
-    assert not (out_dir / "images" / "userdata.img").exists()
-    assert not (out_dir / "images" / "persist.img").exists()
-    assert not (out_dir / "images" / "xbl_sc.elf").exists()
+    for forbidden_out in ("modem.img", "modemfirmware.img", "dsp.img", "bluetooth.img", "qtvm_dtbo.img", "userdata.img", "persist.img", "xbl_sc.elf", "xbl.img"):
+        assert not (out_dir / "images" / forbidden_out).exists(), f"{forbidden_out} must not exist in out/images/"
     assert "Debloated APKs   : 1" in (out_dir / "BUILD_INFO.txt").read_text(encoding="utf-8")
+
+    dry_out = subprocess.check_output([str(out_dir / "flash_rom.sh"), "--dry-run", "--mode", "update"], text=True)
+    dry_cmds = [ln for ln in dry_out.splitlines() if ln.startswith("[DRY-RUN] fastboot ")]
+    dry_body = "\n".join(dry_cmds).lower()
+    assert "flash vbmeta_a" in dry_body
+    assert "flash init_boot_a" in dry_body
+    assert "flash super" in dry_body
+    assert "set_active a" in dry_body
+    for bad_cmd in ("oem lock", "flashing lock", "flash xbl", "flash abl", "flash tz", "flash hyp", "flash modem", "flash pvmfw"):
+        assert bad_cmd not in dry_body
+
+    # Verify verify_release_images rejects a forbidden bootloader image if someone injects one
+    bad_img = out_dir / "images" / "xbl.img"
+    bad_img.write_bytes(b"BAD")
+    with pytest.raises(ValueError, match="SAFETY ABORT"):
+        sm.verify_release_images(out_dir / "images")
+    bad_img.unlink()
 
     # 7. Unsparse & lpunpack the generated super.img and verify repacked EROFS partitions!
     import selinux_merge as sm

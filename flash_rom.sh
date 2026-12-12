@@ -339,6 +339,10 @@ resolve_fb_target() {
     echo ""
 }
 
+# 預先啟用 slot a（清除任何殘留 slot-unbootable:a 標記）
+log_info "預先啟用 slot a 並重置開機重試計數..."
+fb set_active a || true
+
 # ==============================================================================
 # Step 3: Disable AVB on slot a ONLY (keep slot b untouched as fallback airbag)
 # ==============================================================================
@@ -353,51 +357,26 @@ for part in vbmeta vbmeta_system vbmeta_vendor; do
 done
 
 # ==============================================================================
-# Step 4: Flash init_boot & Safe Kernel/Radio Partitions to slot a ONLY
+# Step 4: Flash init_boot to slot a ONLY (never touches bootloader/radio/VM!)
 # ==============================================================================
 log_info "刷入 init_boot (${INIT_BOOT_NAME}) 至 slot a..."
 fb flash init_boot_a "${INIT_BOOT_IMG}"
-
-if [[ "${FLASH_SAFE_FW}" -eq 1 ]]; then
-    log_info "僅同步安全核心、VM 與無線分區（自動偵測裝置 GPT 槽位，嚴格排除高通引導鏈，100% 永保 Fastboot）..."
-    # Safe allowlist ONLY: never touches Qualcomm bootloader chain or calibration partitions
-    SAFE_PARTS=(boot vendor_boot vendor_kernel_boot dtbo recovery pvmfw vm-bootsys qtvm_dtbo modem modemfirmware dsp bluetooth countrycode)
-    for part in "${SAFE_PARTS[@]}"; do
-        img="${IMAGES_DIR}/${part}.img"
-        if [[ ! -f "${img}" && "${part}" == "qtvm_dtbo" && -f "${IMAGES_DIR}/qtvm-dtbo.img" ]]; then
-            img="${IMAGES_DIR}/qtvm-dtbo.img"
-        fi
-        if [[ -f "${img}" ]]; then
-            target_part="$(resolve_fb_target "${part}")"
-            if [[ -n "${target_part}" ]]; then
-                log_info "  刷入 ${target_part}..."
-                fb flash "${target_part}" "${img}"
-            else
-                log_warn "  裝置 GPT 無 '${part}' 分區，已安全略過。"
-            fi
-        fi
-    done
-elif [[ -f "${IMAGES_DIR}/boot.img" ]]; then
-    log_info "同步刷入同版本 boot_a..."
-    fb flash boot_a "${IMAGES_DIR}/boot.img"
-fi
 
 # ==============================================================================
 # Step 5: Flash Dynamic super.img & Activate Slot A
 # ==============================================================================
 log_info "刷入動態分區 super.img（檔案較大，請勿拔除 USB 線）..."
 fb flash super "${SUPER_IMG}"
-log_info "切換作用中槽位至 a（對應 super.img 槽位）..."
+log_info "確認作用中槽位為 a..."
 fb set_active a || true
 
 # ==============================================================================
 # Step 6: Optional Triple Wipe (clean mode only) & Reboot (NEVER LOCK BL)
 # ==============================================================================
 if [[ "${FLASH_MODE}" == "clean" ]]; then
-    log_info "執行三清（清除 userdata / metadata / cache，絕不回鎖 BL）..."
+    log_info "執行三清（清除 userdata 與 metadata，絕不回鎖 BL）..."
+    fb erase userdata
     fb erase metadata || true
-    fb erase cache || true
-    fb -w || fb erase userdata
 fi
 
 log_ok "=============================================================="
