@@ -4,11 +4,15 @@
 #
 # Anti-Hardbrick Guarantees (Fastboot ALWAYS Survives):
 #   1. NEVER locks Bootloader (zero lock commands anywhere)
-#   2. NEVER touches Qualcomm bootloader chain (xbl/abl/tz/hyp/uefi/aop/shrm/
-#      devcfg/keymint/keymaster) -> Fastboot mode is 100% untouchable!
-#   3. Verifies SHA256SUMS.txt integrity BEFORE flashing a single byte
-#   4. Flashes only slot _a and leaves slot _b untouched as fallback airbag
-#   5. Verifies product == nezha, unlocked == yes, and Xiaomi ARB anti-rollback
+#   2. NEVER touches Qualcomm bootloader/radio/VM/sensitive chain (xbl/abl/tz/
+#      hyp/uefi/aop/shrm/devcfg/keymint/modem/dsp/bluetooth/pvmfw/cust/persist)
+#   3. Hardcoded 1-to-1 high-level allowlist + SHA256SUMS.txt verification
+#   4. Stock vbmeta Flags=0 (NO --disable-verity/--disable-verification); AVB
+#      is stripped cleanly from vendor_boot fstab while keeping *_stock.img
+#   5. Verifies product == nezha, unlocked == yes, ARB, and super capacity
+#   6. Note on Slot B: under shared-super Virtual A/B, Slot B is NOT an
+#      independent fallback OS; real rescue relies on intact Fastboot +
+#      init_boot_stock.img / vendor_boot_stock.img backups.
 # ==============================================================================
 # NOTE: Keep ErrorActionPreference="Continue" because fastboot.exe writes normal
 # output (including getvar and flashing progress) to STDERR, which causes PS 5.1
@@ -37,8 +41,9 @@ try {
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host "  小米 17 Ultra (nezha / SM8850) 方案 B 官改 ROM 防死機安全線刷工具" -ForegroundColor Cyan
 Write-Host "  【防死機保險 1】全程絕不回鎖 Bootloader（永不鎖 BL）" -ForegroundColor Green
-Write-Host "  【防死機保險 2】絕不刷寫高通底層引導鏈（永保 Fastboot 模式不進 9008）" -ForegroundColor Green
-Write-Host "  【防死機保險 3】單槽寫入 slot a，保留 slot b 備用槽位 + 刷前 SHA256 校驗" -ForegroundColor Green
+Write-Host "  【防死機保險 2】絕不刷寫高通底層引導/基頻分區（永保 Fastboot 不進 9008）" -ForegroundColor Green
+Write-Host "  【防死機保險 3】1 對 1 高層白名單 + 刷前 SHA256 校驗 + 原廠 stock 備份" -ForegroundColor Green
+Write-Host "  【防死機保險 4】vbmeta 維持原廠 Flags=0（一般 flash，無停用驗證旗標）" -ForegroundColor Green
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -232,17 +237,43 @@ Write-Host ""
 $modeSel = Read-Host "請輸入選項 [1/2/3/4/5/6] (直接按 Enter 預設選 1 - 不三清升級)"
 if ([string]::IsNullOrWhiteSpace($modeSel)) { $modeSel = "1" }
 
-# 模式 3：2 秒快速救磚
+function Assert-ImagesAllowlist {
+    $allowed = @(
+        "vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img",
+        "boot.img", "vendor_boot.img", "vendor_boot_stock.img",
+        "dtbo.img", "init_boot.img", "init_boot_stock.img", "super.img"
+    )
+    if (-not (Test-Path $ImagesDir)) {
+        Write-Host "[錯誤] 找不到映像檔目錄：$ImagesDir" -ForegroundColor Red
+        Pause-Exit 1
+    }
+    foreach ($f in Get-ChildItem -Path $ImagesDir -File) {
+        if ($allowed -notcontains $f.Name) {
+            Write-Host "[Gate 4 安全中止] 映像目錄混入非高層白名單檔案：$($f.Name)" -ForegroundColor Red
+            Write-Host "                  為杜絕 9008 死機，拒絕執行刷寫！請移除此檔案並重新檢查刷機包。" -ForegroundColor Yellow
+            Pause-Exit 1
+        }
+    }
+    Write-Host "[Gate 4 通過] 映像目錄高層白名單複核完成（零底層/基頻/敏感禁區檔案）。" -ForegroundColor Green
+}
+
+# 模式 3：2 秒快速救磚（刷回 init_boot_stock.img 與存在時的 vendor_boot_stock.img）
 if ($modeSel -eq "3") {
+    Assert-ImagesAllowlist
     $stockBoot = Join-Path $ImagesDir "init_boot_stock.img"
+    $stockVboot = Join-Path $ImagesDir "vendor_boot_stock.img"
     if (-not (Test-Path $stockBoot)) {
         Write-Host "[錯誤] 找不到原版備份映像檔：$stockBoot" -ForegroundColor Red
         Pause-Exit 1
     }
-    Verify-ImageChecksums @("init_boot_stock.img")
+    Verify-ImageChecksums @("init_boot_stock.img", "vendor_boot_stock.img")
     Write-Host ""
-    Write-Host "[救磚] 正在刷回原版 init_boot_stock.img 至 slot a（不清資料、不鎖 BL）..." -ForegroundColor Cyan
+    Write-Host "[救磚] 正在刷回原版 init_boot_stock.img -> init_boot_a（不清資料、不鎖 BL）..." -ForegroundColor Cyan
     Invoke-Fb @("flash", "init_boot_a", $stockBoot)
+    if (Test-Path $stockVboot) {
+        Write-Host "[救磚] 同時刷回原版 vendor_boot_stock.img -> vendor_boot_a（不清資料、不鎖 BL）..." -ForegroundColor Cyan
+        Invoke-Fb @("flash", "vendor_boot_a", $stockVboot)
+    }
     Invoke-Fb @("set_active", "a") -AllowFail
     Write-Host "[完成] 已恢復原版無 Root 開機映像，正在重啟手機..." -ForegroundColor Green
     Invoke-Fb @("reboot")
@@ -393,7 +424,8 @@ if (Test-Path $buildInfoFile) {
 Write-Host "[防卡 Fastboot 提醒] 本工具僅安全寫入 vbmeta / boot / vendor_boot / dtbo / init_boot / super（絕不動底層引導鏈，100% 永不進 9008）。" -ForegroundColor Green
 Write-Host "                     若手機目前為不同地區或舊版底包（如陸版切台/國際版），請先以官方 flash_all.bat（切勿用 lock 版）刷至同底包並開機一次後再刷本包！" -ForegroundColor Yellow
 
-# 刷寫前先校驗所有核心映像檔 SHA256，防止寫入殘缺檔案
+# Gate 4: 複核高層白名單（零底層/基頻/敏感禁區檔案）並校驗 SHA256
+Assert-ImagesAllowlist
 Verify-ImageChecksums @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", "boot.img", "vendor_boot.img", "dtbo.img", $initName, "super.img")
 
 # 取消任何殘留的 Virtual A/B 官方 OTA 快照
@@ -418,42 +450,55 @@ function Resolve-FbTarget([string]$PartName) {
     return ""
 }
 
+# Gate 4: 硬編碼 1 對 1 刷寫白名單（來源檔名 -> 精確目標分區與槽位）
+# vbmeta / vbmeta_system（及選配的 vbmeta_vendor）一律採原廠 Flags=0 一般 flash
+$flashPlan = @()
+foreach ($part in @("vbmeta", "vbmeta_system", "vbmeta_vendor", "boot", "vendor_boot", "dtbo")) {
+    $pPath = Join-Path $ImagesDir "$part.img"
+    if (Test-Path $pPath) {
+        $pTarget = Resolve-FbTarget $part
+        if (-not $pTarget) { $pTarget = "${part}_a" }
+        $flashPlan += [pscustomobject]@{ Src = "$part.img"; Target = $pTarget; Path = $pPath }
+    }
+}
+$flashPlan += [pscustomobject]@{ Src = $initName; Target = "init_boot_a"; Path = $initImg }
+$flashPlan += [pscustomobject]@{ Src = "super.img"; Target = "super"; Path = $superImg }
+
+Write-Host ""
+Write-Host "================ [Gate 4] 刷寫前 1 對 1 分區明細確認 ================" -ForegroundColor Cyan
+for ($i = 0; $i -lt $flashPlan.Count; $i++) {
+    Write-Host ("  [{0}] {1,-24} -> {2}" -f ($i + 1), $flashPlan[$i].Src, $flashPlan[$i].Target) -ForegroundColor White
+}
+Write-Host "  - vbmeta 刷寫模式 : 原廠 Flags=0（一般 flash，無停用旗標）" -ForegroundColor Green
+if ($doWipe) {
+    Write-Host "  - 清除資料模式    : 三清 (fastboot erase userdata + fastboot erase metadata)" -ForegroundColor Yellow
+} else {
+    Write-Host "  - 清除資料模式    : 保留資料無痛升級" -ForegroundColor Green
+}
+Write-Host "  - Bootloader 狀態 : 維持解鎖（絕不鎖 BL · 絕不動高通底層）" -ForegroundColor Green
+Write-Host "=====================================================================" -ForegroundColor Cyan
+
+if (-not $doWipe) {
+    $goAns = Read-Host "確認以上 1 對 1 刷寫清單無誤？按 Enter 開始寫入，或輸入 N 取消"
+    if ($goAns -match '^[Nn]$') {
+        Write-Host "已取消刷機，未對手機進行任何變更。"
+        Pause-Exit 0
+    }
+}
+
 # 先重設並啟用 slot a（清除任何舊的 slot-unbootable:a 標記）
 Write-Host ""
 Write-Host "[槽位] 預先啟用 slot a 並重置開機重試計數..." -ForegroundColor Cyan
 Invoke-Fb @("set_active", "a") -AllowFail
 
 Write-Host ""
-Write-Host "[步驟 1/3] 刷入 vbmeta 至 slot a（僅頂層 vbmeta 帶停用 AVB 旗標，保留備用槽位不動）..." -ForegroundColor Cyan
-foreach ($vb in @("vbmeta", "vbmeta_system", "vbmeta_vendor")) {
-    $vbPath = Join-Path $ImagesDir "$vb.img"
-    if (Test-Path $vbPath) {
-        $vbTarget = Resolve-FbTarget $vb
-        if (-not $vbTarget) { $vbTarget = "${vb}_a" }
-        if ($vb -eq "vbmeta") {
-            Invoke-Fb @("--disable-verity", "--disable-verification", "flash", $vbTarget, $vbPath)
-        } else {
-            Invoke-Fb @("flash", $vbTarget, $vbPath)
-        }
-    }
+Write-Host "[刷寫] 依序執行 1 對 1 高層白名單刷寫（vbmeta 維持原廠 Flags=0）..." -ForegroundColor Cyan
+for ($i = 0; $i -lt $flashPlan.Count; $i++) {
+    $item = $flashPlan[$i]
+    Write-Host ("  [{0}/{1}] 刷入 {2} -> {3}" -f ($i + 1), $flashPlan.Count, $item.Src, $item.Target) -ForegroundColor Cyan
+    Invoke-Fb @("flash", $item.Target, $item.Path)
 }
 
-Write-Host ""
-Write-Host "[步驟 2/3] 對齊高層核心分區 (boot / vendor_boot / dtbo) 與 init_boot ($initName) 至 slot a..." -ForegroundColor Cyan
-foreach ($kpart in @("boot", "vendor_boot", "dtbo")) {
-    $kpPath = Join-Path $ImagesDir "$kpart.img"
-    if (Test-Path $kpPath) {
-        $kpTarget = Resolve-FbTarget $kpart
-        if (-not $kpTarget) { $kpTarget = "${kpart}_a" }
-        Write-Host "  - 刷入 $kpTarget"
-        Invoke-Fb @("flash", $kpTarget, $kpPath)
-    }
-}
-Invoke-Fb @("flash", "init_boot_a", $initImg)
-
-Write-Host ""
-Write-Host "[步驟 3/3] 刷入動態分區 super.img（檔案較大，請勿拔除傳輸線）..." -ForegroundColor Cyan
-Invoke-Fb @("flash", "super", $superImg)
 Write-Host "[槽位] 確認作用中槽位為 a..." -ForegroundColor Cyan
 Invoke-Fb @("set_active", "a") -AllowFail
 

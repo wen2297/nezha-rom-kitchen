@@ -20,7 +20,6 @@ com.miui.hybrid
 com.miui.hybrid.accessory
 com.miui.yellowpage
 com.miui.player
-com.miui.videoplayer
 com.mi.globalbrowser
 com.mi.globalminusscreen
 com.mi.global.shop
@@ -65,7 +64,5 @@ com.google.android.apps.googleassistant
 com.google.android.apps.wellbeing
 com.google.android.apps.magazines
 com.google.android.apps.books
-com.google.android.apps.safetyhub
-com.google.android.marvin.talkback
 com.google.android.feedback
 com.android.partnerbrowsercustomizations.tmobile

@@ -42,6 +42,9 @@ SKIP_DEBLOAT=0
 SKIP_FRAMEWORK=0
 SKIP_KSU=0
 SKIP_APP=0
+SKIP_VENDOR_BOOT=0
+FAST_BUILD=0
+REUSE_EXTRACTED=0
 KEEP_WORK=0
 DRY_RUN=0
 
@@ -50,7 +53,7 @@ MODIFIABLE_PARTITIONS=("system" "system_ext" "product" "mi_ext")
 
 # Strict minimal allowlist of high-level OS/kernel images copied into out/nezha_*/images/.
 # NEVER touches Qualcomm bootloader/EDL chain (xbl/abl/tz/hyp/uefi/tme/aop/shrm/keymint),
-# radio/VM firmware (modem/dsp/bluetooth/pvmfw/vm-bootsys), userdata, persist, or gpt_*.
+# radio/VM firmware (modem/dsp/bluetooth/pvmfw/vm-bootsys), userdata, persist, cust, or gpt_*.
 SAFE_FLASH_IMAGES=(
     vbmeta vbmeta_system vbmeta_vendor
     init_boot boot vendor_boot dtbo
@@ -76,10 +79,15 @@ Options:
   --kmi <kmi>               Override KernelSU GKI KMI (default: auto-detect / android16-6.12)
   --lkm <path.ko>           Optional local kernelsu.ko for offline KSU patching
   --erofs-comp <alg>        mkfs.erofs compression (default: lz4hc,9)
+  --fast-build              Use fast `lz4` EROFS compression instead of `lz4hc,9` for quick test builds
+  --reuse-extracted         Reuse existing --work-dir / --extract-dir without re-unpacking the stock ROM
   --super-size <bytes>      Override super.img byte size (default: auto from stock super)
-  --skip-debloat            Skip aapt2 debloating step
-  --skip-framework          Skip framework.jar / services.jar hook patching
+  --no-debloat              Skip all physical system App debloating (alias: --skip-debloat)
+  --skip-debloat            Alias for --no-debloat
+  --no-framework-patch      Skip framework.jar / services.jar smali patching (alias: --skip-framework)
+  --skip-framework          Alias for --no-framework-patch
   --skip-ksu                Skip KernelSU init_boot.img patching
+  --skip-vendor-boot        Skip vendor_boot.img fstab AVB stripping (for synthetic tests only)
   --skip-app                Skip injecting NezhaControl.apk
   --keep-work               Keep work/ directory after build completes
   --dry-run                 Validate inputs and print planned build steps without executing
@@ -89,23 +97,26 @@ EOF
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -i|--input)       INPUT_ROM="$2"; shift 2 ;;
-        -o|--output)      OUT_DIR="$2"; shift 2 ;;
-        -w|--work-dir)    WORK_DIR="$2"; shift 2 ;;
-        --extract-dir)    EXTRACTED_DIR="$2"; shift 2 ;;
-        -r|--region)      REGION="$2"; shift 2 ;;
-        --kmi)            KMI="$2"; shift 2 ;;
-        --lkm)            LKM_KO="$2"; shift 2 ;;
-        --erofs-comp)     EROFS_COMP="$2"; shift 2 ;;
-        --super-size)     SUPER_SIZE_OVERRIDE="$2"; shift 2 ;;
-        --skip-debloat)   SKIP_DEBLOAT=1; shift ;;
-        --skip-framework) SKIP_FRAMEWORK=1; shift ;;
-        --skip-ksu)       SKIP_KSU=1; shift ;;
-        --skip-app)       SKIP_APP=1; shift ;;
-        --keep-work)      KEEP_WORK=1; shift ;;
-        --dry-run)        DRY_RUN=1; shift ;;
-        -h|--help)        usage; exit 0 ;;
-        *)                log_err "Unknown option: $1"; usage; exit 1 ;;
+        -i|--input)           INPUT_ROM="$2"; shift 2 ;;
+        -o|--output)          OUT_DIR="$2"; shift 2 ;;
+        -w|--work-dir)        WORK_DIR="$2"; shift 2 ;;
+        --extract-dir)        EXTRACTED_DIR="$2"; shift 2 ;;
+        -r|--region)          REGION="$2"; shift 2 ;;
+        --kmi)                KMI="$2"; shift 2 ;;
+        --lkm)                LKM_KO="$2"; shift 2 ;;
+        --erofs-comp)         EROFS_COMP="$2"; shift 2 ;;
+        --fast-build)         FAST_BUILD=1; EROFS_COMP="lz4"; shift ;;
+        --reuse-extracted)    REUSE_EXTRACTED=1; KEEP_WORK=1; shift ;;
+        --super-size)         SUPER_SIZE_OVERRIDE="$2"; shift 2 ;;
+        --no-debloat|--skip-debloat)         SKIP_DEBLOAT=1; shift ;;
+        --no-framework-patch|--skip-framework) SKIP_FRAMEWORK=1; shift ;;
+        --skip-ksu)           SKIP_KSU=1; shift ;;
+        --skip-vendor-boot)   SKIP_VENDOR_BOOT=1; shift ;;
+        --skip-app)           SKIP_APP=1; shift ;;
+        --keep-work)          KEEP_WORK=1; shift ;;
+        --dry-run)            DRY_RUN=1; shift ;;
+        -h|--help)            usage; exit 0 ;;
+        *)                    log_err "Unknown option: $1"; usage; exit 1 ;;
     esac
 done
 
@@ -153,16 +164,18 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "Work Dir        : ${WORK_DIR}"
     log_info "Extract Dir     : ${EXTRACTED_DIR}"
     log_info "Output Dir      : ${OUT_DIR}"
-    log_info "EROFS Comp      : ${EROFS_COMP}"
+    log_info "EROFS Comp      : ${EROFS_COMP} (fast-build=${FAST_BUILD})"
+    log_info "Reuse Extracted : ${REUSE_EXTRACTED}"
     log_info "Debloat         : $([[ ${SKIP_DEBLOAT} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "Framework Patch : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "NezhaControl    : $([[ ${SKIP_APP} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "KernelSU LKM    : $([[ ${SKIP_KSU} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    log_info "Vendor Boot AVB : $([[ ${SKIP_VENDOR_BOOT} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     exit 0
 fi
 
 # ==============================================================================
-# Tool Resolution
+# Tool Resolution (Gate 1: strictly require extract.erofs — NO fsck.erofs fallback!)
 # ==============================================================================
 find_tool() {
     local name="$1"
@@ -201,6 +214,7 @@ if [[ -z "${AAPT2_BIN}" ]]; then
     log_err "Neither aapt2 nor aapt found! Install aapt or Android SDK build-tools."
     exit 1
 fi
+EXTRACT_EROFS_BIN="$(require_tool extract.erofs)"
 MKFS_EROFS_BIN="$(require_tool mkfs.erofs)"
 LPMAKE_BIN="$(require_tool lpmake)"
 PYTHON3_BIN="$(require_tool python3)"
@@ -212,14 +226,8 @@ else
     PDG_BIN="$(require_tool payload-dumper-go)"
 fi
 
-EXTRACT_EROFS_BIN="$(find_tool extract.erofs || true)"
 FSCK_EROFS_BIN="$(find_tool fsck.erofs || true)"
 LPDUMP_BIN="$(find_tool lpdump || true)"
-
-if [[ -z "${EXTRACT_EROFS_BIN}" && -z "${FSCK_EROFS_BIN}" ]]; then
-    log_err "Neither extract.erofs nor fsck.erofs found! Run: AUTO_INSTALL=1 ./scripts/setup_tools.sh"
-    exit 1
-fi
 
 # Ensure NezhaControl.apk is built if needed
 NEZHA_APK="${EXTRAS_DIR}/apks/NezhaControl.apk"
@@ -294,6 +302,24 @@ copy_safe_tgz_firmware() {
     done
 }
 
+REUSED_OK=0
+if [[ "${REUSE_EXTRACTED}" -eq 1 && -d "${EXTRACTED_DIR}/system" && -f "${EXTRACTED_DIR}/config/system_file_contexts" ]]; then
+    log_ok "Step 1-2: Reusing existing extracted ROM tree at ${EXTRACTED_DIR} (--reuse-extracted)."
+    if [[ -f "${WORK_DIR}/meta/super_geom.env" ]]; then
+        # shellcheck disable=SC1090
+        source "${WORK_DIR}/meta/super_geom.env"
+    fi
+    if [[ "${INPUT_EXT}" == "dir" ]]; then
+        if [[ -f "${INPUT_ROM}/super.img" ]]; then
+            copy_safe_tgz_firmware "${INPUT_ROM}" "${OUT_DIR}/images"
+        elif [[ -d "${INPUT_ROM}/images" ]]; then
+            copy_safe_tgz_firmware "${INPUT_ROM}/images" "${OUT_DIR}/images"
+        fi
+    fi
+    REUSED_OK=1
+fi
+
+if [[ "${REUSED_OK}" -eq 0 ]]; then
 if [[ "${INPUT_EXT}" == "tgz" || "${INPUT_EXT}" == "dir" ]]; then
     RAW_ROM_SRC="${WORK_DIR}/raw_rom"
     if [[ "${INPUT_EXT}" == "dir" ]]; then
@@ -352,7 +378,7 @@ PYEOF
         exit 1
     fi
 
-    log_info "Copying safe non-bootloader firmware images (vbmeta, init_boot, boot, radio, VM)..."
+    log_info "Gate 1: Copying high-level allowlist images ONLY (vbmeta*, boot, vendor_boot, dtbo, init_boot)..."
     copy_safe_tgz_firmware "${IMAGES_SRC}" "${OUT_DIR}/images"
 
     STOCK_SUPER="${IMAGES_SRC}/super.img"
@@ -432,7 +458,8 @@ else
         [[ -n "${ZIP_PRE_DEVICE}" ]] && log_info "  ZIP pre-device   : ${ZIP_PRE_DEVICE}"
         [[ -n "${ZIP_POST_VER}" ]] && log_info "  ZIP build version: ${ZIP_POST_VER}"
         if [[ -n "${ZIP_PRE_DEVICE}" && "${ZIP_PRE_DEVICE}" != *nezha* ]]; then
-            log_warn "  WARNING: ZIP pre-device '${ZIP_PRE_DEVICE}' does not contain 'nezha'!"
+            log_err "Gate 1 ABORT: Recovery .zip pre-device '${ZIP_PRE_DEVICE}' is NOT for 'nezha'!"
+            exit 1
         fi
         if [[ -n "${ZIP_SUPER_SZ}" && -z "${SUPER_SIZE_OVERRIDE}" ]]; then
             SUPER_TOTAL_SIZE="${ZIP_SUPER_SZ}"
@@ -456,7 +483,7 @@ else
         fi
     fi
 
-    # Separate logical dynamic partitions from safe flashable firmware images
+    # Separate logical dynamic partitions from safe high-level allowlist firmware images
     DYNAMIC_CANDIDATES=(
         system system_ext product mi_ext mi_product vendor odm
         system_dlkm vendor_dlkm odm_dlkm
@@ -476,13 +503,25 @@ else
         elif is_safe_flash_image "${base}"; then
             mv -f "${img}" "${OUT_DIR}/images/${base}.img"
         else
-            # Drop unused/unsafe Qualcomm bootloader images (xbl/abl/tz/hyp/etc.) immediately to save disk space
+            # Gate 1: Drop all low-level bootloader/radio/VM images immediately
             rm -f "${img}"
         fi
     done
 fi
 
 [[ -n "${SUPER_SIZE_OVERRIDE}" ]] && SUPER_TOTAL_SIZE="${SUPER_SIZE_OVERRIDE}"
+
+# Save super geometry for --reuse-extracted
+cat > "${WORK_DIR}/meta/super_geom.env" << EOF
+SUPER_META_SIZE=${SUPER_META_SIZE}
+SUPER_META_SLOTS=${SUPER_META_SLOTS}
+SUPER_GROUP_BASE=${SUPER_GROUP_BASE}
+SUPER_GROUP_MAX_SIZE=${SUPER_GROUP_MAX_SIZE}
+SUPER_ALIGNMENT=${SUPER_ALIGNMENT}
+SUPER_BLOCK_SIZE=${SUPER_BLOCK_SIZE}
+SUPER_VIRTUAL_AB=${SUPER_VIRTUAL_AB}
+SUPER_TOTAL_SIZE=${SUPER_TOTAL_SIZE}
+EOF
 
 # Canonicalize dynamic partition filenames immediately (<part>_a.img -> <part>.img, drop empty *_b.img)
 rm -f "${WORK_DIR}/partitions"/*_b.img
@@ -498,13 +537,17 @@ if [[ ! -f "${WORK_DIR}/partitions/system.img" || ! -s "${WORK_DIR}/partitions/s
 fi
 
 if [[ ! -f "${OUT_DIR}/images/vbmeta.img" ]]; then
-    log_warn "vbmeta.img was not found in input ROM; AVB disable step will require stock vbmeta.img."
+    log_warn "vbmeta.img was not found in input ROM; ensure stock vbmeta.img is present."
 fi
+if [[ ! -f "${OUT_DIR}/images/vbmeta_system.img" ]]; then
+    log_warn "vbmeta_system.img was not found in input ROM."
+fi
+# Note: vbmeta_vendor.img is OPTIONAL (absent on HyperOS 4 nezha) and never causes an error.
 
 log_ok "Dynamic partitions normalized (super size: ${SUPER_TOTAL_SIZE} bytes, group: ${SUPER_GROUP_BASE})."
 
 # ==============================================================================
-# Step 2: Unpack Modifiable EROFS Partitions
+# Step 2: Unpack Modifiable EROFS Partitions (Gate 1: strict extract.erofs + config check)
 # ==============================================================================
 extract_erofs_partition() {
     local part="$1"
@@ -513,24 +556,60 @@ extract_erofs_partition() {
     [[ ! -f "${img_path}" || ! -s "${img_path}" ]] && return 0
 
     log_info "Extracting EROFS partition: ${part} (${img_path})..."
-    if [[ -n "${EXTRACT_EROFS_BIN}" ]]; then
-        mkdir -p "${EXTRACTED_DIR}"
-        "${EXTRACT_EROFS_BIN}" -i "${img_path}" -x -o "${EXTRACTED_DIR}" -T 4 >/dev/null
-    else
-        mkdir -p "${dest_dir}"
-        "${FSCK_EROFS_BIN}" --extract="${dest_dir}" --overwrite "${img_path}" >/dev/null
-    fi
+    mkdir -p "${EXTRACTED_DIR}"
+    "${EXTRACT_EROFS_BIN}" -i "${img_path}" -x -o "${EXTRACTED_DIR}" -T 4 >/dev/null
     if [[ ! -d "${dest_dir}" ]]; then
         log_err "Failed to extract EROFS partition '${part}' into ${dest_dir}!"
         exit 1
     fi
-    # Free unpacked raw image immediately (replaced by repacked image in Step 8)
-    rm -f "${img_path}"
+    # Gate 1: Verify extract.erofs dumped all 3 metadata files (file_contexts, fs_config, mkfs_options)
+    local req_meta
+    for req_meta in \
+        "${EXTRACTED_DIR}/config/${part}_file_contexts" \
+        "${EXTRACTED_DIR}/config/${part}_fs_config" \
+        "${EXTRACTED_DIR}/config/${part}_mkfs_options"; do
+        if [[ ! -f "${req_meta}" ]]; then
+            log_err "Gate 1 ABORT: Missing EROFS metadata file '${req_meta}' for partition '${part}'!"
+            log_err "Refusing to repack without exact per-inode SELinux contexts & Linux capabilities."
+            exit 1
+        fi
+    done
+    # Free unpacked raw image when not keeping work
+    if [[ "${KEEP_WORK}" -eq 0 ]]; then
+        rm -f "${img_path}"
+    fi
 }
 
 for part in "${MODIFIABLE_PARTITIONS[@]}"; do
     extract_erofs_partition "${part}"
 done
+fi  # end REUSED_OK == 0
+
+# Gate 1: Verify extracted ROM belongs to Xiaomi 17 Ultra (nezha)
+verify_extracted_device() {
+    local found_dev=""
+    local pf
+    for pf in \
+        "${EXTRACTED_DIR}/product/etc/build.prop" \
+        "${EXTRACTED_DIR}/system/system/build.prop" \
+        "${EXTRACTED_DIR}/mi_ext/etc/build.prop"; do
+        [[ ! -f "${pf}" ]] && continue
+        local dev_val
+        dev_val="$(sed -nE 's/^ro\.product\.(product\.|system\.|mod_)?device=(.+)$/\2/p' "${pf}" | head -n 1 | tr -d '\r\n' || true)"
+        if [[ -n "${dev_val}" ]]; then
+            found_dev="${dev_val}"
+            if [[ "${dev_val}" == *nezha* ]]; then
+                log_ok "Gate 1: Verified ROM target device property = ${dev_val}"
+                return 0
+            fi
+        fi
+    done
+    if [[ -n "${found_dev}" ]]; then
+        log_err "Gate 1 ABORT: Extracted ROM device '${found_dev}' is NOT 'nezha'! Refusing to build."
+        exit 1
+    fi
+}
+verify_extracted_device
 
 # Auto-detect ROM region (CN vs Global) if --region auto
 detect_region() {
@@ -556,7 +635,7 @@ if [[ "${REGION}" == "auto" ]]; then
 fi
 
 # ==============================================================================
-# Step 3: Debloat via aapt2 Package Name Matching
+# Step 3: Debloat via aapt2 Package Name Matching (Gate 2: Protected Whitelist)
 # ==============================================================================
 DEBLOAT_COUNT=0
 DEBLOAT_FREED_BYTES=0
@@ -577,10 +656,26 @@ if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
     [[ -f "${CUSTOM_DEBLOAT}" ]] && RESOLVE_ARGS+=(--custom-debloat "${CUSTOM_DEBLOAT}") && log_info "  + Merging custom debloat list: ${CUSTOM_DEBLOAT}"
     [[ -f "${CUSTOM_KEEP}" ]] && RESOLVE_ARGS+=(--custom-keep "${CUSTOM_KEEP}") && log_info "  - Protecting custom keep whitelist: ${CUSTOM_KEEP}"
 
+    RESOLVED_DEBLOAT_FILE="${WORK_DIR}/meta/resolved_debloat.list"
+    "${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" resolve-debloat "${RESOLVE_ARGS[@]}" > "${RESOLVED_DEBLOAT_FILE}"
+
+    # Gate 2a: Intercept any protected core package in the resolved debloat list immediately
+    if ! "${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" check-debloat-safe --packages-file "${RESOLVED_DEBLOAT_FILE}"; then
+        log_err "Gate 2 ABORT: 精簡清單命中核心不可刪保護白名單！請移除上述受保護套件後重試。"
+        exit 1
+    fi
+
     declare -A DEBLOAT_SET=()
     while IFS= read -r pkg; do
         [[ -n "${pkg}" ]] && DEBLOAT_SET["${pkg}"]=1
-    done < <("${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" resolve-debloat "${RESOLVE_ARGS[@]}")
+    done < "${RESOLVED_DEBLOAT_FILE}"
+
+    # Gate 2b: Scan & print ALL planned deletions before deleting any file
+    PLANNED_PKGS_FILE="${WORK_DIR}/meta/planned_debloat_pkgs.txt"
+    : > "${PLANNED_PKGS_FILE}"
+    PLANNED_PKGS=()
+    PLANNED_TARGETS=()
+    PLANNED_KINDS=()
 
     for part in "${MODIFIABLE_PARTITIONS[@]}"; do
         part_root="${EXTRACTED_DIR}/${part}"
@@ -595,26 +690,55 @@ if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
             if [[ -n "${DEBLOAT_SET[${pkg_name}]:-}" ]]; then
                 apk_dir="$(dirname "${apk_file}")"
                 parent_base="$(basename "${apk_dir}")"
+                echo "${pkg_name}" >> "${PLANNED_PKGS_FILE}"
+                PLANNED_PKGS+=("${pkg_name}")
                 if [[ "${parent_base}" != "app" && "${parent_base}" != "priv-app" && "${parent_base}" != "data-app" && "${parent_base}" != "preinstall" ]]; then
-                    item_bytes="$(du -sb "${apk_dir}" 2>/dev/null | awk '{print $1}' || echo 0)"
-                    rm -rf "${apk_dir}"
-                    echo "${pkg_name} (-$(( item_bytes / 1024 )) KB) -> removed dir: ${apk_dir#${EXTRACTED_DIR}/}" >> "${DEBLOAT_REPORT}"
+                    PLANNED_TARGETS+=("${apk_dir}")
+                    PLANNED_KINDS+=("dir")
                 else
-                    item_bytes="$(stat -c%s "${apk_file}" 2>/dev/null || echo 0)"
-                    rm -f "${apk_file}"
-                    echo "${pkg_name} (-$(( item_bytes / 1024 )) KB) -> removed apk: ${apk_file#${EXTRACTED_DIR}/}" >> "${DEBLOAT_REPORT}"
+                    PLANNED_TARGETS+=("${apk_file}")
+                    PLANNED_KINDS+=("apk")
                 fi
-                DEBLOAT_FREED_BYTES=$((DEBLOAT_FREED_BYTES + item_bytes))
-                DEBLOAT_COUNT=$((DEBLOAT_COUNT + 1))
             fi
         done < <(find "${part_root}" -type f -name '*.apk' -print0)
     done
+
+    log_info "Gate 2: 本次預計精簡刪除清單（共 ${#PLANNED_PKGS[@]} 項）："
+    for idx in "${!PLANNED_PKGS[@]}"; do
+        log_info "  - [${PLANNED_KINDS[${idx}]}] ${PLANNED_PKGS[${idx}]} -> ${PLANNED_TARGETS[${idx}]#${EXTRACTED_DIR}/}"
+    done
+
+    # Cross-check actual matched packages against hardcoded core protected whitelist
+    if ! "${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" check-debloat-safe --packages-file "${PLANNED_PKGS_FILE}"; then
+        log_err "Gate 2 ABORT: 實際掃描命中核心不可刪保護套件，已中止刪除！"
+        exit 1
+    fi
+    log_ok "Gate 2: 核心不可刪保護白名單交叉比對通過，開始執行精簡..."
+
+    for idx in "${!PLANNED_PKGS[@]}"; do
+        pkg_name="${PLANNED_PKGS[${idx}]}"
+        target_path="${PLANNED_TARGETS[${idx}]}"
+        kind="${PLANNED_KINDS[${idx}]}"
+        [[ ! -e "${target_path}" ]] && continue
+        if [[ "${kind}" == "dir" ]]; then
+            item_bytes="$(du -sb "${target_path}" 2>/dev/null | awk '{print $1}' || echo 0)"
+            rm -rf "${target_path}"
+            echo "${pkg_name} (-$(( item_bytes / 1024 )) KB) -> removed dir: ${target_path#${EXTRACTED_DIR}/}" >> "${DEBLOAT_REPORT}"
+        else
+            item_bytes="$(stat -c%s "${target_path}" 2>/dev/null || echo 0)"
+            rm -f "${target_path}"
+            echo "${pkg_name} (-$(( item_bytes / 1024 )) KB) -> removed apk: ${target_path#${EXTRACTED_DIR}/}" >> "${DEBLOAT_REPORT}"
+        fi
+        DEBLOAT_FREED_BYTES=$((DEBLOAT_FREED_BYTES + item_bytes))
+        DEBLOAT_COUNT=$((DEBLOAT_COUNT + 1))
+    done
+
     DEBLOAT_FREED_MB="$("${PYTHON3_BIN}" -c "print(f'{${DEBLOAT_FREED_BYTES}/1048576:.1f}')")"
     echo "# Total removed: ${DEBLOAT_COUNT} APK(s), freed ${DEBLOAT_FREED_MB} MB" >> "${DEBLOAT_REPORT}"
     log_ok "Debloat complete: removed ${DEBLOAT_COUNT} bloatware APK(s), freed ${DEBLOAT_FREED_MB} MB."
 else
     DEBLOAT_FREED_MB="0.0"
-    log_warn "Step 3: Skipping debloat (--skip-debloat)."
+    log_warn "Step 3: Skipping debloat (--no-debloat)."
 fi
 
 # ==============================================================================
@@ -628,7 +752,8 @@ if [[ "${SKIP_FRAMEWORK}" -eq 0 ]]; then
             --system-root "${SYS_ROOT}" \
             --hooks-dex "${NEZHA_HOOKS_DEX}" \
             --tools-dir "${TOOLS_DIR}" \
-            --api-level 34
+            --api-level 34 \
+            --report-out "${OUT_DIR}/framework_patch_report.txt"
         log_ok "Framework & services patched and stale ART/fsv_meta caches cleared."
     else
         log_err "Extracted system partition (${SYS_ROOT}) not found; cannot patch framework!"
@@ -778,6 +903,24 @@ else
     log_warn "Step 7: Skipping KernelSU patch (--skip-ksu)."
 fi
 
+# ==============================================================================
+# Step 7.5: SM8850 vendor_boot.img First-Stage fstab AVB Strip
+#           (Keep stock vbmeta Flags=0 + vendor_boot_stock.img backup)
+# ==============================================================================
+if [[ "${SKIP_VENDOR_BOOT}" -eq 0 ]]; then
+    STOCK_VENDOR_BOOT="${OUT_DIR}/images/vendor_boot.img"
+    if [[ -f "${STOCK_VENDOR_BOOT}" ]]; then
+        log_info "Step 7.5: Stripping fstab AVB flags from vendor_boot.img (keeping vendor_boot_stock.img)..."
+        "${SCRIPTS_DIR}/patch_vendor_boot.sh" \
+            --vendor-boot "${STOCK_VENDOR_BOOT}" \
+            --out-dir "${OUT_DIR}/images"
+    else
+        log_warn "vendor_boot.img not found in extracted stock images; skipping vendor_boot fstab AVB patch."
+    fi
+else
+    log_warn "Step 7.5: Skipping vendor_boot fstab AVB patch (--skip-vendor-boot)."
+fi
+
 # Capture exact stock HyperOS incremental version before Step 8 deletes extracted trees
 STOCK_BUILD_VER="unknown"
 for pf in \
@@ -852,9 +995,11 @@ for part in "${MODIFIABLE_PARTITIONS[@]}"; do
         "${FSCK_EROFS_BIN}" "${out_img}" >/dev/null
     fi
 
-    # Move repacked partition into place and immediately free extracted directory
+    # Move repacked partition into place and free extracted directory unless KEEP_WORK=1
     mv -f "${out_img}" "${WORK_DIR}/partitions/${part}.img"
-    rm -rf "${part_dir}"
+    if [[ "${KEEP_WORK}" -eq 0 ]]; then
+        rm -rf "${part_dir}"
+    fi
 done
 
 log_info "Building dynamic super.img via lpmake..."
@@ -926,7 +1071,7 @@ if [[ ! -s "${OUT_DIR}/images/super.img" ]]; then
 fi
 log_ok "Built sparse super.img -> ${OUT_DIR}/images/super.img ($(du -h "${OUT_DIR}/images/super.img" | awk '{print $1}'))"
 
-log_info "Verifying generated release images (sparse super, AVB0 vbmeta, ANDROID! boot, zero bootloader files)..."
+log_info "Verifying generated release images (sparse super, AVB0 vbmeta, ANDROID! boot, VNDRBOOT vendor_boot, zero bootloader files)..."
 "${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" verify-images \
     --images-dir "${OUT_DIR}/images" \
     --max-super-bytes "${MAX_SUPER_LIMIT}"
@@ -958,10 +1103,12 @@ Source ROM       : ${ROM_BASENAME}
 Base Version     : ${STOCK_BUILD_VER}
 Region Profile   : ${REGION}
 Build Timestamp  : ${BUILD_TS}
+EROFS Comp       : ${EROFS_COMP}
 Debloated APKs   : ${DEBLOAT_COUNT} (freed ${DEBLOAT_FREED_MB} MB)
 Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (services.jar + framework.jar + nezha_hooks.dex)" || echo "Skipped")
 NezhaControl APK : $([[ ${SKIP_APP} -eq 0 ]] && echo "Preinstalled (priv-app)" || echo "Skipped")
 KernelSU (LKM)   : $([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped")
+Vendor Boot AVB  : $([[ ${SKIP_VENDOR_BOOT} -eq 0 && -f "${OUT_DIR}/images/vendor_boot_stock.img" ]] && echo "Enabled (fstab avb stripped; vendor_boot_stock.img preserved; vbmeta Flags=0)" || echo "Skipped/Not present")
 EOF
 
 (cd "${OUT_DIR}/images" && sha256sum *.img > "${OUT_DIR}/SHA256SUMS.txt")

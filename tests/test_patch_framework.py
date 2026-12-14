@@ -661,6 +661,7 @@ def test_flash_scripts_never_lock_bootloader_and_support_wipe_choice():
     forbidden_low_level_parts = (
         "xbl", "abl", "uefi", "tz", "hyp", "keymaster", "keymint", "aop", "shrm",
         "tme_fw", "pvmfw", "vm-bootsys", "qtvm_dtbo", "modem", "modemfirmware", "dsp", "bluetooth",
+        "cust", "persist",
     )
     for fname in ("flash_rom.sh", "flash_rom.ps1"):
         text = (REPO_ROOT / fname).read_text(encoding="utf-8-sig")
@@ -677,45 +678,76 @@ def test_flash_scripts_never_lock_bootloader_and_support_wipe_choice():
             assert f'"{bl_part}"' not in code_body and f" {bl_part} " not in code_body, (
                 f"Low-level partition '{bl_part}' must not be flashed in {fname}!"
             )
+        # SM8850 vbmeta Flags=0 rule: ZERO --disable-verity / --disable-verification in code
+        assert "--disable-verity" not in code_body, f"--disable-verity must not appear in {fname}!"
+        assert "--disable-verification" not in code_body, f"--disable-verification must not appear in {fname}!"
         assert "nezha" in text
         assert "unlocked" in low
         assert "SHA256SUMS.txt" in text
         assert "三清" in text
+        assert "metadata" in code_body
         assert "保留資料" in text
         assert "init_boot_stock.img" in text
+        assert "vendor_boot_stock.img" in text
         assert "set_active" in text
         # High-level kernel partitions (boot/vendor_boot/dtbo) must be aligned on slot a
         for kpart in ("boot", "vendor_boot", "dtbo"):
             assert kpart in code_body, f"Expected high-level kernel partition '{kpart}' in {fname}"
 
 
-def test_flash_scripts_avb_flags_only_on_top_vbmeta(tmp_path: Path):
-    """Verify --disable-verity --disable-verification is applied ONLY to top-level vbmeta, never vbmeta_system/vbmeta_vendor."""
-    for fname in ("flash_rom.sh", "flash_rom.ps1"):
-        text = (REPO_ROOT / fname).read_text(encoding="utf-8-sig")
-        assert "--disable-verity" in text and "--disable-verification" in text
-        assert 'vb -eq "vbmeta"' in text or '"${part}" == "vbmeta"' in text
-
-    # Execute flash_rom.sh --dry-run with vbmeta, vbmeta_system, vbmeta_vendor, boot, vendor_boot, dtbo, init_boot, super
+def test_flash_scripts_sm8850_vbmeta_flags0_and_gate4_checks(tmp_path: Path):
+    """Verify vbmeta* uses plain flash (Flags=0), vbmeta_vendor is optional, clean erases metadata, rescue restores vendor_boot_stock, and Gate 4 blocks forbidden files."""
     imgs = tmp_path / "images"
     imgs.mkdir()
-    for name in ("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", "boot.img", "vendor_boot.img", "dtbo.img", "init_boot.img", "super.img"):
+    # Intentionally omit vbmeta_vendor.img (absent on HyperOS 4 nezha)
+    for name in (
+        "vbmeta.img", "vbmeta_system.img", "boot.img", "vendor_boot.img",
+        "vendor_boot_stock.img", "dtbo.img", "init_boot.img", "init_boot_stock.img", "super.img",
+    ):
         (imgs / name).write_bytes(b"dummy")
 
+    # 1. Update mode dry-run (no vbmeta_vendor.img -> must succeed without error)
     dry_out = subprocess.check_output(
         [str(REPO_ROOT / "flash_rom.sh"), "--images-dir", str(imgs), "--dry-run", "--mode", "update"],
         text=True,
     )
     cmds = [ln for ln in dry_out.splitlines() if ln.startswith("[DRY-RUN] fastboot ")]
-    assert any("--disable-verity --disable-verification flash vbmeta_a " in c for c in cmds)
+    assert any("fastboot flash vbmeta_a " in c for c in cmds)
     assert any("fastboot flash vbmeta_system_a " in c for c in cmds)
-    assert any("fastboot flash vbmeta_vendor_a " in c for c in cmds)
-    assert not any("--disable-verity" in c and ("vbmeta_system" in c or "vbmeta_vendor" in c) for c in cmds)
+    assert not any("--disable-verity" in c or "--disable-verification" in c for c in cmds)
     assert any("fastboot flash boot_a " in c for c in cmds)
     assert any("fastboot flash vendor_boot_a " in c for c in cmds)
     assert any("fastboot flash dtbo_a " in c for c in cmds)
     assert any("fastboot flash init_boot_a " in c for c in cmds)
     assert any("fastboot flash super " in c for c in cmds)
+
+    # 2. Clean mode dry-run must include BOTH erase userdata and erase metadata
+    clean_out = subprocess.check_output(
+        [str(REPO_ROOT / "flash_rom.sh"), "--images-dir", str(imgs), "--dry-run", "--mode", "clean"],
+        text=True,
+    )
+    clean_cmds = [ln for ln in clean_out.splitlines() if ln.startswith("[DRY-RUN] fastboot ")]
+    assert any("fastboot erase userdata" in c for c in clean_cmds)
+    assert any("fastboot erase metadata" in c for c in clean_cmds)
+
+    # 3. Rescue mode dry-run must restore BOTH init_boot_stock.img and vendor_boot_stock.img
+    rescue_out = subprocess.check_output(
+        [str(REPO_ROOT / "flash_rom.sh"), "--images-dir", str(imgs), "--dry-run", "--rescue-boot"],
+        text=True,
+    )
+    rescue_cmds = [ln for ln in rescue_out.splitlines() if ln.startswith("[DRY-RUN] fastboot ")]
+    assert any("fastboot flash init_boot_a " in c and "init_boot_stock.img" in c for c in rescue_cmds)
+    assert any("fastboot flash vendor_boot_a " in c and "vendor_boot_stock.img" in c for c in rescue_cmds)
+
+    # 4. Gate 4 must abort immediately if any forbidden file is present in images/
+    (imgs / "xbl.img").write_bytes(b"FORBIDDEN")
+    res = subprocess.run(
+        [str(REPO_ROOT / "flash_rom.sh"), "--images-dir", str(imgs), "--dry-run", "--mode", "update"],
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode != 0
+    assert "xbl.img" in (res.stdout + res.stderr)
 
 
 def test_windows_bat_safety_and_wsl_driver():
@@ -1135,6 +1167,8 @@ def test_end_to_end_build_rom_from_extracted_tgz_folder(tmp_path: Path):
     assert "PASS (安全可刷入)" in rep_txt
     assert "u:object_r:rootfs:s0" in rep_txt
     assert "NezhaHooks 已注入" in rep_txt
+    assert (out_dir / "framework_patch_report.txt").is_file()
+    assert "Nezha Framework Hook Patch Report" in rep_txt
 
 
 def test_gemini_shared_context_and_exporter(tmp_path: Path):
@@ -1152,4 +1186,189 @@ def test_gemini_shared_context_and_exporter(tmp_path: Path):
     stxt = sync_out.read_text(encoding="utf-8")
     assert "nezha-rom-kitchen" in stxt
     assert "GEMINI.md" in stxt
+
+
+def test_strip_fstab_avb_preserves_all_other_mount_flags():
+    import selinux_merge as sm
+
+    sample_fstab = (
+        "# SM8850 fstab.qcom\n"
+        "system  /system  erofs  ro  wait,slotselect,avb=vbmeta_system,logical,first_stage_mount\n"
+        "vendor  /vendor  erofs  ro  avb=vbmeta_vendor,wait,slotselect,logical,first_stage_mount\n"
+        "product /product erofs  ro  wait,slotselect,logical,first_stage_mount,avb\n"
+        "odm     /odm     erofs  ro  avb,wait,slotselect,logical,first_stage_mount\n"
+        "/dev/block/by-name/userdata /data f2fs noatime,nosuid,nodev latemount,wait,check,fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0\n"
+    )
+    patched, removed = sm.strip_fstab_avb(sample_fstab)
+    assert removed == 4
+    assert "avb=" not in patched
+    assert ",avb" not in patched
+    assert "avb," not in patched
+    # All critical mount flags MUST be strictly preserved
+    assert "wait,slotselect,logical,first_stage_mount" in patched
+    assert "fileencryption=aes-256-xts:aes-256-cts:v2+inlinecrypt_optimized+wrappedkey_v0" in patched
+    assert patched.startswith("# SM8850 fstab.qcom\n")
+
+
+def test_generate_fs_config_and_meta_preserve_dotfiles_removeprefix(tmp_path: Path):
+    import selinux_merge as sm
+
+    ext_root = tmp_path / "extracted"
+    cfg_dir = ext_root / "config"
+    cfg_dir.mkdir(parents=True)
+    (cfg_dir / "product_file_contexts").write_text("/ u:object_r:system_file:s0\n", encoding="utf-8")
+    (cfg_dir / "product_fs_config").write_text("/ 0 0 0755\n", encoding="utf-8")
+
+    prod_dir = ext_root / "product"
+    (prod_dir / "media").mkdir(parents=True)
+    (prod_dir / ".nomedia").write_text("", encoding="utf-8")
+    (prod_dir / "media" / ".hidden_cfg").write_text("x", encoding="utf-8")
+
+    out_fs = tmp_path / "prod_fs"
+    out_fc = tmp_path / "prod_fc"
+    sm.prepare_partition_erofs_meta(ext_root, "product", prod_dir, out_fs, out_fc)
+
+    fs_txt = out_fs.read_text(encoding="utf-8")
+    fc_txt = out_fc.read_text(encoding="utf-8")
+    assert "/.nomedia 0 0 0644" in fs_txt
+    assert "/media/.hidden_cfg 0 0 0644" in fs_txt
+    assert "/nomedia " not in fs_txt
+    assert "/\\.nomedia u:object_r:system_file:s0" in fc_txt
+    assert "/media/\\.hidden_cfg u:object_r:system_file:s0" in fc_txt
+
+
+def test_gate2_debloat_protected_whitelist_and_global_list():
+    import selinux_merge as sm
+
+    # Protected packages MUST be caught
+    hits = sm.check_protected_packages([
+        "com.facebook.appmanager",
+        "com.android.camera",
+        "com.miui.videoplayer",
+        "com.google.android.setupwizard",
+        "com.xiaomi.finddevice",
+        "com.miui.securitycenter",
+    ])
+    assert hits == [
+        "com.android.camera",
+        "com.google.android.setupwizard",
+        "com.miui.securitycenter",
+        "com.miui.videoplayer",
+        "com.xiaomi.finddevice",
+    ]
+
+    # config/debloat_global.list must NOT contain any removed-from-default or protected packages
+    global_pkgs = sm.resolve_debloat_packages(REPO_ROOT / "config" / "debloat_global.list")
+    assert sm.check_protected_packages(global_pkgs) == []
+    for must_not_debloat in (
+        "com.miui.videoplayer",
+        "com.google.android.apps.safetyhub",
+        "com.google.android.marvin.talkback",
+        "com.android.camera",
+        "com.miui.gallery",
+        "com.google.android.gms",
+    ):
+        assert must_not_debloat not in global_pkgs
+
+
+def test_build_tweaks_prop_slimmed_and_no_gms_spoof():
+    prop_text = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    active_keys = {
+        ln.split("=", 1)[0].strip()
+        for ln in prop_text.splitlines()
+        if ln.strip() and not ln.strip().startswith("#") and "=" in ln
+    }
+    removed_props = {
+        "logcat.live",
+        "net.tcp.buffersize.default",
+        "net.tcp.buffersize.wifi",
+        "ro.surface_flinger.set_touch_timer_ms",
+        "ro.surface_flinger.set_idle_timer_ms",
+        "persist.sys.scrollingcache",
+        "persist.sys.use_16bpp_alpha",
+        "persist.sys.miui_optimization",
+        "ro.build.fingerprint",
+        "ro.product.fingerprint",
+        "ro.boot.verifiedbootstate",
+        "ro.build.tags",
+        "ro.debuggable",
+    }
+    assert active_keys.isdisjoint(removed_props), f"Unexpected props found: {active_keys & removed_props}"
+
+
+def test_verify_release_images_vendor_boot_and_optional_vbmeta_vendor(tmp_path: Path):
+    import struct
+    import selinux_merge as sm
+
+    imgs = tmp_path / "images"
+    imgs.mkdir()
+    # Valid minimal sparse super.img (1 block = 4096 bytes)
+    hdr = struct.pack("<IHHHHIIII", 0xED26FF3A, 1, 0, 28, 12, 4096, 1, 1, 0)
+    (imgs / "super.img").write_bytes(hdr + struct.pack("<HHII", 0xCAC3, 0, 1, 12))
+    (imgs / "vbmeta.img").write_bytes(b"AVB0" + b"\x00" * 60)
+    (imgs / "vbmeta_system.img").write_bytes(b"AVB0" + b"\x00" * 60)
+    # Intentionally omit vbmeta_vendor.img (must pass without error!)
+    (imgs / "boot.img").write_bytes(b"ANDROID!" + b"\x00" * 56)
+    (imgs / "init_boot.img").write_bytes(b"ANDROID!" + b"\x01" * 56)
+    (imgs / "init_boot_stock.img").write_bytes(b"ANDROID!" + b"\x00" * 56)
+    (imgs / "vendor_boot_stock.img").write_bytes(b"VNDRBOOT" + b"stock_fstab_avb")
+    (imgs / "vendor_boot.img").write_bytes(b"VNDRBOOT" + b"patched_fstab__")
+
+    checks = sm.verify_release_images(imgs)
+    assert any("vendor_boot:PATCHED_DIFF_OK" in c for c in checks)
+    assert any("vbmeta.img:OK(AVB0)" in c for c in checks)
+
+    # Identical vendor_boot & vendor_boot_stock MUST fail
+    (imgs / "vendor_boot.img").write_bytes(b"VNDRBOOT" + b"stock_fstab_avb")
+    with pytest.raises(ValueError, match="SHA256 is identical"):
+        sm.verify_release_images(imgs)
+
+    # Bad vendor_boot magic MUST fail
+    (imgs / "vendor_boot.img").write_bytes(b"BADMAGIC" + b"patched_fstab__")
+    with pytest.raises(ValueError, match="VNDRBOOT"):
+        sm.verify_release_images(imgs)
+
+
+def test_patch_framework_transparent_hook_report():
+    summaries = [
+        {
+            "jar": "/tmp/framework.jar",
+            "target_kind": "framework",
+            "patched_dexes": ["classes.dex"],
+            "hooks_injected_as": "classes2.dex",
+            "results": [
+                pf.PatchResult(
+                    "/tmp/ApkSignatureVerifier.smali",
+                    ["ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk"],
+                    ["ApkSignatureVerifier.verify(already patched)"],
+                )
+            ],
+        }
+    ]
+    report = pf.format_hook_report(summaries)
+    assert "[HIT ] ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk" in report
+    assert "[SKIP] ApkSignatureVerifier.verify*" in report
+    assert "[MISS] CrossWindowBlurListeners.isCrossWindowBlurEnabled" in report
+
+
+def test_build_rom_phase1_switches_dry_run(tmp_path: Path):
+    dummy_dir = tmp_path / "rom_dir"
+    dummy_dir.mkdir()
+    out = subprocess.check_output(
+        [
+            str(REPO_ROOT / "build_rom.sh"),
+            "--input", str(dummy_dir),
+            "--no-framework-patch",
+            "--no-debloat",
+            "--fast-build",
+            "--reuse-extracted",
+            "--dry-run",
+        ],
+        text=True,
+    )
+    assert "EROFS Comp      : lz4 (fast-build=1)" in out
+    assert "Reuse Extracted : 1" in out
+    assert "Debloat         : SKIPPED" in out
+    assert "Framework Patch : SKIPPED" in out
+
 

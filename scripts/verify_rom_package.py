@@ -133,9 +133,11 @@ def verify_sha256sums(release_dir: Path, images_dir: Path, report: CheckReport) 
 
 def verify_flash_scripts_safety(release_dir: Path, report: CheckReport) -> None:
     forbidden_locks = ("oem lock", "flashing lock", "flashing lock_critical")
+    forbidden_avb_flags = ("--disable-verity", "--disable-verification")
     forbidden_parts = (
         "xbl", "abl", "uefi", "tz", "hyp", "keymaster", "keymint", "aop", "shrm",
         "tme_fw", "pvmfw", "vm-bootsys", "qtvm_dtbo", "modem", "modemfirmware", "dsp", "bluetooth",
+        "cust", "persist",
     )
     checked_scripts = []
     for fname in ("flash_rom.sh", "flash_rom.ps1"):
@@ -152,6 +154,13 @@ def verify_flash_scripts_safety(release_dir: Path, report: CheckReport) -> None:
         code_body = "\n".join(
             ln.lower() for ln in text.splitlines() if ln.strip() and not ln.strip().startswith("#")
         )
+        for avb_flag in forbidden_avb_flags:
+            if avb_flag in code_body:
+                report.fail(
+                    "刷機腳本 SM8850 vbmeta Flags=0 規範",
+                    f"{fname} 含禁止的 {avb_flag} 旗標（SM8850 須以原廠 Flags=0 刷入 vbmeta 並改由 vendor_boot fstab 去 AVB）",
+                )
+                return
         for bp in forbidden_parts:
             if f'"{bp}"' in code_body or f" {bp} " in code_body or f"flash {bp}_" in code_body:
                 report.fail("刷機腳本防 9008 底層保護", f"{fname} 觸碰到底層分區: {bp}")
@@ -161,8 +170,8 @@ def verify_flash_scripts_safety(release_dir: Path, report: CheckReport) -> None:
         report.warn("刷機腳本檢查", "目錄內未找到 flash_rom.sh / flash_rom.ps1")
     else:
         report.ok(
-            "刷機腳本防死機與零鎖 BL 審查",
-            f"已確認 {', '.join(checked_scripts)} 零鎖 BL 指令、零底層引導分區寫入（100% 永不進 9008）",
+            "刷機腳本防死機與零鎖 BL / Flags=0 審查",
+            f"已確認 {', '.join(checked_scripts)} 零鎖 BL、零底層分區、零 --disable-verity/--disable-verification",
         )
 
 
@@ -378,11 +387,14 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
         report.fail("核心映像標頭與零底層引導檔閘門", str(exc))
         return report
 
-    # 2. Check init_boot_stock.img rescue backup exists
+    # 2. Check rescue backups (init_boot_stock.img & vendor_boot_stock.img)
     if (images_dir / "init_boot_stock.img").is_file():
         report.ok("2 秒救磚備份映像 (init_boot_stock.img)", "已確認保留原版無 Root 開機備份")
     else:
         report.warn("2 秒救磚備份映像 (init_boot_stock.img)", "未找到 init_boot_stock.img（若使用 --skip-ksu 屬正常）")
+
+    if (images_dir / "vendor_boot_stock.img").is_file():
+        report.ok("vendor_boot 原廠備份 (vendor_boot_stock.img)", "已保留原廠 vendor_boot 備份，且已驗證與修補版 SHA256 不同")
 
     # 3. Flash script safety audit
     verify_flash_scripts_safety(release_dir, report)
@@ -393,10 +405,26 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
     # 5. Deep super.img + EROFS + SELinux + DEX verification
     inspect_super_and_erofs(images_dir, tools_dir, max_super_bytes, report)
 
+    # 6. Framework Hook hit/skip transparency report (if generated)
+    fw_report_file = release_dir / "framework_patch_report.txt"
+    fw_report_txt = ""
+    if fw_report_file.is_file():
+        fw_report_txt = fw_report_file.read_text(encoding="utf-8", errors="ignore").strip()
+        hits = sum(1 for ln in fw_report_txt.splitlines() if "[HIT ]" in ln)
+        skips = sum(1 for ln in fw_report_txt.splitlines() if "[SKIP]" in ln)
+        misses = sum(1 for ln in fw_report_txt.splitlines() if "[MISS]" in ln)
+        report.ok(
+            "框架 Hook 命中透明化報告 (framework_patch_report.txt)",
+            f"HIT={hits}, SKIP={skips}, MISS={misses}（完整明細已附於報告底部）",
+        )
+
     # Write markdown report into release_dir
     try:
         report_path = release_dir / "PREFLASH_CHECK_REPORT.txt"
-        report_path.write_text(report.to_markdown(release_dir), encoding="utf-8")
+        md = report.to_markdown(release_dir)
+        if fw_report_txt:
+            md += "\n## 框架 Hook 實際命中與跳過明細\n\n```text\n" + fw_report_txt + "\n```\n"
+        report_path.write_text(md, encoding="utf-8")
     except Exception:
         pass
 

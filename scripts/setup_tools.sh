@@ -256,6 +256,48 @@ install_lp_tools() {
     done
 }
 
+install_magiskboot() {
+    local dest="${TOOLS_DIR}/magiskboot"
+    if [[ "${FORCE_DOWNLOAD}" -eq 0 && -x "${dest}" ]]; then
+        log_ok "magiskboot already installed (${dest})"
+        return 0
+    fi
+    if [[ "${KSUD_ARCH}" != "x86_64" ]]; then
+        log_warn "Prebuilt magiskboot auto-download currently targets x86_64; please install magiskboot manually for ${KSUD_ARCH}."
+        return 0
+    fi
+
+    local url
+    url="$(gh_latest_asset_url "topjohnwu/Magisk" "^Magisk-v[0-9.]+\.apk$")"
+    [[ -z "${url}" ]] && url="https://github.com/topjohnwu/Magisk/releases/download/v28.1/Magisk-v28.1.apk"
+
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "${tmp_dir}"' RETURN
+
+    if download_file "${url}" "${tmp_dir}/Magisk.apk"; then
+        python3 - "${tmp_dir}/Magisk.apk" "${dest}" <<'PYEOF'
+import sys, zipfile
+apk_path, out_path = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk_path, "r") as zf:
+    candidates = [n for n in zf.namelist() if n.endswith("lib/x86_64/libmagiskboot.so")]
+    if not candidates:
+        sys.exit(1)
+    with open(out_path, "wb") as wf:
+        wf.write(zf.read(candidates[0]))
+PYEOF
+        if verify_elf "${dest}"; then
+            chmod +x "${dest}"
+            log_ok "Installed magiskboot -> ${dest}"
+        else
+            rm -f "${dest}"
+            log_warn "Extracted magiskboot failed ELF check; removed."
+        fi
+    else
+        log_warn "Failed to download Magisk APK for magiskboot; install tools/magiskboot manually."
+    fi
+}
+
 if [[ "${INSTALL_APT}" -eq 1 ]]; then
     APT_PKGS=()
     command -v java >/dev/null 2>&1    || APT_PKGS+=(openjdk-21-jre-headless)
@@ -288,6 +330,7 @@ if [[ "${AUTO_INSTALL}" == "1" ]]; then
     install_payload_dumper_go
     install_erofs_tools
     install_lp_tools
+    install_magiskboot
 else
     log_info "Checking installed tools (run with AUTO_INSTALL=1 to auto-download tools/)..."
 fi
@@ -346,4 +389,5 @@ check_cmd adb             "apt install adb"
 check_jar baksmali.jar
 check_jar smali.jar
 check_cmd ksud            "AUTO_INSTALL=1 ./scripts/setup_tools.sh"
+check_cmd magiskboot      "AUTO_INSTALL=1 ./scripts/setup_tools.sh"
 check_cmd payload-dumper-go "AUTO_INSTALL=1 ./scripts/setup_tools.sh"

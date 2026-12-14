@@ -5,13 +5,15 @@
 # Target Device : Xiaomi 17 Ultra (codename: nezha, SM8850)
 # Anti-Hardbrick Guarantees (Fastboot ALWAYS Survives):
 #   1. NEVER locks Bootloader (strictly zero lock commands)
-#   2. NEVER touches Qualcomm bootloader chain (xbl/abl/tz/hyp/uefi/aop/shrm/
-#      devcfg/keymint/keymaster) -> Fastboot mode is 100% untouchable!
-#   3. Verifies SHA256SUMS.txt integrity BEFORE flashing a single byte
-#   4. Writes only slot _a and keeps slot _b untouched as hardware fallback
-#   5. Verifies product == "nezha", unlocked == "yes", and Xiaomi ARB
-#   6. Interactive choice: Keep Data vs Triple Wipe vs 2s Stock Boot Rescue
-#      vs Emergency Slot B Switch
+#   2. NEVER touches Qualcomm bootloader/radio/VM/sensitive chain (xbl/abl/tz/
+#      hyp/uefi/aop/shrm/devcfg/keymint/modem/dsp/bluetooth/pvmfw/cust/persist)
+#   3. Hardcoded 1-to-1 high-level allowlist + SHA256SUMS.txt verification
+#   4. Stock vbmeta Flags=0 (NO --disable-verity/--disable-verification); AVB
+#      is stripped cleanly from vendor_boot fstab while keeping *_stock.img
+#   5. Verifies product == "nezha", unlocked == "yes", ARB, and super capacity
+#   6. Note on Slot B: under shared-super Virtual A/B, Slot B is NOT an
+#      independent fallback OS; real rescue relies on intact Fastboot +
+#      init_boot_stock.img / vendor_boot_stock.img backups.
 # ==============================================================================
 set -euo pipefail
 
@@ -21,8 +23,8 @@ EXPECTED_PRODUCT="nezha"
 
 FLASH_MODE="auto"     # auto (interactive if tty, else update) | update | clean | rescue | switch-b
 USE_STOCK_BOOT=0
-FLASH_SAFE_FW=1       # Only safe kernel/radio partitions (boot/vendor_boot/dtbo/modem/dsp/bluetooth)
 SKIP_SHA_CHECK=0
+AUTO_YES=0
 DRY_RUN=0
 SKIP_REBOOT=0
 FASTBOOT_SERIAL=()
@@ -38,19 +40,20 @@ Usage: ./flash_rom.sh [options]
 
 【防死機三重安全保證】
   1. 全程絕不回鎖 Bootloader（永不鎖 BL）
-  2. 絕不刷寫高通底層引導鏈（永保 Fastboot 模式不進 9008）
-  3. 僅寫入 slot a 保留 slot b 備用槽位 ＋ 刷機前強制 SHA256 校驗
+  2. 絕不刷寫高通底層引導/基頻/VM分區（永保 Fastboot 模式不進 9008）
+  3. 硬編碼 1 對 1 高層白名單 ＋ 刷前 SHA256 校驗 ＋ 原廠 stock 2 秒救磚備份
+     （註：共享 super 架構下 Slot B 非獨立備援系統，真正救磚依賴完好 Fastboot 與 stock 備份）
 
 Options:
   --images-dir <dir>         映像檔目錄 (預設: ./images)
   --mode <update|clean|ask>  update = 保留資料無痛升級（不三清）
-                             clean  = 三清全新安裝（清除 userdata/metadata/cache，需輸入 YES）
+                             clean  = 三清全新安裝（清除 userdata 與 metadata，需輸入 YES）
                              ask    = 互動式現場選擇要不要三清（互動終端預設）
-  --rescue-boot              緊急救磚：僅刷回原版 init_boot_stock.img（2 秒完成，不重刷 super）
-  --switch-slot-b            緊急逃生：切換回備用槽位 slot b 並重啟
+  --rescue-boot              緊急救磚：刷回原版 init_boot_stock.img (+ vendor_boot_stock.img，不三清)
+  --switch-slot-b            進階切換作用中槽位至 slot b
   --stock-boot               刷入完整官改 ROM 但改用原版 init_boot_stock.img（不含 KernelSU）
-  --no-firmware              跳過同步安全核心/無線分區（boot/vendor_boot/dtbo/modem/dsp/bluetooth）
   --skip-sha-check           跳過刷前 SHA256SUMS.txt 校驗
+  -y, --yes                  跳過刷寫前確認提示（非互動自動化用）
   -s, --serial <id>          指定 fastboot 裝置序號
   --no-reboot                刷完後不自動重啟
   --dry-run                  僅顯示即將執行的 fastboot 指令，不實際寫入裝置
@@ -65,8 +68,8 @@ while [[ $# -gt 0 ]]; do
         --rescue-boot)    FLASH_MODE="rescue"; shift ;;
         --switch-slot-b)  FLASH_MODE="switch-b"; shift ;;
         --stock-boot)     USE_STOCK_BOOT=1; shift ;;
-        --no-firmware)    FLASH_SAFE_FW=0; shift ;;
         --skip-sha-check) SKIP_SHA_CHECK=1; shift ;;
+        -y|--yes)         AUTO_YES=1; shift ;;
         -s|--serial)      FASTBOOT_SERIAL=(-s "$2"); shift 2 ;;
         --no-reboot)      SKIP_REBOOT=1; shift ;;
         --dry-run)        DRY_RUN=1; shift ;;
@@ -93,6 +96,25 @@ if [[ "${FLASH_MODE}" != "switch-b" && ! -d "${IMAGES_DIR}" ]]; then
     log_err "找不到映像檔目錄: ${IMAGES_DIR}"
     exit 1
 fi
+
+# Gate 4: Verify images/ directory contains ZERO forbidden low-level/radio/VM/sensitive files
+check_images_allowlist() {
+    local f fname
+    for f in "${IMAGES_DIR}"/*; do
+        [[ ! -f "${f}" ]] && continue
+        fname="$(basename "${f}")"
+        case "${fname}" in
+            vbmeta.img|vbmeta_system.img|vbmeta_vendor.img|boot.img|vendor_boot.img|vendor_boot_stock.img|dtbo.img|init_boot.img|init_boot_stock.img|super.img)
+                ;;
+            *)
+                log_err "Gate 4 安全中止！映像目錄混入非高層白名單檔案: ${fname}"
+                log_err "為杜絕 9008 死機，拒絕執行刷寫！請移除此檔案並重新檢查刷機包。"
+                exit 1
+                ;;
+        esac
+    done
+    log_ok "Gate 4: 映像目錄高層白名單複核通過（零底層/基頻/敏感禁區檔案）。"
+}
 
 fb() {
     if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -136,8 +158,9 @@ verify_checksums() {
 log_info "=============================================================="
 log_info " 小米 17 Ultra (nezha) 方案 B 防死機安全線刷工具"
 log_info " 【保險 1】全程絕不回鎖 Bootloader（永不鎖 BL）"
-log_info " 【保險 2】絕不刷寫高通底層引導鏈（永保 Fastboot 不進 9008）"
-log_info " 【保險 3】單槽寫入 slot a 保留 slot b ＋ 刷前 SHA256 校驗"
+log_info " 【保險 2】絕不刷寫高通底層引導/基頻分區（永保 Fastboot 不進 9008）"
+log_info " 【保險 3】1 對 1 高層白名單 ＋ 刷前 SHA256 校驗 ＋ 原廠 stock 備份"
+log_info " 【保險 4】vbmeta 維持原廠 Flags=0（一般 flash，無停用驗證旗標）"
 log_info "=============================================================="
 
 # ==============================================================================
@@ -248,19 +271,28 @@ if [[ "${FLASH_MODE}" == "switch-b" ]]; then
 fi
 
 if [[ "${FLASH_MODE}" == "rescue" ]]; then
+    check_images_allowlist
     STOCK_BOOT_IMG="${IMAGES_DIR}/init_boot_stock.img"
+    STOCK_VBOOT_IMG="${IMAGES_DIR}/vendor_boot_stock.img"
     if [[ ! -f "${STOCK_BOOT_IMG}" ]]; then
         log_err "找不到原版備份映像檔: ${STOCK_BOOT_IMG}"
         exit 1
     fi
-    verify_checksums "init_boot_stock.img"
-    log_info "[緊急救磚] 刷回原版 init_boot_stock.img 至 slot a（不清資料、不鎖 BL）..."
+    verify_checksums "init_boot_stock.img" "vendor_boot_stock.img"
+    log_info "[緊急救磚] 刷回原版 init_boot_stock.img -> init_boot_a（不清資料、不鎖 BL）..."
     fb flash init_boot_a "${STOCK_BOOT_IMG}"
+    if [[ -f "${STOCK_VBOOT_IMG}" ]]; then
+        log_info "[緊急救磚] 同時刷回原版 vendor_boot_stock.img -> vendor_boot_a（不清資料、不鎖 BL）..."
+        fb flash vendor_boot_a "${STOCK_VBOOT_IMG}"
+    fi
     fb set_active a || true
     log_ok "已恢復原版無 Root 開機映像！"
     [[ "${SKIP_REBOOT}" -eq 0 ]] && fb reboot
     exit 0
 fi
+
+# Gate 4: Strictly verify images/ contains ONLY high-level allowlist files before doing anything
+check_images_allowlist
 
 SUPER_IMG="${IMAGES_DIR}/super.img"
 if [[ "${USE_STOCK_BOOT}" -eq 1 ]]; then
@@ -371,49 +403,54 @@ resolve_fb_target() {
     echo ""
 }
 
+# Gate 4: Build hardcoded 1-to-1 flash plan (source filename -> exact target partition & slot)
+PLAN_SRCS=()
+PLAN_TARGETS=()
+for part in vbmeta vbmeta_system vbmeta_vendor boot vendor_boot dtbo; do
+    img="${IMAGES_DIR}/${part}.img"
+    if [[ -f "${img}" ]]; then
+        t="$(resolve_fb_target "${part}")"
+        [[ -z "${t}" ]] && t="${part}_a"
+        PLAN_SRCS+=("${part}.img")
+        PLAN_TARGETS+=("${t}")
+    fi
+done
+PLAN_SRCS+=("${INIT_BOOT_NAME}")
+PLAN_TARGETS+=("init_boot_a")
+PLAN_SRCS+=("super.img")
+PLAN_TARGETS+=("super")
+
+echo ""
+log_info "================ [Gate 4] 刷寫前 1 對 1 分區明細確認 ================"
+for idx in "${!PLAN_SRCS[@]}"; do
+    printf '  [%d] %-24s -> %s\n' "$((idx + 1))" "${PLAN_SRCS[${idx}]}" "${PLAN_TARGETS[${idx}]}"
+done
+log_info "  - vbmeta 刷寫模式 : 原廠 Flags=0（一般 flash，無停用旗標）"
+log_info "  - 清除資料模式    : $([[ "${FLASH_MODE}" == "clean" ]] && echo "三清 (erase userdata + erase metadata)" || echo "保留資料無痛升級")"
+log_info "  - Bootloader 狀態 : 維持解鎖（絕不鎖 BL · 絕不動高通底層）"
+log_info "====================================================================="
+if [[ "${DRY_RUN}" -eq 0 && "${AUTO_YES}" -eq 0 && -t 0 && "${FLASH_MODE}" != "clean" ]]; then
+    read -r -p "確認以上 1 對 1 刷寫清單無誤？按 Enter 開始寫入，或輸入 N 取消: " go_ans
+    if [[ "${go_ans}" =~ ^[Nn]$ ]]; then
+        log_info "使用者取消刷機，未對手機進行任何變更。"
+        exit 0
+    fi
+fi
+
 # 預先啟用 slot a（清除任何殘留 slot-unbootable:a 標記）
 log_info "預先啟用 slot a 並重置開機重試計數..."
 fb set_active a || true
 
 # ==============================================================================
-# Step 3: Flash vbmeta on slot a ONLY (AVB disable flags on top-level vbmeta only)
+# Step 3-5: Execute 1-to-1 Allowlist Plan (plain flash for all vbmeta* Flags=0)
 # ==============================================================================
-for part in vbmeta vbmeta_system vbmeta_vendor; do
-    img="${IMAGES_DIR}/${part}.img"
-    if [[ -f "${img}" ]]; then
-        target_part="$(resolve_fb_target "${part}")"
-        [[ -z "${target_part}" ]] && target_part="${part}_a"
-        if [[ "${part}" == "vbmeta" ]]; then
-            log_info "停用 AVB 驗證並刷入 ${target_part}（保留備用槽位不動）..."
-            fb --disable-verity --disable-verification flash "${target_part}" "${img}"
-        else
-            log_info "刷入 ${target_part}（保留備用槽位不動）..."
-            fb flash "${target_part}" "${img}"
-        fi
-    fi
+for idx in "${!PLAN_SRCS[@]}"; do
+    src_name="${PLAN_SRCS[${idx}]}"
+    target_part="${PLAN_TARGETS[${idx}]}"
+    log_info "刷入 ${src_name} -> ${target_part}..."
+    fb flash "${target_part}" "${IMAGES_DIR}/${src_name}"
 done
 
-# ==============================================================================
-# Step 4: Flash high-level kernel partitions (boot/vendor_boot/dtbo) & init_boot to slot a
-# ==============================================================================
-for kpart in boot vendor_boot dtbo; do
-    kimg="${IMAGES_DIR}/${kpart}.img"
-    if [[ -f "${kimg}" ]]; then
-        ktarget="$(resolve_fb_target "${kpart}")"
-        [[ -z "${ktarget}" ]] && ktarget="${kpart}_a"
-        log_info "對齊高層核心分區 ${ktarget}..."
-        fb flash "${ktarget}" "${kimg}"
-    fi
-done
-
-log_info "刷入 init_boot (${INIT_BOOT_NAME}) 至 slot a..."
-fb flash init_boot_a "${INIT_BOOT_IMG}"
-
-# ==============================================================================
-# Step 5: Flash Dynamic super.img & Activate Slot A
-# ==============================================================================
-log_info "刷入動態分區 super.img（檔案較大，請勿拔除 USB 線）..."
-fb flash super "${SUPER_IMG}"
 log_info "確認作用中槽位為 a..."
 fb set_active a || true
 

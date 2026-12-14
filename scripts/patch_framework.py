@@ -901,6 +901,62 @@ def patch_jar(
 # ==============================================================================
 
 
+EXPECTED_HOOK_TARGETS: Dict[str, List[Tuple[str, str]]] = {
+    "framework": [
+        ("ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk", "ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk"),
+        ("ApkSignatureVerifier.verify*", "ApkSignatureVerifier.verify"),
+        ("SigningDetails.checkCapability/hasAncestorOrSelf/signaturesMatchExactly", "SigningDetails."),
+        ("CrossWindowBlurListeners.isCrossWindowBlurEnabled", "CrossWindowBlurListeners.isCrossWindowBlurEnabled"),
+    ],
+    "services": [
+        ("WindowState.isSecureLocked (FLAG_SECURE)", "WindowState.isSecureLocked"),
+        ("MiuiFreeForm.getMaxMiuiFreeFormStackCount*", "getMaxMiuiFreeFormStackCount"),
+        ("PackageManager.checkDowngrade", "checkDowngrade"),
+        ("PackageManager.verifySignatures", "verifySignatures"),
+        ("PackageManager.compareSignatures*", "compareSignatures"),
+    ],
+}
+
+
+def format_hook_report(summaries: List[Dict[str, object]]) -> str:
+    """Format an explicit, human-readable per-target hook hit/skip report (no silent skips)."""
+    lines: List[str] = ["=== Nezha Framework Hook Patch Report ==="]
+    for s in summaries:
+        kind = str(s.get("target_kind", "unknown"))
+        jar_name = Path(str(s.get("jar", ""))).name
+        patched_dexes = s.get("patched_dexes") or []
+        hooks_as = s.get("hooks_injected_as")
+        results: List[PatchResult] = list(s.get("results") or [])
+
+        all_applied: List[str] = []
+        all_skipped: List[str] = []
+        for r in results:
+            all_applied.extend(r.patches_applied)
+            all_skipped.extend(r.already_patched)
+
+        lines.append(
+            f"[{kind}] jar={jar_name} patched_dexes={patched_dexes} hooks_dex={hooks_as or 'none'}"
+        )
+        for label, needle in EXPECTED_HOOK_TARGETS.get(kind, []):
+            matched_applied = [p for p in all_applied if needle in p]
+            matched_skipped = [p for p in all_skipped if needle in p]
+            if matched_applied:
+                lines.append(f"  [HIT ] {label} -> applied={matched_applied}")
+            elif matched_skipped:
+                lines.append(f"  [SKIP] {label} -> skipped={matched_skipped}")
+            else:
+                lines.append(f"  [MISS] {label} -> NOT FOUND in {jar_name}")
+
+        if results:
+            lines.append("  Detail by smali file:")
+            for r in results:
+                rel_name = Path(r.file_path).name
+                lines.append(
+                    f"    - {rel_name}: applied={r.patches_applied} skipped={r.already_patched}"
+                )
+    return "\n".join(lines) + "\n"
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     repo_root = Path(__file__).resolve().parent.parent
     parser = argparse.ArgumentParser(
@@ -943,6 +999,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip clearing old oat/vdex/art caches under --system-root.",
     )
+    parser.add_argument(
+        "--report-out",
+        type=Path,
+        help="Optional output path to write the explicit per-target hook hit/skip report.",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="Enable verbose debug logging")
     return parser
 
@@ -979,6 +1040,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     baksmali_jar = args.baksmali_jar or (args.tools_dir / "baksmali.jar")
     smali_jar = args.smali_jar or (args.tools_dir / "smali.jar")
 
+    summaries: List[Dict[str, object]] = []
+
     if framework_jar is not None:
         LOG.info("Patching framework.jar: %s", framework_jar)
         fw_summary = patch_jar(
@@ -989,6 +1052,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hooks_dex=args.hooks_dex,
             api_level=args.api_level,
         )
+        summaries.append(fw_summary)
         LOG.info(
             "framework.jar done: patched_dexes=%s hooks_injected=%s targets=%d",
             fw_summary["patched_dexes"],
@@ -1007,12 +1071,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hooks_dex=inject_in_services,
             api_level=args.api_level,
         )
+        summaries.append(svc_summary)
         LOG.info(
             "services.jar done: patched_dexes=%s hooks_injected=%s targets=%d",
             svc_summary["patched_dexes"],
             svc_summary["hooks_injected_as"],
             len(svc_summary["results"]),
         )
+
+    report_text = format_hook_report(summaries)
+    for rline in report_text.rstrip().splitlines():
+        LOG.info("%s", rline)
+    if args.report_out is not None:
+        args.report_out.parent.mkdir(parents=True, exist_ok=True)
+        args.report_out.write_text(report_text, encoding="utf-8")
+        LOG.info("Wrote framework hook report: %s", args.report_out)
 
     if args.system_root is not None and not args.no_clean_oat:
         removed = clean_art_caches(args.system_root)

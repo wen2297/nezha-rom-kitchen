@@ -79,12 +79,13 @@ nezha-rom-kitchen/
 ### Windows 一鍵懶人版（含刷前深度體檢 + 零 9008 防死機）
 
 1. 下載本倉庫並解壓縮（或 `git clone`）。
-2. 將小米 17 Ultra (`nezha`) 已解壓的官方線刷資料夾（含 `images\super.img`）、`.tgz` 線刷包或 `.zip` 卡刷包放入 `input\` 資料夾，雙擊 **`OneClick_Build_Nezha.bat`**。
-3. 建置完成後，**先不用插手機**，直接雙擊 **`Check_ROM_Before_Flash.bat`**（或輸出資料夾內的同名檔案）：
-   - 自動在電腦端拆開 `super.img`，驗證 `fsck.erofs`、`system_a` 根目錄 SELinux `u:object_r:rootfs:s0`、`framework.jar`/`services.jar` DEX v040 標頭與 `NezhaHooks`、全映像 `SHA256SUMS.txt`，並確認 **0 顆底層引導檔、0 條鎖 BL 指令**，產出 `PREFLASH_CHECK_REPORT.txt` 全綠燈報告。
-4. **安全線刷黃金順序**：
+2. **建議優先使用官方完整線刷包 `.tgz`（或已解壓的官方線刷資料夾，含 `images\super.img`）**，放入 `input\` 資料夾後雙擊 **`OneClick_Build_Nezha.bat`**（亦相容 `.zip` 卡刷包與 `payload.bin`）。
+3. 建置完成後，**先不用插手機**，直接雙擊 **`Check_ROM_Before_Flash.bat`**（第 3 關刷前深度體檢）：
+   - 自動在電腦端拆開 `super.img`，驗證 `fsck.erofs`、`system_a` 根目錄 SELinux `u:object_r:rootfs:s0`、`framework.jar`/`services.jar` DEX v040 標頭與 `NezhaHooks` 命中明細、`vendor_boot.img` / `vendor_boot_stock.img` (`VNDRBOOT` + SHA256 差異)、全映像 `SHA256SUMS.txt`，並確認 **0 顆底層引導/基頻檔、0 條鎖 BL 指令、0 條 `--disable-verity/--disable-verification`**，產出 `PREFLASH_CHECK_REPORT.txt` 全綠燈報告。
+4. **安全線刷黃金順序（第 4 關）**：
    - 若手機目前為不同地區或舊版底包（例如陸版切台版/國際版），請先執行小米官方線刷包內的 `flash_all.bat`（**切勿點 `flash_all_lock.bat`**）將原廠 SM8850 底層韌體對齊並開機一次。
-   - 手機進入 Fastboot 後雙擊 **`flash_rom.bat`**：僅安全寫入 `vbmeta*`（停用 AVB）、`init_boot_a`（KernelSU）與 `super` 三顆純系統分區（**永不觸碰 `xbl`/`abl`/`tz`/`hyp` 等底層引導鏈，100% 永不進 9008、永不鎖 BL**）。
+   - 手機進入 Fastboot 後雙擊 **`flash_rom.bat`**：採硬編碼 **1 對 1 高層白名單**，以原廠 `Flags=0` 刷入 `vbmeta` / `vbmeta_system`（`vbmeta_vendor` 選配），並對齊寫入 `boot_a`、`vendor_boot_a`（已去除 fstab AVB）、`dtbo_a`、`init_boot_a` 與 `super`（**永不觸碰 `xbl`/`abl`/`tz`/`hyp`/`modem`/`cust`/`persist` 等底層與禁區，100% 永不進 9008、永不鎖 BL**）。
+   - **救磚說明**：在共享 `super` 的 Virtual A/B 架構下，Slot B 並非獨立備援系統；若需救磚，可隨時進入完好的 Fastboot 選擇模式 `[3]` 刷回 `init_boot_stock.img` 與 `vendor_boot_stock.img`（不清資料、不鎖 BL）。
 5. 首次開機後雙擊 **`install_ksu_modules.bat`** 依序安裝 `ZygiskNext/ReZygisk` → `Integrity-Box` → `nezha_upgrade_cleaner.sh` 無痛升級守護腳本。
 
 ### 與 Gemini 雙 AI 聯動共用本專案 (`GEMINI.md` / `Sync_With_Gemini.bat`)

@@ -8,6 +8,7 @@ Dynamic Super Size Reader, and Xiaomi ARB Helper.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,96 @@ import sys
 import zipfile
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Set, Tuple
+
+# Gate 2: Hardcoded core protected packages that must NEVER be physically removed during debloat
+CORE_PROTECTED_PACKAGES = frozenset({
+    # Stock camera, gallery, media editor, video player
+    "com.android.camera",
+    "com.miui.gallery",
+    "com.miui.mediaeditor",
+    "com.miui.videoplayer",
+    # Google SetupWizard & cloud restore
+    "com.google.android.setupwizard",
+    "com.android.provision",
+    "com.google.android.gms.backup",
+    "com.google.android.apps.restore",
+    "com.google.android.backuptransport",
+    # GMS / Play Store / Google Wallet
+    "com.google.android.gms",
+    "com.android.vending",
+    "com.google.android.gsf",
+    "com.google.android.gsf.login",
+    "com.google.android.apps.walletnfcrel",
+    "com.google.android.partnersetup",
+    # Xiaomi Find Device, Security Center, Guard, Account, Powerkeeper, Launcher
+    "com.xiaomi.finddevice",
+    "com.miui.securitycenter",
+    "com.miui.guardprovider",
+    "com.xiaomi.account",
+    "com.miui.powerkeeper",
+    "com.miui.home",
+})
+
+
+def check_protected_packages(packages: Iterable[str]) -> List[str]:
+    """Return sorted list of any packages that collide with CORE_PROTECTED_PACKAGES."""
+    hits = sorted({p.strip() for p in packages if p.strip() in CORE_PROTECTED_PACKAGES})
+    return hits
+
+
+def strip_fstab_avb(text: str) -> Tuple[str, int]:
+    """
+    Remove ONLY AVB mount flags (`avb` and `avb=...`) from Android fstab fs_mgr_flags
+    (column 5), strictly preserving `slotselect`, `logical`, `first_stage_mount`,
+    `fileencryption=...`, and all other options.
+    Returns (patched_text, removed_flag_count).
+    """
+    out_lines: List[str] = []
+    removed_count = 0
+
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip()
+        if not stripped or stripped.startswith("#"):
+            out_lines.append(line)
+            continue
+
+        # Preserve trailing newline
+        eol = ""
+        body = line
+        if body.endswith("\r\n"):
+            eol = "\r\n"
+            body = body[:-2]
+        elif body.endswith("\n"):
+            eol = "\n"
+            body = body[:-1]
+
+        # Split while preserving exact whitespace separators
+        parts = re.split(r"(\s+)", body)
+        # Non-whitespace token indices: 0=src, 1=mnt, 2=type, 3=mnt_flags, 4=fs_mgr_flags
+        token_indices = [idx for idx, tok in enumerate(parts) if tok and not tok.isspace()]
+        if len(token_indices) < 5:
+            out_lines.append(line)
+            continue
+
+        fs_mgr_idx = token_indices[4]
+        raw_flags = parts[fs_mgr_idx]
+        flag_list = raw_flags.split(",")
+        kept_flags: List[str] = []
+        line_removed = 0
+        for flag in flag_list:
+            if flag == "avb" or flag.startswith("avb="):
+                line_removed += 1
+            else:
+                kept_flags.append(flag)
+
+        if line_removed > 0:
+            removed_count += line_removed
+            parts[fs_mgr_idx] = ",".join(kept_flags) if kept_flags else "defaults"
+            out_lines.append("".join(parts) + eol)
+        else:
+            out_lines.append(line)
+
+    return "".join(out_lines), removed_count
 
 # Default mount-prefixed contexts appended when falling back to plat_file_contexts
 NEZHA_EXTRA_CONTEXTS = [
@@ -205,7 +296,7 @@ def generate_fs_config(
 
         for name in dirnames:
             p = Path(dirpath) / name
-            rel = (rel_dir / name).as_posix().lstrip("./")
+            rel = (rel_dir / name).as_posix().removeprefix("./")
             prefixed = rel if part == "system" else f"{part}/{rel}"
             stock_attrs = stock_map.get(rel) or stock_map.get(prefixed)
             attrs = stock_attrs if stock_attrs is not None else _default_fs_attrs(p, rel, is_dir=True)
@@ -214,7 +305,7 @@ def generate_fs_config(
 
         for name in filenames:
             p = Path(dirpath) / name
-            rel = (rel_dir / name).as_posix().lstrip("./")
+            rel = (rel_dir / name).as_posix().removeprefix("./")
             prefixed = rel if part == "system" else f"{part}/{rel}"
             stock_attrs = stock_map.get(rel) or stock_map.get(prefixed)
             attrs = stock_attrs if stock_attrs is not None else _default_fs_attrs(p, rel, is_dir=False)
@@ -295,7 +386,7 @@ def prepare_partition_erofs_meta(
             filenames.sort()
             rel_dir = Path(dirpath).relative_to(part_root)
             for name in list(dirnames) + list(filenames):
-                rel = (rel_dir / name).as_posix().lstrip("./")
+                rel = (rel_dir / name).as_posix().removeprefix("./")
                 unpref_path = f"/{rel}"
                 esc_tok = escape_fc_path(unpref_path)
                 if unpref_path not in covered_paths and esc_tok not in covered_tokens:
@@ -546,27 +637,47 @@ def inspect_recovery_zip(zip_path: Path) -> Dict[str, str]:
     return info
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as rf:
+        for chunk in iter(lambda: rf.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def verify_release_images(images_dir: Path, max_super_bytes: int = 15300820992) -> List[str]:
     """
     Pre-release binary sanity check on generated out/images/*.img:
+      - Ensures ZERO Qualcomm bootloader/EDL/radio/VM/sensitive files exist in out/images/
       - super.img: valid Android sparse header (0xED26FF3A) and logical size <= max_super_bytes
-      - vbmeta*.img: valid AVB0 magic header
+      - vbmeta*.img: valid AVB0 magic header (vbmeta_vendor.img is optional)
       - init_boot*.img / boot.img: valid ANDROID! boot image magic header
-      - Ensures ZERO Qualcomm bootloader/EDL files (xbl/abl/tz/hyp/uefi/etc.) exist in out/images/
+      - vendor_boot*.img: valid VNDRBOOT magic header, and SHA256(vendor_boot.img) != SHA256(vendor_boot_stock.img)
     """
     checks: List[str] = []
     forbidden_stems = {
-        "xbl", "xbl_config", "xbl_ac_config", "xbl_ramdump", "xbl_sc",
-        "abl", "uefi", "uefisecapp", "tz", "tz_ac_config", "tz_qti_config",
-        "hyp", "hyp_ac_config", "keymaster", "keymint", "aop", "aop_config",
+        "xbl", "xbl_config", "xbl_ac_config", "xbl_ramdump", "xbl_sc", "xbl_sc_test_mode",
+        "abl", "uefi", "uefisecapp", "uefi_sec", "tz", "tz_ac_config", "tz_qti_config",
+        "hyp", "hyp_ac_config", "keymaster", "keymint", "aop", "aop_config", "aop_devcfg",
         "shrm", "devcfg", "tme_fw", "tme_config", "tme_seq_patch",
         "cpucp", "cpucp_dtb", "soccp", "soccp_dcd", "soccp_debug",
-        "userdata", "persist", "vm-persist", "misc",
+        "modem", "modemfirmware", "modem-fw", "non-hlos", "dsp", "dspso", "bluetooth", "btfm",
+        "pvmfw", "vm-bootsys", "qtvm_dtbo", "qtvm-dtbo",
+        "cust", "userdata", "persist", "vm-persist", "misc",
     }
+    forbidden_prefixes = (
+        "xbl", "tz_", "hyp_", "tme_", "aop_", "cpucp", "soccp",
+        "modem", "gpt_", "rawprogram", "patch", "prog_firehose",
+    )
     for f in sorted(images_dir.iterdir()):
         if not f.is_file():
             continue
-        if f.stem.lower() in forbidden_stems or f.suffix.lower() in (".elf", ".mbn"):
+        stem_l = f.stem.lower()
+        if (
+            stem_l in forbidden_stems
+            or any(stem_l.startswith(pfx) for pfx in forbidden_prefixes)
+            or f.suffix.lower() in (".elf", ".mbn")
+        ):
             raise ValueError(f"SAFETY ABORT: Forbidden low-level/sensitive file in release images: {f.name}")
 
     super_img = images_dir / "super.img"
@@ -599,6 +710,18 @@ def verify_release_images(images_dir: Path, max_super_bytes: int = 15300820992) 
             if bp.read_bytes()[:8] != b"ANDROID!":
                 raise ValueError(f"{boot_name} does not start with ANDROID! magic!")
             checks.append(f"{boot_name}:OK(ANDROID!)")
+
+    vb_patched = images_dir / "vendor_boot.img"
+    vb_stock = images_dir / "vendor_boot_stock.img"
+    for vboot_name, vboot_p in (("vendor_boot.img", vb_patched), ("vendor_boot_stock.img", vb_stock)):
+        if vboot_p.is_file():
+            if vboot_p.read_bytes()[:8] != b"VNDRBOOT":
+                raise ValueError(f"{vboot_name} does not start with VNDRBOOT magic!")
+            checks.append(f"{vboot_name}:OK(VNDRBOOT)")
+    if vb_patched.is_file() and vb_stock.is_file():
+        if _sha256_file(vb_patched) == _sha256_file(vb_stock):
+            raise ValueError("vendor_boot.img SHA256 is identical to vendor_boot_stock.img (AVB fstab patch not applied!)")
+        checks.append("vendor_boot:PATCHED_DIFF_OK")
 
     return checks
 
@@ -644,6 +767,12 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     p_deb.add_argument("--base", type=Path, required=True)
     p_deb.add_argument("--custom-debloat", type=Path)
     p_deb.add_argument("--custom-keep", type=Path)
+
+    p_chk = sub.add_parser("check-debloat-safe", help="Gate 2: fail if any planned package is in CORE_PROTECTED_PACKAGES")
+    p_chk.add_argument("--packages-file", type=Path, required=True)
+
+    p_fstab = sub.add_parser("strip-fstab-avb", help="Strip ONLY avb / avb=* flags from an Android fstab file in-place")
+    p_fstab.add_argument("--file", type=Path, required=True)
 
     p_arb = sub.add_parser("extract-anti", help="Print Xiaomi CURRENT_ANTI_VER if present")
     p_arb.add_argument("--raw-rom-dir", type=Path, required=True)
@@ -704,6 +833,23 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
         pkgs = resolve_debloat_packages(args.base, args.custom_debloat, args.custom_keep)
         for p in pkgs:
             print(p)
+        return 0
+
+    if args.cmd == "check-debloat-safe":
+        pkgs = _read_pkg_list(args.packages_file)
+        hits = check_protected_packages(pkgs)
+        if hits:
+            print(f"PROTECTED_HITS={','.join(hits)}", file=sys.stderr)
+            return 2
+        print("PROTECTED_HITS=NONE")
+        return 0
+
+    if args.cmd == "strip-fstab-avb":
+        raw_txt = args.file.read_text(encoding="utf-8", errors="ignore")
+        patched_txt, count = strip_fstab_avb(raw_txt)
+        if count > 0:
+            args.file.write_text(patched_txt, encoding="utf-8")
+        print(f"removed_avb_flags={count}")
         return 0
 
     if args.cmd == "extract-anti":
