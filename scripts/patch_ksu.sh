@@ -261,7 +261,10 @@ if [[ -n "${LKM_KO}" ]]; then
 fi
 
 if [[ -n "${MAGISKBOOT_BIN}" && -x "${MAGISKBOOT_BIN}" ]]; then
-    KSUD_ARGS+=(--magiskboot "${MAGISKBOOT_BIN}")
+    export PATH="$(dirname "${MAGISKBOOT_BIN}"):${PATH}"
+    if "${KSUD_BIN}" boot-patch --help 2>&1 | grep -q -- "--magiskboot"; then
+        KSUD_ARGS+=(--magiskboot "${MAGISKBOOT_BIN}")
+    fi
 fi
 
 log_info "Running KernelSU LKM patch: ${KSUD_BIN} ${KSUD_ARGS[*]}"
