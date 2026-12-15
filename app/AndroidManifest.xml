@@ -1,25 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nezha.control"
-    android:versionCode="120"
-    android:versionName="1.2.0">
+    android:versionCode="200"
+    android:versionName="2.0.0">
 
     <uses-sdk
         android:minSdkVersion="34"
         android:targetSdkVersion="35" />
 
-    <!-- Privileged & System Settings Permissions -->
-    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
-    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
-    <uses-permission android:name="android.permission.CHANGE_CONFIGURATION" />
-    <uses-permission android:name="android.permission.REBOOT" />
-    <uses-permission android:name="android.permission.CHANGE_COMPONENT_ENABLED_STATE" />
-    <uses-permission android:name="android.permission.INTERACT_ACROSS_USERS_FULL" />
-    <uses-permission android:name="android.permission.SET_PROCESS_LIMIT" />
-    <uses-permission android:name="android.permission.READ_DEVICE_CONFIG" />
-    <uses-permission android:name="android.permission.WRITE_DEVICE_CONFIG" />
-
-    <!-- Overlay & Package Inspection -->
+    <!-- Normal system app permissions (zero privapp-permissions dependency; privileged ops run via KernelSU su) -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -31,7 +22,8 @@
         android:icon="@drawable/ic_nezha_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Theme.NezhaControl">
+        android:theme="@style/Theme.NezhaControl"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"
@@ -49,6 +41,11 @@
             android:label="@string/title_screenshot_app_list" />
 
         <activity
+            android:name=".TargetListActivity"
+            android:exported="false"
+            android:label="管理 target.txt 清單" />
+
+        <activity
             android:name=".DebloatManagerActivity"
             android:exported="false"
             android:label="@string/title_debloat_manager" />
@@ -57,6 +54,15 @@
             android:name=".KsuModulesActivity"
             android:exported="false"
             android:label="@string/title_ksu_modules" />
+
+        <receiver
+            android:name=".BatteryWatchdogReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <service
             android:name=".RefreshRateOverlayService"

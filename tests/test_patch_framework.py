@@ -492,22 +492,22 @@ def test_patch_jar_injects_hooks_dex_and_patches_smali(tmp_path: Path, monkeypat
     assert summary2["hooks_injected_as"] is None
 
 
-def test_prebuilt_nezha_control_apk_and_privapp_xml():
+def test_prebuilt_nezha_control_system_app_apk():
     apk_path = REPO_ROOT / "extras" / "apks" / "NezhaControl.apk"
-    xml_path = REPO_ROOT / "extras" / "permissions" / "privapp-permissions-nezha.xml"
     assert apk_path.is_file(), "extras/apks/NezhaControl.apk must be prebuilt"
-    assert xml_path.is_file(), "privapp-permissions-nezha.xml must exist"
 
-    xml_text = xml_path.read_text(encoding="utf-8")
-    assert 'package="com.nezha.control"' in xml_text
-    assert "android.permission.WRITE_SECURE_SETTINGS" in xml_text
-    assert "android.permission.REBOOT" in xml_text
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "WRITE_SECURE_SETTINGS" not in manifest_txt, "Normal system app must not require privapp WRITE_SECURE_SETTINGS"
+    assert "android.permission.REBOOT" not in manifest_txt, "Normal system app must not require privapp REBOOT"
+    assert "BatteryWatchdogReceiver" in manifest_txt
+    assert "TargetListActivity" in manifest_txt
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
+        assert "versionName='2.0.0'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -526,7 +526,7 @@ def test_merge_stock_selinux_file_contexts(tmp_path: Path):
         encoding="utf-8",
     )
     sys_ext.write_text(
-        "/system_ext/priv-app(/.*)? u:object_r:system_file:s0\n",
+        "/system_ext/app(/.*)? u:object_r:system_file:s0\n",
         encoding="utf-8",
     )
 
@@ -537,7 +537,7 @@ def test_merge_stock_selinux_file_contexts(tmp_path: Path):
     assert count >= 5
     assert "/system/bin/init u:object_r:init_exec:s0" in text
     assert "/system/bin/vold u:object_r:vold_exec:s0" in text
-    assert "/system_ext/priv-app/NezhaControl(/.*)? u:object_r:system_file:s0" in text
+    assert "/system_ext/app/NezhaControl(/.*)? u:object_r:system_file:s0" in text
 
 
 def test_generate_fs_config_for_non_system_partition_and_symlinks(tmp_path: Path):
@@ -1200,9 +1200,10 @@ def test_end_to_end_build_rom_from_extracted_tgz_folder(tmp_path: Path):
                     tmp_d.write_bytes(dbytes)
                     subprocess.check_call([str(dexdump), "-f", str(tmp_d)], stdout=subprocess.DEVNULL)
 
-    # Verify NezhaControl.apk injected into system_ext_a & FBAppManager removed from product_a & tweaks applied
-    assert (verify_ext / "system_ext_a" / "priv-app" / "NezhaControl" / "NezhaControl.apk").is_file()
-    assert (verify_ext / "system_ext_a" / "etc" / "permissions" / "privapp-permissions-nezha.xml").is_file()
+    # Verify NezhaControl.apk injected as normal system app into system_ext_a (zero privapp-permissions dependency) & FBAppManager removed from product_a & tweaks applied
+    assert (verify_ext / "system_ext_a" / "app" / "NezhaControl" / "NezhaControl.apk").is_file()
+    assert not (verify_ext / "system_ext_a" / "etc" / "permissions" / "privapp-permissions-nezha.xml").exists()
+    assert "Preinstalled (system app)" in (out_dir / "BUILD_INFO.txt").read_text(encoding="utf-8")
     assert not (verify_ext / "product_a" / "app" / "FBAppManager").exists()
     prod_prop = (verify_ext / "product_a" / "etc" / "build.prop").read_text(encoding="utf-8")
     assert "ro.nezha.rom.edition=PlanB-CustomStock" in prod_prop
@@ -1641,5 +1642,64 @@ def test_build_rom_phase1_switches_dry_run(tmp_path: Path):
     assert "Reuse Extracted : 1" in out
     assert "Debloat         : SKIPPED" in out
     assert "Framework Patch : SKIPPED" in out
+
+
+def test_flash_rom_sh_verify_binary_headers_no_full_read_bytes():
+    """Prevent WSL OOM on 10-14 GB super.img: verify_binary_headers must NEVER call p.read_bytes()."""
+    import re
+    sh_txt = (REPO_ROOT / "flash_rom.sh").read_text(encoding="utf-8")
+    m = re.search(r"verify_binary_headers\(\)\s*\{.*?\n\}", sh_txt, re.DOTALL)
+    assert m is not None, "verify_binary_headers() not found in flash_rom.sh"
+    body = m.group(0)
+    assert "p.read_bytes(" not in body, "verify_binary_headers must NOT read full super.img via p.read_bytes()"
+    assert 'p.open("rb")' in body
+    assert "rf.read(124)" in body
+
+
+def test_flash_rom_sh_fb_getvar_exact_key_rejects_failed_lines(tmp_path: Path):
+    """fb_getvar must NOT match 'getvar:foo FAILED (remote: ...)' as a valid value."""
+    import re
+    sh_txt = (REPO_ROOT / "flash_rom.sh").read_text(encoding="utf-8")
+    m = re.search(r"fb_getvar\(\)\s*\{.*?\n\}", sh_txt, re.DOTALL)
+    assert m is not None, "fb_getvar() not found in flash_rom.sh"
+    fn_def = m.group(0)
+
+    mock_bin = tmp_path / "mock_bin"
+    mock_bin.mkdir()
+    mock_fb = mock_bin / "fastboot"
+    mock_fb.write_text(
+        "#!/usr/bin/env bash\n"
+        "if [[ \"$1\" == \"getvar\" ]]; then\n"
+        "  case \"$2\" in\n"
+        "    foo) echo \"getvar:foo FAILED (remote: 'GetVar Variable Not found')\" >&2; exit 1 ;;\n"
+        "    product) echo \"(bootloader) product: nezha\" >&2; echo \"Finished. Total time: 0.001s\" >&2 ;;\n"
+        "    has-slot:vbmeta_vendor) echo \"has-slot:vbmeta_vendor: yes\" >&2 ;;\n"
+        "  esac\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    mock_fb.chmod(0o755)
+
+    test_script = (
+        "set -euo pipefail\n"
+        f"export PATH=\"{mock_bin}:$PATH\"\n"
+        "FASTBOOT_SERIAL=()\n"
+        f"{fn_def}\n"
+        "printf 'FOO=[%s]\\n' \"$(fb_getvar foo)\"\n"
+        "printf 'PROD=[%s]\\n' \"$(fb_getvar product)\"\n"
+        "printf 'SLOT=[%s]\\n' \"$(fb_getvar has-slot:vbmeta_vendor)\"\n"
+    )
+    out = subprocess.check_output(["bash", "-c", test_script], text=True)
+    assert "FOO=[]" in out, f"Expected empty string for FAILED getvar, got: {out}"
+    assert "PROD=[nezha]" in out, f"Expected nezha for (bootloader) product, got: {out}"
+    assert "SLOT=[yes]" in out, f"Expected yes for has-slot:vbmeta_vendor, got: {out}"
+
+
+def test_install_ksu_modules_has_zygisk_conflict_and_clean_boot_guard():
+    for rel in ("scripts/install_ksu_modules.sh", "install_ksu_modules.ps1"):
+        txt = (REPO_ROOT / rel).read_text(encoding="utf-8-sig")
+        for kw in ("ZygiskNext", "ReZygisk", "NeoZygisk", "Shamiko", "純淨系統"):
+            assert kw in txt, f"{rel} missing expected Zygisk conflict/clean-boot guard keyword: {kw}"
+
 
 

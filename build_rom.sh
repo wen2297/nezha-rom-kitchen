@@ -231,7 +231,6 @@ LPDUMP_BIN="$(find_tool lpdump || true)"
 
 # Ensure NezhaControl.apk is built if needed
 NEZHA_APK="${EXTRAS_DIR}/apks/NezhaControl.apk"
-NEZHA_PRIV_XML="${EXTRAS_DIR}/permissions/privapp-permissions-nezha.xml"
 if [[ "${SKIP_APP}" -eq 0 && ! -f "${NEZHA_APK}" ]]; then
     log_warn "NezhaControl.apk missing; building via app/build_apk.sh..."
     "${REPO_ROOT}/app/build_apk.sh"
@@ -764,10 +763,10 @@ else
 fi
 
 # ==============================================================================
-# Step 5: Inject Privileged NezhaControl.apk + Permissions XML
+# Step 5: Inject NezhaControl.apk as Normal System App (Zero Privapp Risk)
 # ==============================================================================
 if [[ "${SKIP_APP}" -eq 0 ]]; then
-    log_info "Step 5: Injecting privileged NezhaControl.apk..."
+    log_info "Step 5: Injecting NezhaControl.apk as normal system app..."
     if [[ -d "${EXTRACTED_DIR}/system_ext" ]]; then
         APP_TARGET_BASE="${EXTRACTED_DIR}/system_ext"
     elif [[ -d "${EXTRACTED_DIR}/system/system" ]]; then
@@ -776,12 +775,9 @@ if [[ "${SKIP_APP}" -eq 0 ]]; then
         APP_TARGET_BASE="${EXTRACTED_DIR}/system"
     fi
 
-    install -d -m 0755 "${APP_TARGET_BASE}/priv-app/NezhaControl"
-    install -m 0644 "${NEZHA_APK}" "${APP_TARGET_BASE}/priv-app/NezhaControl/NezhaControl.apk"
-
-    install -d -m 0755 "${APP_TARGET_BASE}/etc/permissions"
-    install -m 0644 "${NEZHA_PRIV_XML}" "${APP_TARGET_BASE}/etc/permissions/privapp-permissions-nezha.xml"
-    log_ok "Injected NezhaControl.apk into ${APP_TARGET_BASE#${EXTRACTED_DIR}/}/priv-app/NezhaControl/"
+    install -d -m 0755 "${APP_TARGET_BASE}/app/NezhaControl"
+    install -m 0644 "${NEZHA_APK}" "${APP_TARGET_BASE}/app/NezhaControl/NezhaControl.apk"
+    log_ok "Injected NezhaControl.apk into ${APP_TARGET_BASE#${EXTRACTED_DIR}/}/app/NezhaControl/"
 else
     log_warn "Step 5: Skipping NezhaControl.apk injection (--skip-app)."
 fi
@@ -1108,7 +1104,7 @@ Build Timestamp  : ${BUILD_TS}
 EROFS Comp       : ${EROFS_COMP}
 Debloated APKs   : ${DEBLOAT_COUNT} (freed ${DEBLOAT_FREED_MB} MB)
 Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (services.jar + framework.jar + nezha_hooks.dex)" || echo "Skipped")
-NezhaControl APK : $([[ ${SKIP_APP} -eq 0 ]] && echo "Preinstalled (priv-app)" || echo "Skipped")
+NezhaControl APK : $([[ ${SKIP_APP} -eq 0 ]] && echo "Preinstalled (system app)" || echo "Skipped")
 KernelSU (LKM)   : $([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped")
 Vendor Boot AVB  : $([[ ${SKIP_VENDOR_BOOT} -eq 0 && -f "${OUT_DIR}/images/vendor_boot_stock.img" ]] && echo "Enabled (fstab avb stripped; vendor_boot_stock.img preserved; vbmeta Flags=0)" || echo "Skipped/Not present")
 EOF

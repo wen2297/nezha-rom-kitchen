@@ -139,7 +139,18 @@ fb_getvar() {
     local out
     out="$(fastboot "${FASTBOOT_SERIAL[@]}" getvar "${var}" 2>&1 || true)"
     printf '%s\n' "${out}" \
-        | awk -F': ' -v k="${var}" 'tolower($1) ~ tolower(k) && val == "" {val = $2} END {print val}' \
+        | awk -F': ' -v k="${var}" '
+            {
+                k1 = tolower($1)
+                sub(/^[[:space:]]+/, "", k1)
+                sub(/^\(bootloader\)[[:space:]]*/, "", k1)
+                sub(/[[:space:]]+$/, "", k1)
+                if (k1 == tolower(k) && val == "") {
+                    val = $2
+                }
+            }
+            END { print val }
+        ' \
         | tr -d '\r\n '
 }
 
@@ -258,8 +269,9 @@ for fname in files:
     p = images_dir / fname
     if not p.is_file():
         continue
+    with p.open("rb") as rf:
+        hdr = rf.read(124)
     if fname.startswith("vbmeta") and fname.endswith(".img"):
-        hdr = p.read_bytes()[:124]
         if len(hdr) < 124 or hdr[:4] != b"AVB0":
             print(f"安全中止！{fname} 非合法 AVB0 映像檔（或長度 < 124 bytes）！", file=sys.stderr)
             sys.exit(1)
@@ -267,15 +279,14 @@ for fname in files:
             print(f"安全中止！{fname} Flags byte[123]=0x{hdr[123]:02x} != 0（SM8850 必須為原廠 Flags=0）！", file=sys.stderr)
             sys.exit(1)
     elif fname in ("boot.img", "init_boot.img", "init_boot_stock.img"):
-        if p.read_bytes()[:8] != b"ANDROID!":
+        if hdr[:8] != b"ANDROID!":
             print(f"安全中止！{fname} 開頭魔術字非 ANDROID!！", file=sys.stderr)
             sys.exit(1)
     elif fname in ("vendor_boot.img", "vendor_boot_stock.img"):
-        if p.read_bytes()[:8] != b"VNDRBOOT":
+        if hdr[:8] != b"VNDRBOOT":
             print(f"安全中止！{fname} 開頭魔術字非 VNDRBOOT！", file=sys.stderr)
             sys.exit(1)
     elif fname == "super.img":
-        hdr = p.read_bytes()[:28]
         if len(hdr) < 28:
             print("安全中止！super.img 檔案過小！", file=sys.stderr)
             sys.exit(1)

@@ -110,10 +110,8 @@ def strip_fstab_avb(text: str) -> Tuple[str, int]:
 
 # Default mount-prefixed contexts appended when falling back to plat_file_contexts
 NEZHA_EXTRA_CONTEXTS = [
-    "/system_ext/priv-app/NezhaControl(/.*)? u:object_r:system_file:s0",
-    "/system_ext/etc/permissions/privapp-permissions-nezha\\.xml u:object_r:system_file:s0",
-    "/system/priv-app/NezhaControl(/.*)? u:object_r:system_file:s0",
-    "/system/etc/permissions/privapp-permissions-nezha\\.xml u:object_r:system_file:s0",
+    "/system_ext/app/NezhaControl(/.*)? u:object_r:system_file:s0",
+    "/system/app/NezhaControl(/.*)? u:object_r:system_file:s0",
 ]
 
 # Known locations of mount-prefixed stock SELinux file_contexts inside unpacked ROM partitions.

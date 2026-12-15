@@ -63,7 +63,7 @@
 | `scripts/selinux_merge.py` | EROFS `fs_config` / `file_contexts` 無損回寫（`removeprefix("./")`）、`strip-fstab-avb`、核心不可刪白名單、純 Python `unsparse`、`lpdump` 解析與 `verify-images` 檢查 |
 | `scripts/patch_ksu.sh` | KernelSU LKM 自動偵測 KMI（含 GZIP 核心解壓掃描，預設 `android16-6.12`）修補 `init_boot.img` 並保留 `init_boot_stock.img` |
 | `install_ksu_modules.bat` / `scripts/install_ksu_modules.sh` | 開機後依序安裝 `1. ZygiskNext/ReZygisk` → `2. Integrity-Box` → `3. nezha_upgrade_cleaner.sh` |
-| `app/` → `extras/apks/NezhaControl.apk` | 預編譯簽章特權控制中心 App（含 `privapp-permissions-nezha.xml`） |
+| `app/` → `extras/apks/NezhaControl.apk` | 預編譯簽章 4 分頁一般系統 App 控制中心（預裝於 `system_ext/app/NezhaControl/`，零 `privapp` 白名單風險，全特權操作走 KernelSU Root） |
 | `Sync_With_Gemini.bat` / `scripts/export_gemini_context.py` | 一鍵匯出 `out/GEMINI_PROJECT_SYNC.md` 同步快照，供 Gemini 網頁版 / AI Studio / Gemini CLI 無縫接手 |
 
 ---

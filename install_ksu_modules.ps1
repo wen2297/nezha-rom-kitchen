@@ -101,6 +101,46 @@ if ($LASTEXITCODE -ne 0) {
     Pause-Exit 1
 }
 
+Write-Host ""
+Write-Host "【提醒】請先確認純淨系統可穩定正常開機進入桌面後，再安裝與啟用三綠模組！" -ForegroundColor Yellow
+Write-Host "[衝突檢查] 掃描手機已安裝模組 (/data/adb/modules) 與待安裝壓縮檔..." -ForegroundColor Cyan
+
+$devModLines = & $AdbExe shell 'su -c "for d in /data/adb/modules/*; do [ -d \"\$d\" ] || continue; [ -f \"\$d/disable\" ] || [ -f \"\$d/remove\" ] && continue; id=\$(grep -m1 \"^id=\" \"\$d/module.prop\" 2>/dev/null | cut -d= -f2-); nm=\$(grep -m1 \"^name=\" \"\$d/module.prop\" 2>/dev/null | cut -d= -f2-); echo \"\$(basename \"\$d\")|\${id}|\${nm}\"; done"' 2>$null
+$allCheckItems = @()
+if ($devModLines) { $allCheckItems += $devModLines }
+$allCheckItems += (Split-Path $zygiskZip -Leaf)
+$allCheckItems += (Split-Path $integrityZip -Leaf)
+if (Test-Path $ModDir) {
+    $dirZygisks = Get-ChildItem -Path $ModDir -File -Filter "*zygisk*.zip" -ErrorAction SilentlyContinue
+    foreach ($f in $dirZygisks) { $allCheckItems += $f.Name }
+}
+
+$hasZN = $false; $hasRZ = $false; $hasNZ = $false; $hasShamiko = $false
+foreach ($ln in $allCheckItems) {
+    $low = ([string]$ln).ToLowerInvariant()
+    if ($low -match 'rezygisk') { $hasRZ = $true }
+    if ($low -match 'neozygisk') { $hasNZ = $true }
+    if ($low -match 'zygisknext|zygisksu|zygisk next') { $hasZN = $true }
+    if ($low -match 'shamiko') { $hasShamiko = $true }
+}
+
+$foundImpls = @()
+if ($hasZN) { $foundImpls += "ZygiskNext" }
+if ($hasRZ) { $foundImpls += "ReZygisk" }
+if ($hasNZ) { $foundImpls += "NeoZygisk" }
+
+if ($foundImpls.Count -gt 1) {
+    Write-Host "[衝突攔截] 偵測到多套 Zygisk 實作同時存在：$($foundImpls -join ' + ')！" -ForegroundColor Red
+    Write-Host "           同時啟用多套 Zygisk 極高機率卡開機動畫，請先移除重複模組後重試。" -ForegroundColor Red
+    Pause-Exit 1
+}
+if ($hasRZ -and $hasShamiko) {
+    Write-Host "[衝突攔截] 偵測到不相容組合：ReZygisk + Shamiko！" -ForegroundColor Red
+    Write-Host "           請改用 ZygiskNext，或先移除 Shamiko 以防卡開機動畫。" -ForegroundColor Red
+    Pause-Exit 1
+}
+Write-Host "[通過] 無重複 Zygisk 實作或 ReZygisk+Shamiko 衝突。" -ForegroundColor Green
+
 function Install-KsuZip([string]$Label, [string]$LocalZip, [string]$RemoteName) {
     Write-Host ""
     Write-Host "[$Label] 推送並安裝：$(Split-Path $LocalZip -Leaf)" -ForegroundColor Cyan

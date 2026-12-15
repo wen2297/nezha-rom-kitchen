@@ -360,27 +360,20 @@ def inspect_super_and_erofs(
         else:
             report.ok("舊版 ART / fs-verity 快取清理檢查", "無殘留 boot-framework / services.odex / .fsv_meta 衝突快取")
 
-        # 4. Verify NezhaControl.apk + privapp-permissions-nezha.xml match
+        # 4. Verify NezhaControl.apk preinstalled as normal system app (zero privapp-permissions dependency)
         apk_candidates = [
-            ext_dir / "system_ext_a" / "priv-app" / "NezhaControl" / "NezhaControl.apk",
-            sys_root / "system" / "priv-app" / "NezhaControl" / "NezhaControl.apk",
-            sys_root / "priv-app" / "NezhaControl" / "NezhaControl.apk",
-        ]
-        xml_candidates = [
-            ext_dir / "system_ext_a" / "etc" / "permissions" / "privapp-permissions-nezha.xml",
-            sys_root / "system" / "etc" / "permissions" / "privapp-permissions-nezha.xml",
-            sys_root / "etc" / "permissions" / "privapp-permissions-nezha.xml",
+            ext_dir / "system_ext_a" / "app" / "NezhaControl" / "NezhaControl.apk",
+            sys_root / "system" / "app" / "NezhaControl" / "NezhaControl.apk",
+            sys_root / "app" / "NezhaControl" / "NezhaControl.apk",
         ]
         apk_hit = next((p for p in apk_candidates if p.is_file()), None)
-        xml_hit = next((p for p in xml_candidates if p.is_file()), None)
-        if apk_hit and xml_hit:
-            xml_txt = xml_hit.read_text(encoding="utf-8", errors="ignore")
-            if 'package="com.nezha.control"' in xml_txt and "WRITE_SECURE_SETTINGS" in xml_txt:
-                report.ok("NezhaControl 特權 App 與白名單配對", "APK 與 privapp-permissions-nezha.xml 同分區配對正常")
-            else:
-                report.fail("NezhaControl 特權白名單內容", "privapp-permissions-nezha.xml 缺少必要權限宣告")
+        if apk_hit:
+            report.ok(
+                "NezhaControl 系統 App 預裝檢查",
+                f"已以一般系統 App 預裝於 {apk_hit.relative_to(ext_dir)}（零 privapp 白名單崩潰風險）",
+            )
         else:
-            report.warn("NezhaControl 特權 App 檢查", "未在映像內找到 NezhaControl.apk（若使用 --skip-app 屬正常）")
+            report.warn("NezhaControl 系統 App 檢查", "未在映像內找到 NezhaControl.apk（若使用 --skip-app 屬正常）")
 
 
 def _detect_framework_skipped(release_dir: Path) -> bool:

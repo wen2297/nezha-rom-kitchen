@@ -153,6 +153,66 @@ if [[ -z "${KSU_VER}" ]]; then
 fi
 log_ok "KernelSU 就緒 (${KSU_VER})"
 
+check_zygisk_conflicts() {
+    log_info "[衝突檢查] 掃描裝置已安裝模組 (/data/adb/modules) 與待安裝清單，防重複 Zygisk 卡開機動畫..."
+    local dev_mods
+    dev_mods="$(adb_cmd shell 'su -c "for d in /data/adb/modules/*; do [ -d \"\$d\" ] || continue; [ -f \"\$d/disable\" ] || [ -f \"\$d/remove\" ] && continue; id=\$(grep -m1 \"^id=\" \"\$d/module.prop\" 2>/dev/null | cut -d= -f2-); nm=\$(grep -m1 \"^name=\" \"\$d/module.prop\" 2>/dev/null | cut -d= -f2-); echo \"\$(basename \"\$d\")|\${id}|\${nm}\"; done"' 2>/dev/null | tr -d '\r' || true)"
+
+    local -a queued_names=()
+    [[ -n "${ZYGISK_ZIP}" ]] && queued_names+=("$(basename "${ZYGISK_ZIP}")")
+    [[ -n "${INTEGRITY_ZIP}" ]] && queued_names+=("$(basename "${INTEGRITY_ZIP}")")
+    local extra
+    for extra in "${EXTRA_ZIPS[@]}"; do
+        queued_names+=("$(basename "${extra}")")
+    done
+
+    # Also check if MODULES_DIR itself contains multiple distinct Zygisk zips
+    local dir_zygisk_list=""
+    if [[ -d "${MODULES_DIR}" ]]; then
+        dir_zygisk_list="$(find "${MODULES_DIR}" -maxdepth 1 -type f -iname '*zygisk*.zip' -printf '%f\n' 2>/dev/null || true)"
+    fi
+
+    local has_zn=0 has_rz=0 has_nz=0 has_shamiko=0
+    local line low
+    while IFS= read -r line; do
+        [[ -z "${line}" ]] && continue
+        low="$(echo "${line}" | tr '[:upper:]' '[:lower:]')"
+        [[ "${low}" == *rezygisk* ]] && has_rz=1
+        [[ "${low}" == *neozygisk* ]] && has_nz=1
+        if [[ "${low}" == *zygisknext* || "${low}" == *zygisksu* || "${low}" == *"zygisk next"* ]]; then
+            has_zn=1
+        fi
+        [[ "${low}" == *shamiko* ]] && has_shamiko=1
+    done < <(printf '%s\n' "${dev_mods}" "${queued_names[@]}" "${dir_zygisk_list}")
+
+    local -a found_impls=()
+    [[ "${has_zn}" -eq 1 ]] && found_impls+=("ZygiskNext")
+    [[ "${has_rz}" -eq 1 ]] && found_impls+=("ReZygisk")
+    [[ "${has_nz}" -eq 1 ]] && found_impls+=("NeoZygisk")
+
+    if [[ "${#found_impls[@]}" -gt 1 ]]; then
+        log_err "=============================================================="
+        log_err " [衝突攔截] 偵測到多套 Zygisk 實作同時存在：${found_impls[*]}"
+        log_err " 同時啟用多套 Zygisk（ZygiskNext / ReZygisk / NeoZygisk）極高機率導致卡開機動畫！"
+        log_err " 請先在手機停用/移除舊的 Zygisk 模組，或從 ${MODULES_DIR}/ 移除重複壓縮檔後重試。"
+        log_err "=============================================================="
+        exit 1
+    fi
+    if [[ "${has_rz}" -eq 1 && "${has_shamiko}" -eq 1 ]]; then
+        log_err "=============================================================="
+        log_err " [衝突攔截] 偵測到不相容組合：ReZygisk + Shamiko！"
+        log_err " 請改用 ZygiskNext，或先移除 Shamiko 以防卡開機動畫。"
+        log_err "=============================================================="
+        exit 1
+    fi
+    log_ok "[衝突檢查] 通過（無重複 Zygisk 實作或 ReZygisk+Shamiko 衝突）。"
+}
+
+if [[ "${CLEANER_ONLY}" -eq 0 ]]; then
+    log_warn "【提醒】請先確認純淨系統可穩定正常開機進入桌面後，再安裝與啟用三綠模組！"
+    check_zygisk_conflicts
+fi
+
 install_module_zip() {
     local step_label="$1"
     local local_zip="$2"

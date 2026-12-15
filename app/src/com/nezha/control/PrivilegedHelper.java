@@ -9,10 +9,10 @@ import java.io.InputStreamReader;
 import java.lang.reflect.Method;
 
 /**
- * Unified privileged execution helper for NezhaControl.
- * Uses direct Android framework APIs whenever granted (priv-app permissions),
- * with transparent KernelSU root (`su -c`) fallback for persist.sys.* properties,
- * device_config, pm disable/enable, ksud queries, and power commands.
+ * Unified root-backed execution helper for NezhaControl (normal system app).
+ * All privileged mutations execute through KernelSU Root (`su -c`) so the app
+ * requires zero privapp-permissions XML and degrades safely to read-only when
+ * Root has not been granted yet.
  */
 public final class PrivilegedHelper {
 
@@ -43,14 +43,17 @@ public final class PrivilegedHelper {
             Class<?> sp = Class.forName("android.os.SystemProperties");
             Method get = sp.getMethod("get", String.class, String.class);
             Object val = get.invoke(null, key, defVal);
-            return val != null ? val.toString() : defVal;
-        } catch (Throwable ignored) {
-            ExecResult res = execShell("getprop " + shellQuote(key));
-            if (res.ok && !res.stdout.trim().isEmpty()) {
-                return res.stdout.trim();
+            if (val != null) {
+                String s = val.toString();
+                if (!s.isEmpty()) return s;
             }
-            return defVal;
+        } catch (Throwable ignored) {
         }
+        ExecResult res = execShell("getprop " + shellQuote(key));
+        if (res.ok && !res.stdout.trim().isEmpty()) {
+            return res.stdout.trim();
+        }
+        return defVal;
     }
 
     public static boolean getPropBool(String key, boolean defVal) {
@@ -67,16 +70,6 @@ public final class PrivilegedHelper {
     }
 
     public static boolean setProp(String key, String value) {
-        try {
-            Class<?> sp = Class.forName("android.os.SystemProperties");
-            Method set = sp.getMethod("set", String.class, String.class);
-            set.invoke(null, key, value);
-            if (value.equals(getProp(key, ""))) {
-                return true;
-            }
-        } catch (Throwable ignored) {
-            // Fall through to su setprop
-        }
         return execRoot("setprop " + shellQuote(key) + " " + shellQuote(value)).ok;
     }
 
@@ -105,19 +98,6 @@ public final class PrivilegedHelper {
     }
 
     public static boolean putSetting(Context ctx, String namespace, String key, String value) {
-        try {
-            ContentResolver cr = ctx.getContentResolver();
-            boolean ok = false;
-            if ("system".equals(namespace)) {
-                ok = Settings.System.putString(cr, key, value);
-            } else if ("secure".equals(namespace)) {
-                ok = Settings.Secure.putString(cr, key, value);
-            } else if ("global".equals(namespace)) {
-                ok = Settings.Global.putString(cr, key, value);
-            }
-            if (ok) return true;
-        } catch (Throwable ignored) {
-        }
         return execRoot("settings put " + namespace + " " + shellQuote(key) + " " + shellQuote(value)).ok;
     }
 
