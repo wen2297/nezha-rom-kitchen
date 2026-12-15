@@ -94,21 +94,51 @@ STOCK_ABS="$(realpath "${STOCK_BACKUP}")"
 MAGISKBOOT_ABS="$(realpath "${MAGISKBOOT_BIN}")"
 
 echo "[patch_vboot] Unpacking vendor_boot via magiskboot..."
+UNPACK_RC=0
 (
     cd "${WORK_DIR}"
     "${MAGISKBOOT_ABS}" unpack -h "${STOCK_ABS}"
-)
+) || UNPACK_RC=$?
+# magiskboot unpack returns exit code 0 (standard boot) or 3 (vendor_boot) on success
+if [[ "${UNPACK_RC}" -ne 0 && "${UNPACK_RC}" -ne 3 ]]; then
+    echo "[ERR] magiskboot unpack failed with exit code ${UNPACK_RC}!" >&2
+    exit 1
+fi
+echo "[patch_vboot] magiskboot unpack succeeded (rc=${UNPACK_RC})."
 
 # Collect all cpio ramdisk archives (supports vendor_boot v3 ramdisk.cpio & v4 vendor_ramdisk/*.cpio)
-mapfile -t CPIO_LIST < <(find "${WORK_DIR}" -maxdepth 3 -type f -name "*.cpio" | sort)
+CPIO_LIST=()
+if [[ -f "${WORK_DIR}/ramdisk.cpio" ]]; then
+    CPIO_LIST+=("${WORK_DIR}/ramdisk.cpio")
+fi
+if [[ -d "${WORK_DIR}/vendor_ramdisk" ]]; then
+    while IFS= read -r c_hit; do
+        [[ -n "${c_hit}" ]] && CPIO_LIST+=("${c_hit}")
+    done < <(find "${WORK_DIR}/vendor_ramdisk" -maxdepth 2 -type f -name "*.cpio" | sort)
+fi
+if [[ ${#CPIO_LIST[@]} -eq 0 ]]; then
+    mapfile -t CPIO_LIST < <(find "${WORK_DIR}" -maxdepth 3 -type f -name "*.cpio" | sort)
+fi
 if [[ ${#CPIO_LIST[@]} -eq 0 ]]; then
     echo "[ERR] No ramdisk .cpio archive found after unpacking vendor_boot.img!" >&2
     exit 1
 fi
 
-# Helper: list all fstab.* paths inside a newc CPIO archive using pure Python
+# Helper: list all fstab.* paths inside a CPIO archive using `magiskboot cpio <cpio> "ls"`
+# (with pure-Python newc CPIO fallback if needed)
 list_cpio_fstabs() {
     local cpio_file="$1"
+    local ls_out
+    ls_out="$("${MAGISKBOOT_ABS}" cpio "${cpio_file}" "ls" 2>/dev/null || true)"
+    if [[ -n "${ls_out}" ]]; then
+        printf '%s\n' "${ls_out}" | awk '{print $NF}' | sed 's#^/##' | while IFS= read -r entry; do
+            local base="${entry##*/}"
+            if [[ "${base}" == fstab.* ]]; then
+                printf '%s\n' "${entry}"
+            fi
+        done
+        return 0
+    fi
     python3 - "$cpio_file" <<'PYEOF'
 import sys, pathlib
 data = pathlib.Path(sys.argv[1]).read_bytes()

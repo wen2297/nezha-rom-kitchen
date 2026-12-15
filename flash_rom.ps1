@@ -136,11 +136,46 @@ function Get-FbVar([string]$VarName) {
     return ""
 }
 
+function Verify-PreflashPassport {
+    $passportFile = Join-Path $BaseDir "PREFLASH_VERIFIED.json"
+    $sumFile = Join-Path $BaseDir "SHA256SUMS.txt"
+    if (-not (Test-Path $passportFile)) {
+        Write-Host "[安全中止] 找不到刷前體檢通行證 PREFLASH_VERIFIED.json！" -ForegroundColor Red
+        Write-Host "           請先雙擊執行 Check_ROM_Before_Flash.bat 通過深度體檢後再刷機。" -ForegroundColor Yellow
+        Pause-Exit 1
+    }
+    if (-not (Test-Path $sumFile)) {
+        Write-Host "[安全中止] 找不到 SHA256SUMS.txt，無法驗證 PREFLASH_VERIFIED.json 雜湊綁定！" -ForegroundColor Red
+        Pause-Exit 1
+    }
+    try {
+        $doc = Get-Content -LiteralPath $passportFile -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        Write-Host "[安全中止] PREFLASH_VERIFIED.json 格式損毀，請重新執行 Check_ROM_Before_Flash.bat！" -ForegroundColor Red
+        Pause-Exit 1
+    }
+    if ($doc.status -cne "PASS") {
+        Write-Host "[安全中止] PREFLASH_VERIFIED.json 狀態非 PASS ($($doc.status))，拒絕刷機！" -ForegroundColor Red
+        Pause-Exit 1
+    }
+    $actualSumHash = (Get-FileHash -Path $sumFile -Algorithm SHA256).Hash.ToLowerInvariant()
+    $expectedSumHash = ([string]$doc.sha256sums_hash).Trim().ToLowerInvariant()
+    if (-not $expectedSumHash -or $actualSumHash -ne $expectedSumHash) {
+        Write-Host "[安全中止] PREFLASH_VERIFIED.json 已過期或與當前 SHA256SUMS.txt 不符！" -ForegroundColor Red
+        Write-Host "           請重新執行 Check_ROM_Before_Flash.bat 後再刷機。" -ForegroundColor Yellow
+        Pause-Exit 1
+    }
+    Write-Host "[通過] 體檢通行證驗證成功：PREFLASH_VERIFIED.json (status=PASS, 與 SHA256SUMS.txt 100% 綁定)。" -ForegroundColor Green
+}
+
 function Verify-ImageChecksums([string[]]$FileNames) {
     $sumFile = Join-Path $BaseDir "SHA256SUMS.txt"
-    if (-not (Test-Path $sumFile)) { return }
+    if (-not (Test-Path $sumFile)) {
+        Write-Host "[安全中止] 找不到 SHA256SUMS.txt，禁止在缺少雜湊清單的狀況下刷機！" -ForegroundColor Red
+        Pause-Exit 1
+    }
 
-    Write-Host "[保險] 刷機前正在校驗映像檔 SHA256 完整性（防止寫入損毀檔案）..." -ForegroundColor Cyan
+    Write-Host "[保險] 刷機前正在校驗映像檔 SHA256 完整性（嚴禁缺檔靜默跳過）..." -ForegroundColor Cyan
     $expected = @{}
     foreach ($line in Get-Content $sumFile) {
         if ($line -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
@@ -150,7 +185,10 @@ function Verify-ImageChecksums([string[]]$FileNames) {
     foreach ($name in $FileNames) {
         $p = Join-Path $ImagesDir $name
         if (-not (Test-Path $p)) { continue }
-        if (-not $expected.ContainsKey($name)) { continue }
+        if (-not $expected.ContainsKey($name)) {
+            Write-Host "[安全中止] 待刷映像檔 '$name' 未列於 SHA256SUMS.txt 清單中，拒絕寫入！" -ForegroundColor Red
+            Pause-Exit 1
+        }
         $actual = (Get-FileHash -Path $p -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($actual -ne $expected[$name]) {
             Write-Host "[安全中止] 映像檔損毀或未完整複製：$name" -ForegroundColor Red
@@ -162,10 +200,70 @@ function Verify-ImageChecksums([string[]]$FileNames) {
     }
 }
 
-# 先檢查是否有 Fastboot 裝置連線，避免 getvar 無限等待
+function Verify-ImageBinaryHeaders([string]$ModeKind, [string[]]$FileNames) {
+    if ($ModeKind -eq "full") {
+        foreach ($reqVb in @("vbmeta.img", "vbmeta_system.img")) {
+            if (-not (Test-Path (Join-Path $ImagesDir $reqVb))) {
+                Write-Host "[安全中止] 缺少必要原廠 AVB 映像檔：$reqVb" -ForegroundColor Red
+                Pause-Exit 1
+            }
+        }
+    }
+    foreach ($name in $FileNames) {
+        $p = Join-Path $ImagesDir $name
+        if (-not (Test-Path $p)) { continue }
+        $fs = [System.IO.File]::OpenRead($p)
+        try {
+            $buf = New-Object byte[] 124
+            $nRead = $fs.Read($buf, 0, 124)
+        } finally {
+            $fs.Dispose()
+        }
+        if ($name -like "vbmeta*.img") {
+            $magic = [System.Text.Encoding]::ASCII.GetString($buf, 0, [Math]::Min($nRead, 4))
+            if ($nRead -lt 124 -or $magic -cne "AVB0") {
+                Write-Host "[安全中止] $name 非合法 AVB0 映像檔（或長度 < 124 bytes）！" -ForegroundColor Red
+                Pause-Exit 1
+            }
+            if ($buf[123] -ne 0) {
+                Write-Host ("[安全中止] {0} Flags byte[123]=0x{1:X2} != 0（SM8850 必須為原廠 Flags=0）！" -f $name, $buf[123]) -ForegroundColor Red
+                Pause-Exit 1
+            }
+        } elseif ($name -in @("boot.img", "init_boot.img", "init_boot_stock.img")) {
+            $magic = [System.Text.Encoding]::ASCII.GetString($buf, 0, [Math]::Min($nRead, 8))
+            if ($magic -cne "ANDROID!") {
+                Write-Host "[安全中止] $name 開頭魔術字非 ANDROID!！" -ForegroundColor Red
+                Pause-Exit 1
+            }
+        } elseif ($name -in @("vendor_boot.img", "vendor_boot_stock.img")) {
+            $magic = [System.Text.Encoding]::ASCII.GetString($buf, 0, [Math]::Min($nRead, 8))
+            if ($magic -cne "VNDRBOOT") {
+                Write-Host "[安全中止] $name 開頭魔術字非 VNDRBOOT！" -ForegroundColor Red
+                Pause-Exit 1
+            }
+        } elseif ($name -eq "super.img") {
+            if ($nRead -lt 28 -or ([BitConverter]::ToUInt32($buf, 0) -ne 0xED26FF3A)) {
+                Write-Host "[安全中止] super.img 非合法 Android Sparse 映像 (0xED26FF3A)！" -ForegroundColor Red
+                Pause-Exit 1
+            }
+        }
+    }
+    Write-Host "[通過] 二進位魔術字與 vbmeta Flags=0 覆核全數通過。" -ForegroundColor Green
+}
+
+# 檢查 fastboot 版本（低於 r34 印出醒目警告）
+$fbVerOut = ((& $FbExe --version 2>&1) -join "`n")
+if ($fbVerOut -match 'version\s+(\d+)\.') {
+    $fbMajor = [int]$Matches[1]
+    if ($fbMajor -lt 34) {
+        Write-Host "[警告] 偵測到較舊版本 fastboot (r$fbMajor)！建議升級至 Android Platform Tools r34+ 以完整支援 SM8850。" -ForegroundColor Yellow
+    }
+}
+
+# 檢查 Fastboot 裝置連線（嚴禁多台裝置同時連線）
 Write-Host "[檢查] 正在偵測處於 Fastboot 模式的手機..."
-$devList = (& $FbExe devices) -join "`n"
-if ($devList -notmatch "fastboot") {
+$fbDevices = @((& $FbExe devices) | Where-Object { $_ -match '^\S+\s+fastboot\b' })
+if ($fbDevices.Count -eq 0) {
     Write-Host ""
     Write-Host "[未偵測到裝置] 目前沒有手機處於 Fastboot 模式！" -ForegroundColor Yellow
     Write-Host "  請確認："
@@ -173,6 +271,57 @@ if ($devList -notmatch "fastboot") {
     Write-Host "    2. 使用原廠 USB 線連接電腦（建議插主機板後方 USB 孔）"
     Write-Host "    3. 裝置管理員已正確安裝 Android Bootloader Interface 驅動"
     Pause-Exit 1
+} elseif ($fbDevices.Count -gt 1) {
+    Write-Host ""
+    Write-Host "[安全中止] 同時偵測到 $($fbDevices.Count) 台 Fastboot 裝置！" -ForegroundColor Red
+    Write-Host "           為防誤刷錯機型，請拔除多餘手機，僅保留小米 17 Ultra 後再重試。" -ForegroundColor Yellow
+    Pause-Exit 1
+}
+
+# 檢查是否誤處於 FastbootD (is-userspace == yes)
+$isUserspace = Get-FbVar "is-userspace"
+if ($isUserspace -ieq "yes") {
+    Write-Host ""
+    Write-Host "[安全中止] 偵測到手機目前處於 FastbootD (is-userspace=yes) 模式！" -ForegroundColor Red
+    Write-Host "           請先執行 fastboot reboot bootloader 回到橘色 Bootloader Fastboot 畫面後再刷機。" -ForegroundColor Yellow
+    Pause-Exit 1
+}
+
+# 檢查電量（battery-voltage < 3700 mV / 3.7 V 即攔截）
+$batRaw = Get-FbVar "battery-voltage"
+if ($batRaw -match '([0-9]+(?:\.[0-9]+)?)') {
+    $batVal = [double]$Matches[1]
+    $batMv = if ($batRaw -match 'mv' -or $batVal -gt 100.0) { [int]$batVal } else { [int]($batVal * 1000) }
+    Write-Host "[檢查] 裝置電池電壓 (battery-voltage)：$batMv mV ($batRaw)"
+    if ($batMv -lt 3700) {
+        Write-Host ""
+        Write-Host "[安全中止] 裝置電量過低 ($batMv mV < 3700 mV 安全門檻)！" -ForegroundColor Red
+        Write-Host "           寫入大型 super.img 中途斷電恐造成系統損毀，請先充電後再試。" -ForegroundColor Yellow
+        Pause-Exit 1
+    }
+}
+
+# 印出裝置硬體資訊（current-slot / max-download-size / version-bootloader / version-baseband / oem hwid）
+$curSlot = Get-FbVar "current-slot"
+$maxDl   = Get-FbVar "max-download-size"
+$verBl   = Get-FbVar "version-bootloader"
+$verBb   = Get-FbVar "version-baseband"
+Write-Host "[裝置] slot=$curSlot | max-dl=$maxDl | bl=$verBl | bb=$verBb" -ForegroundColor DarkGray
+$oemHwid = ((& $FbExe oem hwid 2>&1) -join " ").Trim()
+if ($oemHwid) {
+    Write-Host "[裝置] HWID：$($oemHwid.Substring(0, [Math]::Min(120, $oemHwid.Length)))" -ForegroundColor DarkGray
+    $biPath = Join-Path $BaseDir "BUILD_INFO.txt"
+    if (Test-Path $biPath) {
+        $biTxt = Get-Content -LiteralPath $biPath -Raw
+        if ($biTxt -match '(?m)^Region Profile\s*:\s*(\S+)') {
+            $romRegion = $Matches[1].Trim().ToLowerInvariant()
+            if ($romRegion -eq "global" -and $oemHwid -match '(?i)\bCN\b') {
+                Write-Host "[跨區提醒] 裝置 HWID 含 CN 標記，但本刷機包為 global 國際版；請確認已先以官方同區線刷包對齊底層韌體！" -ForegroundColor Yellow
+            } elseif ($romRegion -eq "cn" -and $oemHwid -match '(?i)(GLOBAL|EEA|TW)') {
+                Write-Host "[跨區提醒] 裝置 HWID 含國際/台版標記，但本刷機包為 cn 陸版；請確認已先以官方同區線刷包對齊底層韌體！" -ForegroundColor Yellow
+            }
+        }
+    }
 }
 
 Write-Host "[檢查] 正在確認機型代號、Bootloader 與防回滾狀態..."
@@ -220,9 +369,9 @@ Write-Host "  [1] 保留資料無痛升級（不三清 · 預設）" -Foreground
 Write-Host "      -> 僅寫入安全系統分區至 slot a + super，保留全部 App、資料與 KSU 模組"
 Write-Host ""
 Write-Host "  [2] 三清全新安裝（清除全部資料 · 建議首次從官方轉官改時使用）" -ForegroundColor Yellow
-Write-Host "      -> 刷完後執行三清（userdata / metadata / cache），需輸入 YES 確認"
+Write-Host "      -> 先顯示 1 對 1 明細表再輸入 YES 確認，刷完執行 erase userdata + metadata"
 Write-Host ""
-Write-Host "  [3] 緊急救磚：僅刷回原版 init_boot_stock.img（2 秒完成 · 不三清）" -ForegroundColor Cyan
+Write-Host "  [3] 緊急救磚：預設僅刷回原版 init_boot_stock.img（2 秒完成 · 不三清）" -ForegroundColor Cyan
 Write-Host "      -> 遇到 Root/模組衝突卡開機時，2 秒退回原版無 Root 開機映像"
 Write-Host ""
 Write-Host "  [4] 刷入完整官改 ROM（不含 KernelSU Root · 不三清）"
@@ -249,15 +398,15 @@ function Assert-ImagesAllowlist {
     }
     foreach ($f in Get-ChildItem -Path $ImagesDir -File) {
         if ($allowed -notcontains $f.Name) {
-            Write-Host "[Gate 4 安全中止] 映像目錄混入非高層白名單檔案：$($f.Name)" -ForegroundColor Red
+            Write-Host "[Gate 4 安全中止] 映像目錄混入非 10 檔高層白名單檔案：$($f.Name)" -ForegroundColor Red
             Write-Host "                  為杜絕 9008 死機，拒絕執行刷寫！請移除此檔案並重新檢查刷機包。" -ForegroundColor Yellow
             Pause-Exit 1
         }
     }
-    Write-Host "[Gate 4 通過] 映像目錄高層白名單複核完成（零底層/基頻/敏感禁區檔案）。" -ForegroundColor Green
+    Write-Host "[Gate 4 通過] 映像目錄嚴格 10 檔高層白名單複核完成（零底層/基頻/敏感禁區檔案）。" -ForegroundColor Green
 }
 
-# 模式 3：2 秒快速救磚（刷回 init_boot_stock.img 與存在時的 vendor_boot_stock.img）
+# 模式 3：2 秒快速救磚（預設僅刷回 init_boot_stock.img；vendor_boot_stock.img 改為互動詢問 [y/N]）
 if ($modeSel -eq "3") {
     Assert-ImagesAllowlist
     $stockBoot = Join-Path $ImagesDir "init_boot_stock.img"
@@ -266,12 +415,26 @@ if ($modeSel -eq "3") {
         Write-Host "[錯誤] 找不到原版備份映像檔：$stockBoot" -ForegroundColor Red
         Pause-Exit 1
     }
-    Verify-ImageChecksums @("init_boot_stock.img", "vendor_boot_stock.img")
+    $doRescueVboot = $false
+    if (Test-Path $stockVboot) {
+        Write-Host ""
+        Write-Host "[注意] 偵測到原廠 vendor_boot_stock.img。" -ForegroundColor Yellow
+        Write-Host "       原廠 vendor_boot 帶有 AVB 驗證，若手機仍安裝修改過的 super.img，覆寫回去可能無法開機！" -ForegroundColor Yellow
+        $rvAns = Read-Host "是否也要一併刷回 vendor_boot_stock.img -> vendor_boot_a？[y/N] (預設 N 僅救回 init_boot)"
+        if ($rvAns -match '^[Yy]$') { $doRescueVboot = $true }
+    }
+    if ($doRescueVboot) {
+        Verify-ImageChecksums @("init_boot_stock.img", "vendor_boot_stock.img")
+        Verify-ImageBinaryHeaders "rescue" @("init_boot_stock.img", "vendor_boot_stock.img")
+    } else {
+        Verify-ImageChecksums @("init_boot_stock.img")
+        Verify-ImageBinaryHeaders "rescue" @("init_boot_stock.img")
+    }
     Write-Host ""
     Write-Host "[救磚] 正在刷回原版 init_boot_stock.img -> init_boot_a（不清資料、不鎖 BL）..." -ForegroundColor Cyan
     Invoke-Fb @("flash", "init_boot_a", $stockBoot)
-    if (Test-Path $stockVboot) {
-        Write-Host "[救磚] 同時刷回原版 vendor_boot_stock.img -> vendor_boot_a（不清資料、不鎖 BL）..." -ForegroundColor Cyan
+    if ($doRescueVboot) {
+        Write-Host "[救磚] 依使用者要求一併刷回 vendor_boot_stock.img -> vendor_boot_a..." -ForegroundColor Cyan
         Invoke-Fb @("flash", "vendor_boot_a", $stockVboot)
     }
     Invoke-Fb @("set_active", "a") -AllowFail
@@ -347,14 +510,6 @@ $initName = "init_boot.img"
 if ($modeSel -eq "1") {
     $doWipe = $false
 } elseif ($modeSel -eq "2") {
-    Write-Host ""
-    Write-Host "[警告] 您選擇了「三清全新安裝」，將永久清除所有照片、應用程式與內部儲存！" -ForegroundColor Yellow
-    Write-Host "       （請放心：只清除使用者資料，絕不鎖 BL、絕不動 Fastboot 引導分區）" -ForegroundColor Green
-    $confirm = Read-Host "請輸入大寫 YES 確認執行三清並刷機，其他任意鍵取消"
-    if ($confirm -cne "YES") {
-        Write-Host "已取消刷機，未對手機進行任何變更。"
-        Pause-Exit 0
-    }
     $doWipe = $true
 } elseif ($modeSel -eq "4") {
     $initImg = Join-Path $ImagesDir "init_boot_stock.img"
@@ -424,9 +579,11 @@ if (Test-Path $buildInfoFile) {
 Write-Host "[防卡 Fastboot 提醒] 本工具僅安全寫入 vbmeta / boot / vendor_boot / dtbo / init_boot / super（絕不動底層引導鏈，100% 永不進 9008）。" -ForegroundColor Green
 Write-Host "                     若手機目前為不同地區或舊版底包（如陸版切台/國際版），請先以官方 flash_all.bat（切勿用 lock 版）刷至同底包並開機一次後再刷本包！" -ForegroundColor Yellow
 
-# Gate 4: 複核高層白名單（零底層/基頻/敏感禁區檔案）並校驗 SHA256
+# Gate 4: 複核 10 檔高層白名單、PREFLASH_VERIFIED.json 體檢通行證、SHA256 與二進位魔術字/Flags=0
 Assert-ImagesAllowlist
+Verify-PreflashPassport
 Verify-ImageChecksums @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", "boot.img", "vendor_boot.img", "dtbo.img", $initName, "super.img")
+Verify-ImageBinaryHeaders "full" @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", "boot.img", "vendor_boot.img", "dtbo.img", $initName, "super.img")
 
 # 取消任何殘留的 Virtual A/B 官方 OTA 快照
 $snapStatus = Get-FbVar "snapshot-update-status"
@@ -478,7 +635,17 @@ if ($doWipe) {
 Write-Host "  - Bootloader 狀態 : 維持解鎖（絕不鎖 BL · 絕不動高通底層）" -ForegroundColor Green
 Write-Host "=====================================================================" -ForegroundColor Cyan
 
-if (-not $doWipe) {
+# 先印出完整 1 對 1 分區明細表，再依模式要求確認
+if ($doWipe) {
+    Write-Host ""
+    Write-Host "[警告] 您選擇了「三清全新安裝」，將永久清除所有照片、應用程式與內部儲存！" -ForegroundColor Yellow
+    Write-Host "       （請放心：只清除使用者資料，絕不鎖 BL、絕不動 Fastboot 引導分區）" -ForegroundColor Green
+    $confirm = Read-Host "確認以上 1 對 1 分區寫入明細並執行三清？請輸入大寫 YES 繼續，其他任意鍵取消"
+    if ($confirm -cne "YES") {
+        Write-Host "已取消刷機，未對手機進行任何變更。"
+        Pause-Exit 0
+    }
+} else {
     $goAns = Read-Host "確認以上 1 對 1 刷寫清單無誤？按 Enter 開始寫入，或輸入 N 取消"
     if ($goAns -match '^[Nn]$') {
         Write-Host "已取消刷機，未對手機進行任何變更。"

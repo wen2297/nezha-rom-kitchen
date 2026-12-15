@@ -23,13 +23,14 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -180,6 +181,7 @@ def inspect_super_and_erofs(
     tools_dir: Path,
     max_super_bytes: int,
     report: CheckReport,
+    framework_skipped: bool = False,
 ) -> None:
     lpunpack = find_tool("lpunpack", tools_dir)
     fsck_erofs = find_tool("fsck.erofs", tools_dir)
@@ -300,21 +302,12 @@ def inspect_super_and_erofs(
         sys_root = ext_dir / "system_a"
         fw_base = sys_root / "system" / "framework" if (sys_root / "system" / "framework").is_dir() else sys_root / "framework"
 
-        # 2. Verify stale ART/fs-verity caches are cleared
-        stale_hits = []
-        if fw_base.is_dir():
-            for pat in ("boot-framework.vdex*", "*/boot-framework.oat*", "oat/*/services.odex*", "framework.jar.fsv_meta", "services.jar.fsv_meta"):
-                stale_hits.extend(str(p.relative_to(fw_base)) for p in fw_base.glob(pat))
-        if stale_hits:
-            report.fail("舊版 ART / fs-verity 快取清理檢查", f"殘留未清除快取: {', '.join(stale_hits[:5])}")
-        else:
-            report.ok("舊版 ART / fs-verity 快取清理檢查", "無殘留 boot-framework / services.odex / .fsv_meta 衝突快取")
-
-        # 3. Verify framework.jar & services.jar binary DEX headers + NezhaHooks
+        # 2. Verify framework.jar & services.jar binary DEX headers + NezhaHooks
+        framework_has_hooks = False
         for jar_name, expect_hooks in (("framework.jar", True), ("services.jar", False)):
             jar_path = fw_base / jar_name
             if not jar_path.is_file():
-                report.warn(f"{jar_name} DEX 檢查", f"未找到 {jar_path}（若使用 --skip-framework 屬正常）")
+                report.warn(f"{jar_name} DEX 檢查", f"未找到 {jar_path}（若使用 --no-framework-patch 屬正常）")
                 continue
             try:
                 with zipfile.ZipFile(jar_path, "r") as zf:
@@ -332,8 +325,16 @@ def inspect_super_and_erofs(
                         pf.verify_dex_header(dbytes, f"{jar_name}:{dn}")
                         if b"Lcom/nezha/hooks/NezhaHooks;" in dbytes:
                             found_hooks = True
+                    if jar_name == "framework.jar":
+                        framework_has_hooks = found_hooks
                     if expect_hooks and not found_hooks:
-                        report.warn(f"{jar_name} NezhaHooks 檢查", "未偵測到 NezhaHooks（可能使用了 --skip-framework）")
+                        if framework_skipped:
+                            report.ok(
+                                f"{jar_name} ART DEX 標頭驗證",
+                                f"純淨模式 (--no-framework-patch)：{len(dex_list)} 顆原廠 DEX 標頭全數合法",
+                            )
+                        else:
+                            report.warn(f"{jar_name} NezhaHooks 檢查", "未偵測到 NezhaHooks（可能使用了 --no-framework-patch）")
                     else:
                         hook_note = " + NezhaHooks 已注入" if found_hooks else ""
                         report.ok(
@@ -342,6 +343,22 @@ def inspect_super_and_erofs(
                         )
             except Exception as exc:
                 report.fail(f"{jar_name} ART DEX 標頭驗證", str(exc))
+
+        # 3. Verify stale ART/fs-verity caches are cleared (or legitimately kept in --no-framework-patch pure mode)
+        stale_hits = []
+        if fw_base.is_dir():
+            for pat in ("boot-framework.vdex*", "*/boot-framework.oat*", "oat/*/services.odex*", "framework.jar.fsv_meta", "services.jar.fsv_meta"):
+                stale_hits.extend(str(p.relative_to(fw_base)) for p in fw_base.glob(pat))
+        if stale_hits:
+            if framework_skipped and not framework_has_hooks:
+                report.ok(
+                    "舊版 ART / fs-verity 快取清理檢查",
+                    f"純淨模式 (--no-framework-patch) 保留原廠 ART 快取（{len(stale_hits)} 項，屬正常現象）",
+                )
+            else:
+                report.fail("舊版 ART / fs-verity 快取清理檢查", f"殘留未清除快取: {', '.join(stale_hits[:5])}")
+        else:
+            report.ok("舊版 ART / fs-verity 快取清理檢查", "無殘留 boot-framework / services.odex / .fsv_meta 衝突快取")
 
         # 4. Verify NezhaControl.apk + privapp-permissions-nezha.xml match
         apk_candidates = [
@@ -366,9 +383,18 @@ def inspect_super_and_erofs(
             report.warn("NezhaControl 特權 App 檢查", "未在映像內找到 NezhaControl.apk（若使用 --skip-app 屬正常）")
 
 
+def _detect_framework_skipped(release_dir: Path) -> bool:
+    info_file = release_dir / "BUILD_INFO.txt"
+    if not info_file.is_file():
+        return False
+    txt = info_file.read_text(encoding="utf-8", errors="ignore")
+    return bool(re.search(r"^Framework Patch\s*:\s*Skipped\b", txt, re.MULTILINE | re.IGNORECASE))
+
+
 def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = NEZHA_MAX_SUPER_BYTES) -> CheckReport:
     report = CheckReport()
     images_dir = release_dir / "images"
+    passport_path = release_dir / "PREFLASH_VERIFIED.json"
 
     print("========================================================================")
     print("  小米 17 Ultra (nezha) 刷前深度體檢工具 (Pre-Flash Deep Inspector)")
@@ -377,14 +403,16 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
 
     if not images_dir.is_dir():
         report.fail("映像檔目錄檢查", f"找不到 {images_dir}")
+        passport_path.unlink(missing_ok=True)
         return report
 
-    # 1. Binary image headers & zero forbidden bootloader files
+    # 1. Binary image headers & strict 10-file high-level allowlist gate
     try:
         checks = sm.verify_release_images(images_dir, max_super_bytes=max_super_bytes)
-        report.ok("核心映像標頭與零底層引導檔閘門", ", ".join(checks))
+        report.ok("核心映像標頭與 10 檔高層白名單閘門", ", ".join(checks))
     except Exception as exc:
-        report.fail("核心映像標頭與零底層引導檔閘門", str(exc))
+        report.fail("核心映像標頭與 10 檔高層白名單閘門", str(exc))
+        passport_path.unlink(missing_ok=True)
         return report
 
     # 2. Check rescue backups (init_boot_stock.img & vendor_boot_stock.img)
@@ -403,7 +431,8 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
     verify_sha256sums(release_dir, images_dir, report)
 
     # 5. Deep super.img + EROFS + SELinux + DEX verification
-    inspect_super_and_erofs(images_dir, tools_dir, max_super_bytes, report)
+    fw_skipped = _detect_framework_skipped(release_dir)
+    inspect_super_and_erofs(images_dir, tools_dir, max_super_bytes, report, framework_skipped=fw_skipped)
 
     # 6. Framework Hook hit/skip transparency report (if generated)
     fw_report_file = release_dir / "framework_patch_report.txt"
@@ -428,10 +457,28 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
     except Exception:
         pass
 
+    # Write cryptographic verification passport PREFLASH_VERIFIED.json ONLY when 0 FAIL
+    sum_file = release_dir / "SHA256SUMS.txt"
+    if report.failed_count == 0 and sum_file.is_file():
+        sums_hash = hashlib.sha256(sum_file.read_bytes()).hexdigest()
+        passport_payload = {
+            "schema_version": 1,
+            "verified_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "sha256sums_hash": sums_hash,
+            "status": "PASS",
+        }
+        passport_path.write_text(
+            json.dumps(passport_payload, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        report.ok("體檢通行證簽發 (PREFLASH_VERIFIED.json)", f"sha256sums_hash={sums_hash[:12]}...")
+    else:
+        passport_path.unlink(missing_ok=True)
+
     print("========================================================================")
     if report.failed_count == 0:
         print("\033[1;32m  [全部綠燈 PASS] 本刷機包結構、DEX 標頭、SELinux 與防死機檢查 100% 通過！\033[0m")
-        print("\033[1;32m                  高通底層引導鏈零觸碰，可安心執行 flash_rom.bat。\033[0m")
+        print("\033[1;32m                  高通底層引導鏈零觸碰，已簽發 PREFLASH_VERIFIED.json，可安心執行 flash_rom.bat。\033[0m")
     else:
         print(f"\033[1;31m  [攔截 FAIL] 共 {report.failed_count} 項檢查未通過！請勿刷入此包！\033[0m", file=sys.stderr)
     print("========================================================================")

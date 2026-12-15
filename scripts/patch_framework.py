@@ -931,8 +931,11 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
         all_applied: List[str] = []
         all_skipped: List[str] = []
         for r in results:
-            all_applied.extend(r.patches_applied)
-            all_skipped.extend(r.already_patched)
+            stem = Path(r.file_path).stem
+            for sig in r.patches_applied:
+                all_applied.append(sig if sig.startswith(f"{stem}.") else f"{stem}.{sig}")
+            for sig in r.already_patched:
+                all_skipped.append(sig if sig.startswith(f"{stem}.") else f"{stem}.{sig}")
 
         lines.append(
             f"[{kind}] jar={jar_name} patched_dexes={patched_dexes} hooks_dex={hooks_as or 'none'}"

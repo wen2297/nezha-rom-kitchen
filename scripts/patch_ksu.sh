@@ -81,7 +81,16 @@ if [[ -z "${KSUD_BIN}" ]]; then
     fi
 fi
 
-# Auto-detect KMI from boot.img (raw or GZIP-compressed GKI v4 kernel) or init_boot.img
+# Auto-locate magiskboot if available (used for LZ4 kernel KMI detection & ksud)
+if [[ -z "${MAGISKBOOT_BIN}" ]]; then
+    if [[ -x "${TOOLS_DIR}/magiskboot" ]]; then
+        MAGISKBOOT_BIN="${TOOLS_DIR}/magiskboot"
+    elif command -v magiskboot >/dev/null 2>&1; then
+        MAGISKBOOT_BIN="$(command -v magiskboot)"
+    fi
+fi
+
+# Auto-detect KMI from boot.img (raw, GZIP, or LZ4/lz4_legacy compressed GKI kernel) or init_boot.img
 detect_kmi() {
     local img="$1"
     [[ ! -f "${img}" ]] && return 0
@@ -131,16 +140,73 @@ PYEOF
         fi
     fi
 
-    local match
-    match="$(grep -aoE '[0-9]+\.[0-9]+\.[0-9]+-android[0-9]{2}' "${img}" 2>/dev/null | head -n 1 || true)"
-    if [[ -n "${match}" ]]; then
-        local kver android_ver
-        kver="$(echo "${match}" | sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/')"
-        android_ver="$(echo "${match}" | sed -E 's/.*-(android[0-9]{2})$/\1/')"
-        echo "${android_ver}-${kver}"
+    # Scan LZ4 / lz4_legacy compressed GKI kernel via magiskboot unpack + decompress (or system lz4 -d)
+    local kmi_tmp
+    kmi_tmp="$(mktemp -d -t nezha_kmi_XXXXXX)"
+    local found_lz4_kmi=""
+
+    scan_file_for_kmi() {
+        local f="$1"
+        [[ ! -f "${f}" ]] && return 0
+        local m
+        m="$(grep -aoE '[0-9]+\.[0-9]+\.[0-9]+-android[0-9]{2}' "${f}" 2>/dev/null | head -n 1 || true)"
+        if [[ -n "${m}" ]]; then
+            local kv av
+            kv="$(echo "${m}" | sed -E 's/^([0-9]+\.[0-9]+)\..*/\1/')"
+            av="$(echo "${m}" | sed -E 's/.*-(android[0-9]{2})$/\1/')"
+            echo "${av}-${kv}"
+            return 0
+        fi
+        m="$(grep -aoE 'android[0-9]{2}-[0-9]+\.[0-9]+' "${f}" 2>/dev/null | head -n 1 || true)"
+        if [[ -n "${m}" ]]; then
+            echo "${m}"
+            return 0
+        fi
+    }
+
+    if [[ -n "${MAGISKBOOT_BIN}" && -x "${MAGISKBOOT_BIN}" ]]; then
+        local img_abs mb_abs u_rc=0
+        img_abs="$(realpath "${img}")"
+        mb_abs="$(realpath "${MAGISKBOOT_BIN}")"
+        (cd "${kmi_tmp}" && "${mb_abs}" unpack "${img_abs}" >/dev/null 2>&1) || u_rc=$?
+        if [[ "${u_rc}" -eq 0 || "${u_rc}" -eq 3 ]]; then
+            if [[ -f "${kmi_tmp}/kernel" ]]; then
+                found_lz4_kmi="$(scan_file_for_kmi "${kmi_tmp}/kernel")"
+                if [[ -z "${found_lz4_kmi}" ]]; then
+                    if "${mb_abs}" decompress "${kmi_tmp}/kernel" "${kmi_tmp}/kernel.raw" >/dev/null 2>&1; then
+                        found_lz4_kmi="$(scan_file_for_kmi "${kmi_tmp}/kernel.raw")"
+                    fi
+                fi
+            fi
+        fi
+    fi
+
+    if [[ -z "${found_lz4_kmi}" ]] && command -v lz4 >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+        local lz4_off
+        lz4_off="$(python3 - "${img}" << 'PYEOF' 2>/dev/null || true
+import sys
+data = open(sys.argv[1], "rb").read()
+for magic in (b"\x04\x22\x4d\x18", b"\x02\x21\x4c\x18"):
+    pos = data.find(magic)
+    if pos >= 0:
+        print(pos)
+        break
+PYEOF
+)"
+        if [[ -n "${lz4_off}" ]]; then
+            tail -c +"$((lz4_off + 1))" "${img}" 2>/dev/null | lz4 -d -q > "${kmi_tmp}/lz4_kernel.raw" 2>/dev/null || true
+            found_lz4_kmi="$(scan_file_for_kmi "${kmi_tmp}/lz4_kernel.raw")"
+        fi
+    fi
+
+    rm -rf "${kmi_tmp}"
+    if [[ -n "${found_lz4_kmi}" ]]; then
+        echo "${found_lz4_kmi}"
         return 0
     fi
-    match="$(grep -aoE 'android[0-9]{2}-[0-9]+\.[0-9]+' "${img}" 2>/dev/null | head -n 1 || true)"
+
+    local match
+    match="$(scan_file_for_kmi "${img}")"
     if [[ -n "${match}" ]]; then
         echo "${match}"
         return 0

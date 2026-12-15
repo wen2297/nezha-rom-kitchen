@@ -94,7 +94,7 @@ def strip_fstab_avb(text: str) -> Tuple[str, int]:
         kept_flags: List[str] = []
         line_removed = 0
         for flag in flag_list:
-            if flag == "avb" or flag.startswith("avb="):
+            if flag == "avb" or flag.startswith("avb=") or flag.startswith("avb_keys="):
                 line_removed += 1
             else:
                 kept_flags.append(flag)
@@ -645,40 +645,38 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+ALLOWED_RELEASE_IMAGES = frozenset({
+    "vbmeta.img",
+    "vbmeta_system.img",
+    "vbmeta_vendor.img",
+    "boot.img",
+    "vendor_boot.img",
+    "vendor_boot_stock.img",
+    "dtbo.img",
+    "init_boot.img",
+    "init_boot_stock.img",
+    "super.img",
+})
+
+
 def verify_release_images(images_dir: Path, max_super_bytes: int = 15300820992) -> List[str]:
     """
     Pre-release binary sanity check on generated out/images/*.img:
-      - Ensures ZERO Qualcomm bootloader/EDL/radio/VM/sensitive files exist in out/images/
+      - Strict 10-file high-level allowlist (ANY file outside allowlist aborts immediately)
       - super.img: valid Android sparse header (0xED26FF3A) and logical size <= max_super_bytes
-      - vbmeta*.img: valid AVB0 magic header (vbmeta_vendor.img is optional)
+      - vbmeta.img & vbmeta_system.img: REQUIRED (vbmeta_vendor.img is optional);
+        every present vbmeta*.img must be >= 124 bytes, start with AVB0, and have byte 123 Flags == 0
       - init_boot*.img / boot.img: valid ANDROID! boot image magic header
       - vendor_boot*.img: valid VNDRBOOT magic header, and SHA256(vendor_boot.img) != SHA256(vendor_boot_stock.img)
     """
     checks: List[str] = []
-    forbidden_stems = {
-        "xbl", "xbl_config", "xbl_ac_config", "xbl_ramdump", "xbl_sc", "xbl_sc_test_mode",
-        "abl", "uefi", "uefisecapp", "uefi_sec", "tz", "tz_ac_config", "tz_qti_config",
-        "hyp", "hyp_ac_config", "keymaster", "keymint", "aop", "aop_config", "aop_devcfg",
-        "shrm", "devcfg", "tme_fw", "tme_config", "tme_seq_patch",
-        "cpucp", "cpucp_dtb", "soccp", "soccp_dcd", "soccp_debug",
-        "modem", "modemfirmware", "modem-fw", "non-hlos", "dsp", "dspso", "bluetooth", "btfm",
-        "pvmfw", "vm-bootsys", "qtvm_dtbo", "qtvm-dtbo",
-        "cust", "userdata", "persist", "vm-persist", "misc",
-    }
-    forbidden_prefixes = (
-        "xbl", "tz_", "hyp_", "tme_", "aop_", "cpucp", "soccp",
-        "modem", "gpt_", "rawprogram", "patch", "prog_firehose",
-    )
     for f in sorted(images_dir.iterdir()):
         if not f.is_file():
             continue
-        stem_l = f.stem.lower()
-        if (
-            stem_l in forbidden_stems
-            or any(stem_l.startswith(pfx) for pfx in forbidden_prefixes)
-            or f.suffix.lower() in (".elf", ".mbn")
-        ):
-            raise ValueError(f"SAFETY ABORT: Forbidden low-level/sensitive file in release images: {f.name}")
+        if f.name not in ALLOWED_RELEASE_IMAGES:
+            raise ValueError(
+                f"SAFETY ABORT: File outside strict 10-file high-level allowlist in release images: {f.name}"
+            )
 
     super_img = images_dir / "super.img"
     if not super_img.is_file() or super_img.stat().st_size < 28:
@@ -697,12 +695,23 @@ def verify_release_images(images_dir: Path, max_super_bytes: int = 15300820992) 
             )
     checks.append(f"super.img:OK(sparse,{logical_bytes}B)")
 
+    for req_vb in ("vbmeta.img", "vbmeta_system.img"):
+        if not (images_dir / req_vb).is_file():
+            raise ValueError(f"Missing required stock AVB image: {req_vb}")
+
     for vb_name in ("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img"):
         vb_p = images_dir / vb_name
         if vb_p.is_file():
-            if vb_p.read_bytes()[:4] != b"AVB0":
+            vb_hdr = vb_p.read_bytes()[:124]
+            if len(vb_hdr) < 124:
+                raise ValueError(f"{vb_name} is truncated ({len(vb_hdr)} bytes < 124 bytes AVB header)!")
+            if vb_hdr[:4] != b"AVB0":
                 raise ValueError(f"{vb_name} does not start with AVB0 magic!")
-            checks.append(f"{vb_name}:OK(AVB0)")
+            if vb_hdr[123] != 0:
+                raise ValueError(
+                    f"{vb_name} has non-zero AVB Flags byte[123]=0x{vb_hdr[123]:02x} (SM8850 requires stock Flags=0)!"
+                )
+            checks.append(f"{vb_name}:OK(AVB0,Flags=0)")
 
     for boot_name in ("init_boot.img", "init_boot_stock.img", "boot.img"):
         bp = images_dir / boot_name
