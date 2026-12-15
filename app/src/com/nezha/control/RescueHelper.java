@@ -20,7 +20,7 @@ public final class RescueHelper {
     }
 
     public static boolean restartSystemUi() {
-        return PrivilegedHelper.execRoot("pkill -f com.android.systemui || killall com.android.systemui").ok;
+        return PrivilegedHelper.execRoot("pkill -x com.android.systemui || killall com.android.systemui").ok;
     }
 
     /**

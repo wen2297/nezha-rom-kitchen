@@ -81,14 +81,14 @@ NEED_TOOLS=0
 for jar in baksmali.jar smali.jar; do
     [[ ! -s "${REPO_ROOT}/tools/${jar}" ]] && NEED_TOOLS=1
 done
-for bin in ksud payload-dumper-go extract.erofs mkfs.erofs fsck.erofs lpmake lpunpack lpdump; do
+for bin in ksud magiskboot payload-dumper-go extract.erofs mkfs.erofs fsck.erofs lpmake lpunpack lpdump; do
     if [[ ! -x "${REPO_ROOT}/tools/${bin}" ]] && ! command -v "${bin}" >/dev/null 2>&1; then
         NEED_TOOLS=1
     fi
 done
 
 if [[ "${NEED_TOOLS}" -eq 1 ]]; then
-    log_info "自動下載缺失的工具鏈（baksmali / smali / ksud / payload-dumper-go / erofs-tools / lptools）..."
+    log_info "自動下載缺失的工具鏈（baksmali / smali / ksud / magiskboot / payload-dumper-go / erofs-tools / lptools）..."
     AUTO_INSTALL=1 "${REPO_ROOT}/scripts/setup_tools.sh"
 fi
 

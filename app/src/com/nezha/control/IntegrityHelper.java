@@ -181,10 +181,20 @@ public final class IntegrityHelper {
         if (xmlContent == null || xmlContent.trim().isEmpty()) {
             return new OpResult(false, "keybox.xml 內容為空");
         }
+        String lower = xmlContent.toLowerCase(Locale.US);
+        if (lower.contains("<!doctype") || lower.contains("<!entity")) {
+            return new OpResult(false, "拒絕包含 DOCTYPE 或 ENTITY 宣告的不安全 XML");
+        }
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-            factory.setExpandEntityReferences(false);
+            try {
+                factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            } catch (Throwable ignored) {
+            }
+            try {
+                factory.setExpandEntityReferences(false);
+            } catch (Throwable ignored) {
+            }
             DocumentBuilder builder = factory.newDocumentBuilder();
             Document doc = builder.parse(new ByteArrayInputStream(xmlContent.getBytes(StandardCharsets.UTF_8)));
             String rootTag = doc.getDocumentElement() != null ? doc.getDocumentElement().getTagName() : "";

@@ -7,6 +7,7 @@ import android.provider.Settings;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.lang.reflect.Method;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Unified root-backed execution helper for NezhaControl (normal system app).
@@ -122,30 +123,53 @@ public final class PrivilegedHelper {
         Process proc = null;
         try {
             proc = new ProcessBuilder(argv).start();
-            StringBuilder out = new StringBuilder();
-            StringBuilder err = new StringBuilder();
+            final Process pRef = proc;
+            final StringBuilder out = new StringBuilder();
+            final StringBuilder err = new StringBuilder();
 
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream()))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    if (out.length() > 0) out.append('\n');
-                    out.append(line);
+            Thread errThread = new Thread(() -> {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(pRef.getErrorStream()))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (err.length() > 0) err.append('\n');
+                        err.append(line);
+                    }
+                } catch (Throwable ignored) {
                 }
-            }
-            try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getErrorStream()))) {
-                String line;
-                while ((line = br.readLine()) != null) {
-                    if (err.length() > 0) err.append('\n');
-                    err.append(line);
+            }, "nezha-stderr-drain");
+            errThread.setDaemon(true);
+            errThread.start();
+
+            Thread outThread = new Thread(() -> {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(pRef.getInputStream()))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (out.length() > 0) out.append('\n');
+                        out.append(line);
+                    }
+                } catch (Throwable ignored) {
                 }
+            }, "nezha-stdout-drain");
+            outThread.setDaemon(true);
+            outThread.start();
+
+            boolean finished = proc.waitFor(20, TimeUnit.SECONDS);
+            if (!finished) {
+                proc.destroyForcibly();
+                outThread.join(500);
+                errThread.join(500);
+                String errMsg = err.length() > 0 ? (err.toString() + "\ncommand timed out (20s)") : "command timed out (20s)";
+                return new ExecResult(false, -1, out.toString(), errMsg);
             }
-            int code = proc.waitFor();
+            outThread.join(2000);
+            errThread.join(2000);
+            int code = proc.exitValue();
             return new ExecResult(code == 0, code, out.toString(), err.toString());
         } catch (Throwable t) {
             return new ExecResult(false, -1, "", t.getMessage() != null ? t.getMessage() : "exec error");
         } finally {
             if (proc != null) {
-                proc.destroy();
+                proc.destroyForcibly();
             }
         }
     }

@@ -220,9 +220,9 @@ Write-Host "[完成] 小米 17 Ultra (nezha) 方案 B 官改 ROM 已建置完成
 Write-Host "  輸出資料夾：$OutWin"
 Write-Host ""
 Write-Host "  下一步："
-Write-Host "    1. 手機進入 Fastboot 模式（關機後長按 音量下 + 電源鍵）"
-Write-Host "    2. 雙擊輸出資料夾內的 flash_rom.bat（可自由選擇保留資料或三清，絕不鎖 BL）"
-Write-Host "    3. 首次開機後雙擊 install_ksu_modules.bat 安裝 Zygisk 與 Integrity-Box"
+Write-Host "    1. 雙擊輸出資料夾內的 Check_ROM_Before_Flash.bat 通過深度體檢並簽發 PREFLASH_VERIFIED.json"
+Write-Host "    2. 手機進入 Fastboot 模式後雙擊 flash_rom.bat 安全線刷（可自由選擇保留資料或三清，絕不鎖 BL）"
+Write-Host "    3. 首次開機穩定進入桌面後，再雙擊 install_ksu_modules.bat 安裝 Zygisk 與三綠模組"
 Write-Host "========================================================================" -ForegroundColor Green
 
 Start-Process explorer.exe -ArgumentList "`"$OutWin`""

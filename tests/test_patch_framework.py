@@ -1721,4 +1721,39 @@ def test_battery_watchdog_service_declared_in_manifest():
     assert "stopSelf()" in svc_txt
 
 
+def test_final_release_app_and_oneclick_hardening():
+    import re
+
+    bat_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "BatteryChargeHelper.java").read_text(encoding="utf-8")
+    assert "pkill -f nezha_charge_limit.sh" not in bat_txt, "Bare pkill -f causes su -c self-kill"
+    assert "/data/adb/nezha_charge_limit.pid" in bat_txt
+    assert "pkill -f '[n]ezha_charge_limit.sh'" in bat_txt
+    assert "</dev/null >/dev/null 2>&1 &" in bat_txt
+    assert "rawCur / 1000.0f" in bat_txt
+    assert "ua / 1000.0f" in bat_txt
+
+    int_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityHelper.java").read_text(encoding="utf-8")
+    assert "<!doctype" in int_txt and "<!entity" in int_txt
+    assert re.search(
+        r"try\s*\{\s*factory\.setFeature\(\"http://apache\.org/xml/features/disallow-doctype-decl\",\s*true\);\s*\}\s*catch\s*\(Throwable",
+        int_txt,
+        re.DOTALL,
+    ), "disallow-doctype-decl must be wrapped in try/catch for Android Harmony/Expat XML parser"
+
+    priv_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "PrivilegedHelper.java").read_text(encoding="utf-8")
+    assert "waitFor(20, TimeUnit.SECONDS)" in priv_txt
+    assert "destroyForcibly()" in priv_txt
+
+    rescue_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "RescueHelper.java").read_text(encoding="utf-8")
+    assert "pkill -f com.android.systemui" not in rescue_txt
+    assert "pkill -x com.android.systemui" in rescue_txt
+
+    wsl_txt = (REPO_ROOT / "scripts" / "wsl_oneclick.sh").read_text(encoding="utf-8")
+    assert re.search(r"for bin in [^\n]*\bmagiskboot\b", wsl_txt), "wsl_oneclick.sh must check magiskboot"
+
+    ps1_txt = (REPO_ROOT / "scripts" / "OneClick_Build_Nezha.ps1").read_text(encoding="utf-8-sig")
+    assert "Check_ROM_Before_Flash.bat" in ps1_txt
+    assert "PREFLASH_VERIFIED.json" in ps1_txt
+
+
 

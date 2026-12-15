@@ -47,6 +47,7 @@ public final class BatteryChargeHelper {
             "/sys/class/xm_power/charger/smart_charge/smart_night";
 
     private static final String CHARGE_DAEMON_PATH = "/data/adb/service.d/nezha_charge_limit.sh";
+    private static final String CHARGE_PID_PATH = "/data/adb/nezha_charge_limit.pid";
 
     private BatteryChargeHelper() {
     }
@@ -135,8 +136,8 @@ public final class BatteryChargeHelper {
                         cycles = Integer.parseInt(v);
                     } else if ("CUR".equals(k)) {
                         long rawCur = Long.parseLong(v);
-                        // Kernel current_now is typically in uA; normalize to mA
-                        currentMa = Math.abs(rawCur) > 20000 ? (rawCur / 1000.0f) : rawCur;
+                        // GKI 6.12 power_supply current_now is strictly in uA -> convert to mA
+                        currentMa = rawCur / 1000.0f;
                     } else if ("TMP".equals(k)) {
                         tempC = Integer.parseInt(v) / 10.0f;
                     } else if ("VLT".equals(k)) {
@@ -168,7 +169,8 @@ public final class BatteryChargeHelper {
                 if (bm != null) {
                     int ua = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW);
                     if (ua != Integer.MIN_VALUE && ua != 0) {
-                        currentMa = Math.abs(ua) > 20000 ? (ua / 1000.0f) : ua;
+                        // GKI 6.12 BATTERY_PROPERTY_CURRENT_NOW is in uA -> convert to mA
+                        currentMa = ua / 1000.0f;
                     }
                 }
             } catch (Throwable ignored) {
@@ -245,11 +247,19 @@ public final class BatteryChargeHelper {
      * (stop at limit%, resume at limit-2%) and USB unplug watchdog.
      */
     public static boolean setChargeLimit(int percent) {
+        String stopOldDaemon =
+                "if [ -f " + CHARGE_PID_PATH + " ]; then\n"
+                        + "  OLD_PID=$(cat " + CHARGE_PID_PATH + " 2>/dev/null)\n"
+                        + "  [ -n \"$OLD_PID\" ] && kill \"$OLD_PID\" 2>/dev/null || true\n"
+                        + "  rm -f " + CHARGE_PID_PATH + "\n"
+                        + "fi\n"
+                        + "pkill -f '[n]ezha_charge_limit.sh' 2>/dev/null || true\n";
+
         StringBuilder cmd = new StringBuilder();
         cmd.append("setprop ").append(NezhaProps.PROP_CHARGE_LIMIT).append(' ').append(percent).append('\n');
         if (percent <= 0) {
             cmd.append("rm -f ").append(CHARGE_DAEMON_PATH).append('\n');
-            cmd.append("pkill -f nezha_charge_limit.sh 2>/dev/null || true\n");
+            cmd.append(stopOldDaemon);
             cmd.append("[ -e ").append(NODE_MCA_CHARGE_ENABLE)
                     .append(" ] && printf '%s' 'bypass all 1' > ").append(NODE_MCA_CHARGE_ENABLE).append(" 2>/dev/null || true\n");
             cmd.append("[ -e ").append(NODE_SMART_NIGHT)
@@ -259,6 +269,7 @@ public final class BatteryChargeHelper {
 
         String daemonBody =
                 "#!/system/bin/sh\n"
+                        + "echo $$ > " + CHARGE_PID_PATH + "\n"
                         + "MCA_NODE=\"" + NODE_MCA_CHARGE_ENABLE + "\"\n"
                         + "SN_NODE=\"" + NODE_SMART_NIGHT + "\"\n"
                         + "stop_charge() {\n"
@@ -301,6 +312,7 @@ public final class BatteryChargeHelper {
                         + "      fi\n"
                         + "    else\n"
                         + "      resume_charge\n"
+                        + "      rm -f " + CHARGE_PID_PATH + "\n"
                         + "      exit 0\n"
                         + "    fi\n"
                         + "  else\n"
@@ -315,12 +327,12 @@ public final class BatteryChargeHelper {
                         + "done\n";
 
         cmd.append("mkdir -p /data/adb/service.d\n");
+        cmd.append(stopOldDaemon);
         cmd.append("cat << 'NEZHA_EOF' > ").append(CHARGE_DAEMON_PATH).append('\n');
         cmd.append(daemonBody);
         cmd.append("NEZHA_EOF\n");
         cmd.append("chmod 0755 ").append(CHARGE_DAEMON_PATH).append('\n');
-        cmd.append("pkill -f nezha_charge_limit.sh 2>/dev/null || true\n");
-        cmd.append("nohup sh ").append(CHARGE_DAEMON_PATH).append(" >/dev/null 2>&1 &\n");
+        cmd.append("nohup sh ").append(CHARGE_DAEMON_PATH).append(" </dev/null >/dev/null 2>&1 &\n");
         return PrivilegedHelper.execRoot(cmd.toString()).ok;
     }
 }
