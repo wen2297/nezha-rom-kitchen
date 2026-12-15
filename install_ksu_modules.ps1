@@ -69,7 +69,7 @@ function Find-ModuleZip([string[]]$Patterns) {
 }
 
 $zygiskZip = Find-ModuleZip @("*ZygiskNext*.zip", "*ReZygisk*.zip", "*zygisk*.zip")
-$integrityZip = Find-ModuleZip @("*Integrity-Box*.zip", "*IntegrityBox*.zip", "*TrickyStore*.zip")
+$integrityZip = Find-ModuleZip @("*Integrity-Box*.zip", "*IntegrityBox*.zip", "*TrickyStore*.zip", "*TEESimulator*.zip")
 
 if (-not $zygiskZip) {
     Write-Host "[錯誤] 在 $ModDir 找不到 ZygiskNext-*.zip 或 ReZygisk-*.zip！" -ForegroundColor Red
@@ -77,7 +77,7 @@ if (-not $zygiskZip) {
     Pause-Exit 1
 }
 if (-not $integrityZip) {
-    Write-Host "[錯誤] 在 $ModDir 找不到 Integrity-Box-*.zip！" -ForegroundColor Red
+    Write-Host "[錯誤] 在 $ModDir 找不到 Integrity-Box / TrickyStore / TEESimulator 壓縮檔！" -ForegroundColor Red
     Write-Host "       請先自行下載並放入 modules\ 資料夾後重試。" -ForegroundColor Yellow
     Pause-Exit 1
 }
@@ -105,7 +105,16 @@ Write-Host ""
 Write-Host "【提醒】請先確認純淨系統可穩定正常開機進入桌面後，再安裝與啟用三綠模組！" -ForegroundColor Yellow
 Write-Host "[衝突檢查] 掃描手機已安裝模組 (/data/adb/modules) 與待安裝壓縮檔..." -ForegroundColor Cyan
 
-$devModLines = & $AdbExe shell 'su -c "for d in /data/adb/modules/*; do [ -d \"\$d\" ] || continue; [ -f \"\$d/disable\" ] || [ -f \"\$d/remove\" ] && continue; id=\$(grep -m1 \"^id=\" \"\$d/module.prop\" 2>/dev/null | cut -d= -f2-); nm=\$(grep -m1 \"^name=\" \"\$d/module.prop\" 2>/dev/null | cut -d= -f2-); echo \"\$(basename \"\$d\")|\${id}|\${nm}\"; done"' 2>$null
+$scanSh = @'
+for d in /data/adb/modules/*; do
+  [ -d "$d" ] || continue
+  [ -f "$d/disable" ] || [ -f "$d/remove" ] && continue
+  id=$(grep -m1 '^id=' "$d/module.prop" 2>/dev/null | cut -d= -f2-)
+  nm=$(grep -m1 '^name=' "$d/module.prop" 2>/dev/null | cut -d= -f2-)
+  printf '%s|%s|%s\n' "$(basename "$d")" "$id" "$nm"
+done
+'@
+$devModLines = ($scanSh -replace "`r`n", "`n") | & $AdbExe shell "su -c sh" 2>$null
 $allCheckItems = @()
 if ($devModLines) { $allCheckItems += $devModLines }
 $allCheckItems += (Split-Path $zygiskZip -Leaf)

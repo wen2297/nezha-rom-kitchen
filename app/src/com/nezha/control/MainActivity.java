@@ -948,6 +948,7 @@ public class MainActivity extends Activity {
         }
         mExecutor.execute(() -> {
             boolean ok = BatteryChargeHelper.setBypassCharging(enable);
+            BatteryWatchdogService.syncServiceState(this);
             mMainHandler.post(() -> {
                 Toast.makeText(this,
                         ok ? (enable ? "已開啟硬體旁路供電 (0 mA)" : "已恢復正常快充") : "切換硬體旁路失敗",
@@ -961,6 +962,7 @@ public class MainActivity extends Activity {
         if (!requireRootOrWarn()) return;
         mExecutor.execute(() -> {
             boolean ok = BatteryChargeHelper.setChargeLimit(pct);
+            BatteryWatchdogService.syncServiceState(this);
             mMainHandler.post(() -> {
                 if (ok) updateChargeLimitButtons(pct);
                 Toast.makeText(this,

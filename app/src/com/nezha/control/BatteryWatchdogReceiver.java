@@ -5,37 +5,34 @@ import android.content.Context;
 import android.content.Intent;
 
 /**
- * USB unplug watchdog receiver: when charger is disconnected, immediately release
- * Xiaomi 17 Surge MCA ("bypass all 1") / smart_night ("0") charge-stop votes so
- * the device never gets stuck refusing to charge on the next plug-in.
+ * Boot-completed receiver (exempt system broadcast on Android 14-17):
+ *   1. Immediately releases any stale Surge MCA ("bypass all 1") / smart_night ("0")
+ *      charge-stop lock left over from an abnormal shutdown or crash.
+ *   2. If the user has enabled a persistent charge limit (80/85/90%), re-arms the
+ *      daemon and starts BatteryWatchdogService to monitor USB unplug & 2% hysteresis.
  */
 public class BatteryWatchdogReceiver extends BroadcastReceiver {
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (intent == null || intent.getAction() == null) return;
-        String action = intent.getAction();
-        if (Intent.ACTION_POWER_DISCONNECTED.equals(action)) {
-            PendingResult pr = goAsync();
-            new Thread(() -> {
-                try {
-                    BatteryChargeHelper.releaseChargingVoteOnUnplug();
-                } finally {
-                    pr.finish();
-                }
-            }).start();
-        } else if (Intent.ACTION_BOOT_COMPLETED.equals(action)) {
-            PendingResult pr = goAsync();
-            new Thread(() -> {
-                try {
-                    int lim = PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0);
-                    if (lim >= 60) {
-                        BatteryChargeHelper.setChargeLimit(lim);
-                    }
-                } finally {
-                    pr.finish();
-                }
-            }).start();
+        if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+            return;
         }
+        final Context appCtx = context.getApplicationContext();
+        final PendingResult pr = goAsync();
+        new Thread(() -> {
+            try {
+                // Always restore normal charging on boot to clear any stale bypass lock
+                BatteryChargeHelper.releaseChargingVoteOnUnplug();
+
+                int lim = PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0);
+                if (lim >= 60) {
+                    BatteryChargeHelper.setChargeLimit(lim);
+                    BatteryWatchdogService.syncServiceState(appCtx);
+                }
+            } finally {
+                pr.finish();
+            }
+        }).start();
     }
 }

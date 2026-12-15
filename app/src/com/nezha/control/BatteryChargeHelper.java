@@ -207,6 +207,24 @@ public final class BatteryChargeHelper {
     }
 
     /**
+     * Write hardware pause/resume directly without altering persist.sys.nezha.bypass_charge
+     * (used by BatteryWatchdogService for 2% hysteresis charge-limit control).
+     */
+    public static boolean applyChargePauseRaw(boolean pause) {
+        String mcaVal = pause ? "bypass all 0" : "bypass all 1";
+        String snVal = pause ? "1" : "0";
+        String script =
+                "APPLIED=0\n"
+                        + "if [ -e " + NODE_MCA_CHARGE_ENABLE + " ]; then\n"
+                        + "  printf '%s' '" + mcaVal + "' > " + NODE_MCA_CHARGE_ENABLE + " && APPLIED=1\n"
+                        + "elif [ -e " + NODE_SMART_NIGHT + " ]; then\n"
+                        + "  printf '%s' '" + snVal + "' > " + NODE_SMART_NIGHT + " && APPLIED=1\n"
+                        + "fi\n"
+                        + "[ $APPLIED -eq 1 ]\n";
+        return PrivilegedHelper.execRoot(script).ok;
+    }
+
+    /**
      * USB Unplug Watchdog action: immediately release any bypass/stop-charge vote
      * so the next charger plug-in always charges normally.
      */

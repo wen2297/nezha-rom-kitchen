@@ -19,7 +19,10 @@ public class TileBypassChargeService extends TileService {
         super.onClick();
         boolean next = !PrivilegedHelper.getPropBool(NezhaProps.PROP_BYPASS_CHARGE, false);
         updateTile(next);
-        new Thread(() -> BatteryChargeHelper.setBypassCharging(next)).start();
+        new Thread(() -> {
+            BatteryChargeHelper.setBypassCharging(next);
+            BatteryWatchdogService.syncServiceState(this);
+        }).start();
     }
 
     private void updateTile(boolean active) {

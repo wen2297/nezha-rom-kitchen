@@ -102,7 +102,7 @@ if [[ "${CLEANER_ONLY}" -eq 0 ]]; then
         ZYGISK_ZIP="$(find_first_zip "${MODULES_DIR}" '*ZygiskNext*.zip' '*ReZygisk*.zip' '*zygisk*.zip')"
     fi
     if [[ -z "${INTEGRITY_ZIP}" ]]; then
-        INTEGRITY_ZIP="$(find_first_zip "${MODULES_DIR}" '*Integrity-Box*.zip' '*IntegrityBox*.zip' '*TrickyStore*.zip')"
+        INTEGRITY_ZIP="$(find_first_zip "${MODULES_DIR}" '*Integrity-Box*.zip' '*IntegrityBox*.zip' '*TrickyStore*.zip' '*TEESimulator*.zip')"
     fi
 
     if [[ -z "${ZYGISK_ZIP}" ]]; then

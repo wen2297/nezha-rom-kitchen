@@ -1698,8 +1698,27 @@ def test_flash_rom_sh_fb_getvar_exact_key_rejects_failed_lines(tmp_path: Path):
 def test_install_ksu_modules_has_zygisk_conflict_and_clean_boot_guard():
     for rel in ("scripts/install_ksu_modules.sh", "install_ksu_modules.ps1"):
         txt = (REPO_ROOT / rel).read_text(encoding="utf-8-sig")
-        for kw in ("ZygiskNext", "ReZygisk", "NeoZygisk", "Shamiko", "純淨系統"):
-            assert kw in txt, f"{rel} missing expected Zygisk conflict/clean-boot guard keyword: {kw}"
+        for kw in ("ZygiskNext", "ReZygisk", "NeoZygisk", "Shamiko", "純淨系統", "*TEESimulator*.zip"):
+            assert kw in txt, f"{rel} missing expected keyword: {kw}"
+
+    ps1_txt = (REPO_ROOT / "install_ksu_modules.ps1").read_text(encoding="utf-8-sig")
+    assert 'su -c sh' in ps1_txt, "install_ksu_modules.ps1 must pipe POSIX sh via 'su -c sh'"
+    assert r'\"\$d\"' not in ps1_txt, "install_ksu_modules.ps1 must NOT pass fragile nested quotes to adb.exe"
+
+
+def test_battery_watchdog_service_declared_in_manifest():
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert 'android:name=".BatteryWatchdogService"' in manifest_txt
+    assert 'android:foregroundServiceType="specialUse"' in manifest_txt
+    assert 'android:value="battery_charge_watchdog"' in manifest_txt
+    assert "ACTION_POWER_DISCONNECTED" not in manifest_txt, (
+        "Static ACTION_POWER_DISCONNECTED is dropped on Android 14-17; must be dynamically registered in BatteryWatchdogService"
+    )
+    svc_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "BatteryWatchdogService.java").read_text(encoding="utf-8")
+    assert "ACTION_POWER_DISCONNECTED" in svc_txt
+    assert "ACTION_BATTERY_CHANGED" in svc_txt
+    assert "registerReceiver(" in svc_txt
+    assert "stopSelf()" in svc_txt
 
 
 
