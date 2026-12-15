@@ -113,6 +113,7 @@ for d in /data/adb/modules/*; do
   nm=$(grep -m1 '^name=' "$d/module.prop" 2>/dev/null | cut -d= -f2-)
   printf '%s|%s|%s\n' "$(basename "$d")" "$id" "$nm"
 done
+# end
 '@
 $devModLines = ($scanSh -replace "`r`n", "`n") | & $AdbExe shell "su -c sh" 2>$null
 $allCheckItems = @()

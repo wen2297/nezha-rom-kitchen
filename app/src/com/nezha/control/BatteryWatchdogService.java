@@ -167,8 +167,10 @@ public class BatteryWatchdogService extends Service {
         mWasPlugged = true;
 
         if (bypass) {
-            BatteryChargeHelper.applyChargePauseRaw(true);
-            mHysteresisPaused = true;
+            if (!mHysteresisPaused) {
+                BatteryChargeHelper.applyChargePauseRaw(true);
+                mHysteresisPaused = true;
+            }
             return;
         }
 
