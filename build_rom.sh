@@ -915,7 +915,9 @@ if [[ "${SKIP_VENDOR_BOOT}" -eq 0 ]]; then
             --vendor-boot "${STOCK_VENDOR_BOOT}" \
             --out-dir "${OUT_DIR}/images"
     else
-        log_warn "vendor_boot.img not found in extracted stock images; skipping vendor_boot fstab AVB patch."
+        log_err "建置中止！找不到 ${STOCK_VENDOR_BOOT}！SM8850 在 vbmeta Flags=0 模式下必須對 vendor_boot.img 執行 fstab 去 AVB，否則將無法開機！"
+        log_err "請改用完整官方 .tgz 線刷包（含 vendor_boot.img），或於合成測試時明確加上 --skip-vendor-boot。"
+        exit 1
     fi
 else
     log_warn "Step 7.5: Skipping vendor_boot fstab AVB patch (--skip-vendor-boot)."
@@ -1117,6 +1119,7 @@ echo ""
 log_ok "=================================================================="
 log_ok " Nezha Plan-B ROM 建置完成！"
 log_ok " 輸出目錄 : ${OUT_DIR}"
-log_ok " 線刷指令 : Windows 雙擊 flash_rom.bat / Linux 執行 ./flash_rom.sh"
-log_ok " 模組安裝 : 開機後執行 install_ksu_modules.bat / ./install_ksu_modules.sh"
+log_ok " 步驟 1   : 先執行 Check_ROM_Before_Flash.bat（簽發體檢通行證 PREFLASH_VERIFIED.json）"
+log_ok " 步驟 2   : 體檢全綠後再執行 flash_rom.bat / ./flash_rom.sh 安全線刷"
+log_ok " 步驟 3   : 開機後執行 install_ksu_modules.bat / ./install_ksu_modules.sh"
 log_ok "=================================================================="

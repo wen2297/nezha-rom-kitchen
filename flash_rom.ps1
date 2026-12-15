@@ -242,8 +242,8 @@ function Verify-ImageBinaryHeaders([string]$ModeKind, [string[]]$FileNames) {
                 Pause-Exit 1
             }
         } elseif ($name -eq "super.img") {
-            if ($nRead -lt 28 -or ([BitConverter]::ToUInt32($buf, 0) -ne 0xED26FF3A)) {
-                Write-Host "[安全中止] super.img 非合法 Android Sparse 映像 (0xED26FF3A)！" -ForegroundColor Red
+            if ($nRead -lt 28 -or -not ($buf[0] -eq 0x3A -and $buf[1] -eq 0xFF -and $buf[2] -eq 0x26 -and $buf[3] -eq 0xED)) {
+                Write-Host "[安全中止] super.img 非合法 Android Sparse 映像 (magic != 3A FF 26 ED)！" -ForegroundColor Red
                 Pause-Exit 1
             }
         }
@@ -251,113 +251,119 @@ function Verify-ImageBinaryHeaders([string]$ModeKind, [string[]]$FileNames) {
     Write-Host "[通過] 二進位魔術字與 vbmeta Flags=0 覆核全數通過。" -ForegroundColor Green
 }
 
-# 檢查 fastboot 版本（低於 r34 印出醒目警告）
-$fbVerOut = ((& $FbExe --version 2>&1) -join "`n")
-if ($fbVerOut -match 'version\s+(\d+)\.') {
-    $fbMajor = [int]$Matches[1]
-    if ($fbMajor -lt 34) {
-        Write-Host "[警告] 偵測到較舊版本 fastboot (r$fbMajor)！建議升級至 Android Platform Tools r34+ 以完整支援 SM8850。" -ForegroundColor Yellow
+function Assert-FastbootDeviceReady {
+    # 檢查 fastboot 版本（低於 r34 印出醒目警告）
+    $fbVerOut = ((& $FbExe --version 2>&1) -join "`n")
+    if ($fbVerOut -match 'version\s+(\d+)\.') {
+        $fbMajor = [int]$Matches[1]
+        if ($fbMajor -lt 34) {
+            Write-Host "[警告] 偵測到較舊版本 fastboot (r$fbMajor)！建議升級至 Android Platform Tools r34+ 以完整支援 SM8850。" -ForegroundColor Yellow
+        }
     }
-}
 
-# 檢查 Fastboot 裝置連線（嚴禁多台裝置同時連線）
-Write-Host "[檢查] 正在偵測處於 Fastboot 模式的手機..."
-$fbDevices = @((& $FbExe devices) | Where-Object { $_ -match '^\S+\s+fastboot\b' })
-if ($fbDevices.Count -eq 0) {
-    Write-Host ""
-    Write-Host "[未偵測到裝置] 目前沒有手機處於 Fastboot 模式！" -ForegroundColor Yellow
-    Write-Host "  請確認："
-    Write-Host "    1. 手機關機後長按「音量下 + 電源鍵」進入橘色 FASTBOOT 畫面"
-    Write-Host "    2. 使用原廠 USB 線連接電腦（建議插主機板後方 USB 孔）"
-    Write-Host "    3. 裝置管理員已正確安裝 Android Bootloader Interface 驅動"
-    Pause-Exit 1
-} elseif ($fbDevices.Count -gt 1) {
-    Write-Host ""
-    Write-Host "[安全中止] 同時偵測到 $($fbDevices.Count) 台 Fastboot 裝置！" -ForegroundColor Red
-    Write-Host "           為防誤刷錯機型，請拔除多餘手機，僅保留小米 17 Ultra 後再重試。" -ForegroundColor Yellow
-    Pause-Exit 1
-}
-
-# 檢查是否誤處於 FastbootD (is-userspace == yes)
-$isUserspace = Get-FbVar "is-userspace"
-if ($isUserspace -ieq "yes") {
-    Write-Host ""
-    Write-Host "[安全中止] 偵測到手機目前處於 FastbootD (is-userspace=yes) 模式！" -ForegroundColor Red
-    Write-Host "           請先執行 fastboot reboot bootloader 回到橘色 Bootloader Fastboot 畫面後再刷機。" -ForegroundColor Yellow
-    Pause-Exit 1
-}
-
-# 檢查電量（battery-voltage < 3700 mV / 3.7 V 即攔截）
-$batRaw = Get-FbVar "battery-voltage"
-if ($batRaw -match '([0-9]+(?:\.[0-9]+)?)') {
-    $batVal = [double]$Matches[1]
-    $batMv = if ($batRaw -match 'mv' -or $batVal -gt 100.0) { [int]$batVal } else { [int]($batVal * 1000) }
-    Write-Host "[檢查] 裝置電池電壓 (battery-voltage)：$batMv mV ($batRaw)"
-    if ($batMv -lt 3700) {
+    # 檢查 Fastboot 裝置連線（嚴禁多台裝置同時連線）
+    Write-Host "[檢查] 正在偵測處於 Fastboot 模式的手機..."
+    $fbDevices = @((& $FbExe devices) | Where-Object { $_ -match '^\S+\s+fastboot\b' })
+    if ($fbDevices.Count -eq 0) {
         Write-Host ""
-        Write-Host "[安全中止] 裝置電量過低 ($batMv mV < 3700 mV 安全門檻)！" -ForegroundColor Red
-        Write-Host "           寫入大型 super.img 中途斷電恐造成系統損毀，請先充電後再試。" -ForegroundColor Yellow
+        Write-Host "[未偵測到裝置] 目前沒有手機處於 Fastboot 模式！" -ForegroundColor Yellow
+        Write-Host "  請確認："
+        Write-Host "    1. 手機關機後長按「音量下 + 電源鍵」進入橘色 FASTBOOT 畫面"
+        Write-Host "    2. 使用原廠 USB 線連接電腦（建議插主機板後方 USB 孔）"
+        Write-Host "    3. 裝置管理員已正確安裝 Android Bootloader Interface 驅動"
+        Pause-Exit 1
+    } elseif ($fbDevices.Count -gt 1) {
+        Write-Host ""
+        Write-Host "[安全中止] 同時偵測到 $($fbDevices.Count) 台 Fastboot 裝置！" -ForegroundColor Red
+        Write-Host "           為防誤刷錯機型，請拔除多餘手機，僅保留小米 17 Ultra 後再重試。" -ForegroundColor Yellow
         Pause-Exit 1
     }
-}
 
-# 印出裝置硬體資訊（current-slot / max-download-size / version-bootloader / version-baseband / oem hwid）
-$curSlot = Get-FbVar "current-slot"
-$maxDl   = Get-FbVar "max-download-size"
-$verBl   = Get-FbVar "version-bootloader"
-$verBb   = Get-FbVar "version-baseband"
-Write-Host "[裝置] slot=$curSlot | max-dl=$maxDl | bl=$verBl | bb=$verBb" -ForegroundColor DarkGray
-$oemHwid = ((& $FbExe oem hwid 2>&1) -join " ").Trim()
-if ($oemHwid) {
-    Write-Host "[裝置] HWID：$($oemHwid.Substring(0, [Math]::Min(120, $oemHwid.Length)))" -ForegroundColor DarkGray
-    $biPath = Join-Path $BaseDir "BUILD_INFO.txt"
-    if (Test-Path $biPath) {
-        $biTxt = Get-Content -LiteralPath $biPath -Raw
-        if ($biTxt -match '(?m)^Region Profile\s*:\s*(\S+)') {
-            $romRegion = $Matches[1].Trim().ToLowerInvariant()
-            if ($romRegion -eq "global" -and $oemHwid -match '(?i)\bCN\b') {
-                Write-Host "[跨區提醒] 裝置 HWID 含 CN 標記，但本刷機包為 global 國際版；請確認已先以官方同區線刷包對齊底層韌體！" -ForegroundColor Yellow
-            } elseif ($romRegion -eq "cn" -and $oemHwid -match '(?i)(GLOBAL|EEA|TW)') {
-                Write-Host "[跨區提醒] 裝置 HWID 含國際/台版標記，但本刷機包為 cn 陸版；請確認已先以官方同區線刷包對齊底層韌體！" -ForegroundColor Yellow
+    # 檢查是否誤處於 FastbootD (is-userspace == yes)
+    $isUserspace = Get-FbVar "is-userspace"
+    if ($isUserspace -ieq "yes") {
+        Write-Host ""
+        Write-Host "[安全中止] 偵測到手機目前處於 FastbootD (is-userspace=yes) 模式！" -ForegroundColor Red
+        Write-Host "           請先執行 fastboot reboot bootloader 回到橘色 Bootloader Fastboot 畫面後再刷機。" -ForegroundColor Yellow
+        Pause-Exit 1
+    }
+
+    # 檢查電量（僅 2000 <= batMv < 3700 硬性攔截；< 2000 屬感測器未上報改印警告不鎖死）
+    $batRaw = Get-FbVar "battery-voltage"
+    if ($batRaw -match '([0-9]+(?:\.[0-9]+)?)') {
+        $batVal = [double]$Matches[1]
+        $batMv = if ($batRaw -match 'mv' -or $batVal -gt 100.0) { [int]$batVal } else { [int]($batVal * 1000) }
+        Write-Host "[檢查] 裝置電池電壓 (battery-voltage)：$batMv mV ($batRaw)"
+        if ($batMv -ge 2000 -and $batMv -lt 3700) {
+            Write-Host ""
+            Write-Host "[安全中止] 裝置電量過低 ($batMv mV < 3700 mV 安全門檻)！" -ForegroundColor Red
+            Write-Host "           寫入大型 super.img 中途斷電恐造成系統損毀，請先充電後再試。" -ForegroundColor Yellow
+            Pause-Exit 1
+        } elseif ($batMv -lt 2000) {
+            Write-Host "[提醒] 電池電壓讀值異常或感測器未上報 ($batMv mV)，請自行確認手機電量高於 30% 後繼續。" -ForegroundColor Yellow
+        }
+    }
+
+    # 印出裝置硬體資訊（current-slot / max-download-size / version-bootloader / version-baseband / oem hwid）
+    $curSlot = Get-FbVar "current-slot"
+    $maxDl   = Get-FbVar "max-download-size"
+    $verBl   = Get-FbVar "version-bootloader"
+    $verBb   = Get-FbVar "version-baseband"
+    Write-Host "[裝置] slot=$curSlot | max-dl=$maxDl | bl=$verBl | bb=$verBb" -ForegroundColor DarkGray
+    $oemHwid = ((& $FbExe oem hwid 2>&1) -join " ").Trim()
+    if ($oemHwid) {
+        Write-Host "[裝置] HWID：$($oemHwid.Substring(0, [Math]::Min(120, $oemHwid.Length)))" -ForegroundColor DarkGray
+        if ($oemHwid -notmatch '(?i)(FAILED|unknown\s+command)') {
+            $biPath = Join-Path $BaseDir "BUILD_INFO.txt"
+            if (Test-Path $biPath) {
+                $biTxt = Get-Content -LiteralPath $biPath -Raw
+                if ($biTxt -match '(?m)^Region Profile\s*:\s*(\S+)') {
+                    $romRegion = $Matches[1].Trim().ToLowerInvariant()
+                    if ($romRegion -eq "global" -and $oemHwid -match '(?i)\bCN\b') {
+                        Write-Host "[跨區提醒] 裝置 HWID 含 CN 標記，但本刷機包為 global 國際版；請確認已先以官方同區線刷包對齊底層韌體！" -ForegroundColor Yellow
+                    } elseif ($romRegion -eq "cn" -and $oemHwid -match '(?i)\b(GLOBAL|EEA|TW)\b') {
+                        Write-Host "[跨區提醒] 裝置 HWID 含國際/台版標記，但本刷機包為 cn 陸版；請確認已先以官方同區線刷包對齊底層韌體！" -ForegroundColor Yellow
+                    }
+                }
             }
         }
     }
-}
 
-Write-Host "[檢查] 正在確認機型代號、Bootloader 與防回滾狀態..."
-$actualProduct = Get-FbVar "product"
-if ($actualProduct -ne $ExpectedProduct) {
-    Write-Host ""
-    Write-Host "[安全中止] 裝置代號不符！預期 '$ExpectedProduct'（小米 17 Ultra），實際偵測：'$actualProduct'" -ForegroundColor Red
-    Write-Host "           拒絕跨機型刷入以防變磚！" -ForegroundColor Yellow
-    Pause-Exit 1
-}
-Write-Host "[通過] 機型驗證正確：$actualProduct" -ForegroundColor Green
+    Write-Host "[檢查] 正在確認機型代號、Bootloader 與防回滾狀態..."
+    $actualProduct = Get-FbVar "product"
+    if ($actualProduct -ne $ExpectedProduct) {
+        Write-Host ""
+        Write-Host "[安全中止] 裝置代號不符！預期 '$ExpectedProduct'（小米 17 Ultra），實際偵測：'$actualProduct'" -ForegroundColor Red
+        Write-Host "           拒絕跨機型刷入以防變磚！" -ForegroundColor Yellow
+        Pause-Exit 1
+    }
+    Write-Host "[通過] 機型驗證正確：$actualProduct" -ForegroundColor Green
 
-$unlocked = Get-FbVar "unlocked"
-if ($unlocked -ine "yes") {
-    Write-Host ""
-    Write-Host "[安全中止] Bootloader 尚未解鎖 (unlocked=$unlocked)，禁止刷入官改 ROM！" -ForegroundColor Red
-    Pause-Exit 1
-}
-Write-Host "[通過] Bootloader 已解鎖（刷機全程將保持解鎖，絕不回鎖）。" -ForegroundColor Green
+    $unlocked = Get-FbVar "unlocked"
+    if ($unlocked -ine "yes") {
+        Write-Host ""
+        Write-Host "[安全中止] Bootloader 尚未解鎖 (unlocked=$unlocked)，禁止刷入官改 ROM！" -ForegroundColor Red
+        Pause-Exit 1
+    }
+    Write-Host "[通過] Bootloader 已解鎖（刷機全程將保持解鎖，絕不回鎖）。" -ForegroundColor Green
 
-# 小米防回滾 (ARB) 檢查
-$antiFile = Join-Path $BaseDir "anti_ver.txt"
-if (Test-Path $antiFile) {
-    $romAntiStr = ((Get-Content $antiFile -Raw) -replace '[^0-9]', '')
-    $devAntiStr = ((Get-FbVar "anti") -replace '[^0-9]', '')
-    if ($romAntiStr -and $devAntiStr) {
-        $romAnti = [int]$romAntiStr
-        $devAnti = [int]$devAntiStr
-        Write-Host "[檢查] 小米防回滾 ARB：裝置=$devAnti，本刷機包=$romAnti"
-        if ($devAnti -gt $romAnti) {
-            Write-Host ""
-            Write-Host "[安全中止] 目標刷機包版本過舊（裝置 ARB $devAnti > 刷機包 $romAnti）！" -ForegroundColor Red
-            Write-Host "           禁止降級以防觸發防回滾變磚或資料解密失敗。" -ForegroundColor Yellow
-            Pause-Exit 1
+    # 小米防回滾 (ARB) 檢查
+    $antiFile = Join-Path $BaseDir "anti_ver.txt"
+    if (Test-Path $antiFile) {
+        $romAntiStr = ((Get-Content $antiFile -Raw) -replace '[^0-9]', '')
+        $devAntiStr = ((Get-FbVar "anti") -replace '[^0-9]', '')
+        if ($romAntiStr -and $devAntiStr) {
+            $romAnti = [int]$romAntiStr
+            $devAnti = [int]$devAntiStr
+            Write-Host "[檢查] 小米防回滾 ARB：裝置=$devAnti，本刷機包=$romAnti"
+            if ($devAnti -gt $romAnti) {
+                Write-Host ""
+                Write-Host "[安全中止] 目標刷機包版本過舊（裝置 ARB $devAnti > 刷機包 $romAnti）！" -ForegroundColor Red
+                Write-Host "           禁止降級以防觸發防回滾變磚或資料解密失敗。" -ForegroundColor Yellow
+                Pause-Exit 1
+            }
+            Write-Host "[通過] ARB 防回滾檢查通過。" -ForegroundColor Green
         }
-        Write-Host "[通過] ARB 防回滾檢查通過。" -ForegroundColor Green
     }
 }
 
@@ -379,7 +385,7 @@ Write-Host "      -> 使用原版 init_boot_stock.img 刷入完整官改系統"
 Write-Host ""
 Write-Host "  [5] 進階救援（重啟至 Recovery / FastbootD / ADB 安全停用全部 KSU 模組）" -ForegroundColor Magenta
 Write-Host ""
-Write-Host "  [6] 刷前備份手機現有開機分區（需手機已開機並具 KSU Root）" -ForegroundColor DarkCyan
+Write-Host "  [6] 刷前備份手機現有開機分區（需手機已開機並具 KSU Root，走 ADB）" -ForegroundColor DarkCyan
 Write-Host "========================================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -405,6 +411,71 @@ function Assert-ImagesAllowlist {
     }
     Write-Host "[Gate 4 通過] 映像目錄嚴格 10 檔高層白名單複核完成（零底層/基頻/敏感禁區檔案）。" -ForegroundColor Green
 }
+
+# 模式 6：透過 ADB Root 備份現有關鍵開機分區（不要求 Fastboot 模式）
+if ($modeSel -eq "6") {
+    $adbExe = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
+    if (-not $adbExe -and (Test-Path (Join-Path (Split-Path $FbExe -Parent) "adb.exe"))) {
+        $adbExe = Join-Path (Split-Path $FbExe -Parent) "adb.exe"
+    }
+    if (-not $adbExe) {
+        Write-Host "[錯誤] 找不到 adb.exe。" -ForegroundColor Red
+        Pause-Exit 1
+    }
+    $ts = Get-Date -Format "yyyyMMdd_HHmmss"
+    $bakDir = Join-Path $PSScriptRoot "backup\nezha_$ts"
+    New-Item -ItemType Directory -Path $bakDir -Force | Out-Null
+    Write-Host "[備份] 等待已開機的手機 ADB 連線..." -ForegroundColor Cyan
+    & $adbExe wait-for-device
+    $slot = ((& $adbExe shell getprop ro.boot.slot_suffix) -join "").Trim()
+    if ([string]::IsNullOrWhiteSpace($slot)) { $slot = "_a" }
+    foreach ($p in @("init_boot", "boot", "vendor_boot", "dtbo", "vbmeta", "vbmeta_system", "vbmeta_vendor")) {
+        Write-Host "  - 備份 ${p}${slot}.img"
+        & $adbExe shell "su -c 'dd if=/dev/block/by-name/${p}${slot} of=/data/local/tmp/bak_${p}.img bs=4M 2>/dev/null'"
+        & $adbExe pull "/data/local/tmp/bak_${p}.img" (Join-Path $bakDir "${p}${slot}.img") | Out-Null
+        & $adbExe shell "su -c 'rm -f /data/local/tmp/bak_${p}.img'" | Out-Null
+    }
+    Write-Host "[完成] 已備份至：$bakDir" -ForegroundColor Green
+    Pause-Exit 0
+}
+
+# 模式 5：進階救援選單（[C] 走 ADB 不要求 Fastboot；[A]/[B] 走 Fastboot 檢查）
+if ($modeSel -eq "5") {
+    Write-Host ""
+    Write-Host "請選擇救援操作：" -ForegroundColor Magenta
+    Write-Host "  [A] 重啟進入 Recovery 模式（Fastboot）"
+    Write-Host "  [B] 重啟進入 FastbootD 模式（Fastboot）"
+    Write-Host "  [C] 透過 ADB 一鍵停用全部 KernelSU 模組並重啟（不需 Fastboot 模式）"
+    $sub = Read-Host "請輸入 [A/B/C]"
+    if ($sub -match '^[Aa]$') {
+        Assert-FastbootDeviceReady
+        Invoke-Fb @("reboot", "recovery")
+        Pause-Exit 0
+    } elseif ($sub -match '^[Bb]$') {
+        Assert-FastbootDeviceReady
+        Invoke-Fb @("reboot", "fastboot")
+        Pause-Exit 0
+    } elseif ($sub -match '^[Cc]$') {
+        $adbExe = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
+        if (-not $adbExe -and (Test-Path (Join-Path (Split-Path $FbExe -Parent) "adb.exe"))) {
+            $adbExe = Join-Path (Split-Path $FbExe -Parent) "adb.exe"
+        }
+        if (-not $adbExe) {
+            Write-Host "[錯誤] 找不到 adb.exe。" -ForegroundColor Red
+            Pause-Exit 1
+        }
+        Write-Host "[救援] 等待 ADB 連線並停用全部 /data/adb/modules/* ..." -ForegroundColor Cyan
+        & $adbExe wait-for-device
+        & $adbExe shell "su -c 'for d in /data/adb/modules/*; do [ -d \"`$d\" ] && touch \"`$d/disable\"; done'"
+        Write-Host "[完成] 已停用所有 KSU 模組，正在重啟..." -ForegroundColor Green
+        & $adbExe reboot
+        Pause-Exit 0
+    }
+    Pause-Exit 0
+}
+
+# 其餘所有 Fastboot 模式（[1]/[2]/[3]/[4]）皆執行完整 Fastboot 實機防呆檢查
+Assert-FastbootDeviceReady
 
 # 模式 3：2 秒快速救磚（預設僅刷回 init_boot_stock.img；vendor_boot_stock.img 改為互動詢問 [y/N]）
 if ($modeSel -eq "3") {
@@ -443,66 +514,6 @@ if ($modeSel -eq "3") {
     Pause-Exit 0
 }
 
-# 模式 5：進階救援選單
-if ($modeSel -eq "5") {
-    Write-Host ""
-    Write-Host "請選擇救援操作：" -ForegroundColor Magenta
-    Write-Host "  [A] 重啟進入 Recovery 模式"
-    Write-Host "  [B] 重啟進入 FastbootD 模式"
-    Write-Host "  [C] 透過 ADB 一鍵停用全部 KernelSU 模組並重啟（解決模組衝突卡開機）"
-    $sub = Read-Host "請輸入 [A/B/C]"
-    if ($sub -match '^[Aa]$') {
-        Invoke-Fb @("reboot", "recovery")
-        Pause-Exit 0
-    } elseif ($sub -match '^[Bb]$') {
-        Invoke-Fb @("reboot", "fastboot")
-        Pause-Exit 0
-    } elseif ($sub -match '^[Cc]$') {
-        $adbExe = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
-        if (-not $adbExe -and (Test-Path (Join-Path (Split-Path $FbExe -Parent) "adb.exe"))) {
-            $adbExe = Join-Path (Split-Path $FbExe -Parent) "adb.exe"
-        }
-        if (-not $adbExe) {
-            Write-Host "[錯誤] 找不到 adb.exe。" -ForegroundColor Red
-            Pause-Exit 1
-        }
-        Write-Host "[救援] 等待 ADB 連線並停用全部 /data/adb/modules/* ..." -ForegroundColor Cyan
-        & $adbExe wait-for-device
-        & $adbExe shell "su -c 'for d in /data/adb/modules/*; do [ -d \"`$d\" ] && touch \"`$d/disable\"; done'"
-        Write-Host "[完成] 已停用所有 KSU 模組，正在重啟..." -ForegroundColor Green
-        & $adbExe reboot
-        Pause-Exit 0
-    }
-    Pause-Exit 0
-}
-
-# 模式 6：透過 ADB Root 備份現有關鍵開機分區
-if ($modeSel -eq "6") {
-    $adbExe = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
-    if (-not $adbExe -and (Test-Path (Join-Path (Split-Path $FbExe -Parent) "adb.exe"))) {
-        $adbExe = Join-Path (Split-Path $FbExe -Parent) "adb.exe"
-    }
-    if (-not $adbExe) {
-        Write-Host "[錯誤] 找不到 adb.exe。" -ForegroundColor Red
-        Pause-Exit 1
-    }
-    $ts = Get-Date -Format "yyyyMMdd_HHmmss"
-    $bakDir = Join-Path $PSScriptRoot "backup\nezha_$ts"
-    New-Item -ItemType Directory -Path $bakDir -Force | Out-Null
-    Write-Host "[備份] 等待已開機的手機 ADB 連線..." -ForegroundColor Cyan
-    & $adbExe wait-for-device
-    $slot = ((& $adbExe shell getprop ro.boot.slot_suffix) -join "").Trim()
-    if ([string]::IsNullOrWhiteSpace($slot)) { $slot = "_a" }
-    foreach ($p in @("init_boot", "boot", "vendor_boot", "dtbo", "vbmeta", "vbmeta_system", "vbmeta_vendor")) {
-        Write-Host "  - 備份 ${p}${slot}.img"
-        & $adbExe shell "su -c 'dd if=/dev/block/by-name/${p}${slot} of=/data/local/tmp/bak_${p}.img bs=4M 2>/dev/null'"
-        & $adbExe pull "/data/local/tmp/bak_${p}.img" (Join-Path $bakDir "${p}${slot}.img") | Out-Null
-        & $adbExe shell "su -c 'rm -f /data/local/tmp/bak_${p}.img'" | Out-Null
-    }
-    Write-Host "[完成] 已備份至：$bakDir" -ForegroundColor Green
-    Pause-Exit 0
-}
-
 $doWipe = $false
 $initImg = Join-Path $ImagesDir "init_boot.img"
 $initName = "init_boot.img"
@@ -529,7 +540,7 @@ if (-not (Test-Path $initImg)) {
     Pause-Exit 1
 }
 
-# 讀取 Android sparse image 標頭 (0xED26FF3A) 計算邏輯解壓大小 (total_blks * blk_sz)
+# 讀取 Android sparse image 標頭 (3A FF 26 ED) 計算邏輯解壓大小 (total_blks * blk_sz)
 function Get-SparseLogicalSize([string]$ImgPath) {
     $fi = Get-Item -LiteralPath $ImgPath
     $fallback = [int64]$fi.Length
@@ -539,8 +550,7 @@ function Get-SparseLogicalSize([string]$ImgPath) {
         $buf = New-Object byte[] 28
         $read = $fs.Read($buf, 0, 28)
         if ($read -eq 28) {
-            $magic = [BitConverter]::ToUInt32($buf, 0)
-            if ($magic -eq 0xED26FF3A) {
+            if ($buf[0] -eq 0x3A -and $buf[1] -eq 0xFF -and $buf[2] -eq 0x26 -and $buf[3] -eq 0xED) {
                 $blkSz = [int64][BitConverter]::ToUInt32($buf, 12)
                 $totalBlks = [int64][BitConverter]::ToUInt32($buf, 16)
                 if ($blkSz -gt 0 -and $totalBlks -gt 0) {

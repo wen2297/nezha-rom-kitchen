@@ -124,21 +124,10 @@ if [[ ${#CPIO_LIST[@]} -eq 0 ]]; then
     exit 1
 fi
 
-# Helper: list all fstab.* paths inside a CPIO archive using `magiskboot cpio <cpio> "ls"`
-# (with pure-Python newc CPIO fallback if needed)
+# Helper: recursively list all regular-file fstab.* paths inside a newc CPIO archive
+# (strictly skips symlinks & directories via c_mode S_IFREG check; avoids non-recursive `magiskboot cpio ls`)
 list_cpio_fstabs() {
     local cpio_file="$1"
-    local ls_out
-    ls_out="$("${MAGISKBOOT_ABS}" cpio "${cpio_file}" "ls" 2>/dev/null || true)"
-    if [[ -n "${ls_out}" ]]; then
-        printf '%s\n' "${ls_out}" | awk '{print $NF}' | sed 's#^/##' | while IFS= read -r entry; do
-            local base="${entry##*/}"
-            if [[ "${base}" == fstab.* ]]; then
-                printf '%s\n' "${entry}"
-            fi
-        done
-        return 0
-    fi
     python3 - "$cpio_file" <<'PYEOF'
 import sys, pathlib
 data = pathlib.Path(sys.argv[1]).read_bytes()
@@ -148,6 +137,7 @@ while pos + 110 <= n:
     magic = data[pos:pos+6]
     if magic not in (b"070701", b"070702"):
         break
+    mode = int(data[pos+14:pos+22].decode("ascii"), 16)
     filesize = int(data[pos+54:pos+62].decode("ascii"), 16)
     namesize = int(data[pos+94:pos+102].decode("ascii"), 16)
     name_start = pos + 110
@@ -155,9 +145,12 @@ while pos + 110 <= n:
     name = data[name_start:name_end].rstrip(b"\x00").decode("utf-8", errors="ignore")
     if name == "TRAILER!!!":
         break
-    base = name.rsplit("/", 1)[-1]
-    if base.startswith("fstab."):
-        print(name)
+    # Only emit regular files (S_IFREG = 0o100000); strictly ignore symlinks (0o120000) & dirs (0o040000)
+    is_regular = (mode & 0o170000) == 0o100000
+    clean_name = name.lstrip("/")
+    base = clean_name.rsplit("/", 1)[-1]
+    if is_regular and base.startswith("fstab."):
+        print(clean_name)
     data_start = (name_end + 3) & ~3
     pos = (data_start + filesize + 3) & ~3
 PYEOF

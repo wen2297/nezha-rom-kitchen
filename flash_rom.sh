@@ -136,8 +136,10 @@ fb() {
 
 fb_getvar() {
     local var="$1"
-    fastboot "${FASTBOOT_SERIAL[@]}" getvar "${var}" 2>&1 \
-        | awk -F': ' -v k="${var}" 'tolower($1) ~ tolower(k) {print $2; exit}' \
+    local out
+    out="$(fastboot "${FASTBOOT_SERIAL[@]}" getvar "${var}" 2>&1 || true)"
+    printf '%s\n' "${out}" \
+        | awk -F': ' -v k="${var}" 'tolower($1) ~ tolower(k) && val == "" {val = $2} END {print val}' \
         | tr -d '\r\n '
 }
 
@@ -353,10 +355,12 @@ PYEOF
 )"
         if [[ -n "${BAT_MV}" ]]; then
             log_info "裝置電池電壓 (battery-voltage): ${BAT_MV} mV (${BAT_RAW})"
-            if (( BAT_MV < 3700 )); then
+            if (( BAT_MV >= 2000 && BAT_MV < 3700 )); then
                 log_err "安全中止！裝置電量過低 (${BAT_MV} mV < 3700 mV 安全門檻)！"
                 log_err "寫入大型 super.img 中途斷電恐造成系統損毀，請先充電後再試。"
                 exit 1
+            elif (( BAT_MV < 2000 )); then
+                log_warn "電池電壓讀值異常或感測器未上報 (${BAT_MV} mV)，請自行確認手機電量高於 30% 後繼續。"
             fi
         fi
     fi
@@ -371,11 +375,11 @@ PYEOF
     [[ -n "${OEM_HWID}" ]] && log_info "裝置 HWID: ${OEM_HWID}"
 
     BUILD_INFO_F="${RELEASE_DIR}/BUILD_INFO.txt"
-    if [[ -f "${BUILD_INFO_F}" && -n "${OEM_HWID}" ]]; then
+    if [[ -f "${BUILD_INFO_F}" && -n "${OEM_HWID}" ]] && ! [[ "${OEM_HWID}" =~ ([Ff][Aa][Ii][Ll][Ee][Dd]|[Uu][Nn][Kk][Nn][Oo][Ww][Nn][[:space:]]+[Cc][Oo][Mm][Mm][Aa][Nn][Dd]) ]]; then
         ROM_REGION="$(sed -nE 's/^Region Profile[[:space:]]*:[[:space:]]*(.+)$/\1/p' "${BUILD_INFO_F}" | head -n 1 | tr -d '\r\n ' || true)"
-        if [[ "${ROM_REGION}" == "global" && "${OEM_HWID}" =~ [Cc][Nn] ]]; then
+        if [[ "${ROM_REGION}" == "global" && "${OEM_HWID}" =~ (^|[^[:alnum:]_])[Cc][Nn]([^[:alnum:]_]|$) ]]; then
             log_warn "跨區提醒：裝置 HWID 含 CN 標記，但本刷機包為 global 國際版；請確認已先以官方同區線刷包 flash_all 對齊底層韌體！"
-        elif [[ "${ROM_REGION}" == "cn" && "${OEM_HWID}" =~ ([Gg][Ll][Oo][Bb][Aa][Ll]|[Ee][Ee][Aa]|[Tt][Ww]) ]]; then
+        elif [[ "${ROM_REGION}" == "cn" && "${OEM_HWID}" =~ (^|[^[:alnum:]_])([Gg][Ll][Oo][Bb][Aa][Ll]|[Ee][Ee][Aa]|[Tt][Ww])([^[:alnum:]_]|$) ]]; then
             log_warn "跨區提醒：裝置 HWID 含國際/台版標記，但本刷機包為 cn 陸版；請確認已先以官方同區線刷包 flash_all 對齊底層韌體！"
         fi
     fi

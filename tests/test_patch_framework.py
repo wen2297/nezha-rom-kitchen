@@ -1137,7 +1137,7 @@ def test_end_to_end_build_rom_from_extracted_tgz_folder(tmp_path: Path):
     lp_cmd += ["--sparse", "--output", str(imgs_dir / "super.img")]
     subprocess.check_call(lp_cmd)
 
-    # 5. Execute real ./build_rom.sh end-to-end (--skip-ksu only because dummy init_boot isn't a full cpio ramdisk)
+    # 5. Execute real ./build_rom.sh end-to-end (--skip-ksu/--skip-vendor-boot because synthetic ROM has no real ramdisk cpio)
     out_dir = tmp_path / "out_release"
     work_dir = tmp_path / "work_dir"
     subprocess.check_call([
@@ -1146,6 +1146,7 @@ def test_end_to_end_build_rom_from_extracted_tgz_folder(tmp_path: Path):
         "--output", str(out_dir),
         "--work-dir", str(work_dir),
         "--skip-ksu",
+        "--skip-vendor-boot",
     ])
 
     # 6. Verify release bundle, ARB, strict exclusion of bootloader/radio/VM/userdata
@@ -1246,6 +1247,7 @@ def test_end_to_end_build_rom_from_extracted_tgz_folder(tmp_path: Path):
         "--no-debloat",
         "--fast-build",
         "--skip-ksu",
+        "--skip-vendor-boot",
     ])
     subprocess.check_call([
         sys.executable,
@@ -1300,8 +1302,57 @@ def test_strip_fstab_avb_preserves_all_other_mount_flags():
     assert patched.startswith("# SM8850 fstab.qcom\n")
 
 
+def _build_newc_cpio(entries):
+    """Build a valid newc (070701) CPIO archive from [(name, mode, content_bytes), ...]."""
+    chunks = []
+    for idx, (name, mode, body) in enumerate(entries, start=1):
+        name_b = name.encode("utf-8") + b"\x00"
+        hdr = (
+            b"070701"
+            + f"{idx:08x}".encode("ascii")
+            + f"{mode:08x}".encode("ascii")
+            + b"00000000"  # uid
+            + b"00000000"  # gid
+            + b"00000001"  # nlink
+            + b"00000000"  # mtime
+            + f"{len(body):08x}".encode("ascii")
+            + b"00000000" * 4  # dev/rdev
+            + f"{len(name_b):08x}".encode("ascii")
+            + b"00000000"  # check
+        )
+        chunks.append(hdr + name_b)
+        pad1 = (4 - ((len(hdr) + len(name_b)) % 4)) % 4
+        if pad1:
+            chunks.append(b"\x00" * pad1)
+        chunks.append(body)
+        pad2 = (4 - (len(body) % 4)) % 4
+        if pad2:
+            chunks.append(b"\x00" * pad2)
+    trailer_name = b"TRAILER!!!\x00"
+    trailer_hdr = b"070701" + (b"00000000" * 11) + f"{len(trailer_name):08x}".encode("ascii") + b"00000000"
+    chunks.append(trailer_hdr + trailer_name)
+    pad3 = (4 - ((len(trailer_hdr) + len(trailer_name)) % 4)) % 4
+    if pad3:
+        chunks.append(b"\x00" * pad3)
+    return b"".join(chunks)
+
+
 def test_patch_vendor_boot_exit_code_3_and_vendor_ramdisk_cpio(tmp_path: Path):
-    """Verify patch_vendor_boot.sh accepts magiskboot unpack rc=3, scans vendor_ramdisk/*.cpio via cpio ls, strips avb/avb_keys, and verifies VNDRBOOT + SHA256 diff."""
+    """Verify patch_vendor_boot.sh accepts magiskboot unpack rc=3, recursively finds nested first_stage_ramdisk/fstab.qcom in real newc CPIO, skips fstab.symlink, strips avb/avb_keys, and verifies VNDRBOOT + SHA256 diff."""
+    fstab_content = (
+        b"system /system erofs ro wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,avb_keys=/avb/q-gsi.avbpubkey\n"
+    )
+    cpio_blob = _build_newc_cpio([
+        ("first_stage_ramdisk", 0o040755, b""),
+        ("first_stage_ramdisk/fstab.qcom", 0o100644, fstab_content),
+        ("first_stage_ramdisk/fstab.symlink", 0o120777, b"fstab.qcom"),
+    ])
+    cpio_seed = tmp_path / "seed_ramdisk.cpio"
+    cpio_seed.write_bytes(cpio_blob)
+    fstab_seed = tmp_path / "seed_fstab.qcom"
+    fstab_seed.write_bytes(fstab_content)
+    touched_log = tmp_path / "cpio_ops.log"
+
     mock_mb = tmp_path / "magiskboot"
     mock_mb.write_text(
         "#!/usr/bin/env bash\n"
@@ -1310,19 +1361,15 @@ def test_patch_vendor_boot_exit_code_3_and_vendor_ramdisk_cpio(tmp_path: Path):
         "case \"$cmd\" in\n"
         "  unpack)\n"
         "    mkdir -p vendor_ramdisk\n"
-        "    printf '070701DUMMY_CPIO' > vendor_ramdisk/ramdisk_00.cpio\n"
-        "    cat > vendor_ramdisk/fstab_store <<'EOF'\n"
-        "system /system erofs ro wait,slotselect,avb=vbmeta_system,logical,first_stage_mount,avb_keys=/avb/q-gsi.avbpubkey\n"
-        "EOF\n"
+        f"    cp -f '{cpio_seed}' vendor_ramdisk/ramdisk_00.cpio\n"
+        f"    cp -f '{fstab_seed}' vendor_ramdisk/fstab_store\n"
         "    exit 3\n"
         "    ;;\n"
         "  cpio)\n"
         "    cpio_f=\"$1\"; op=\"$2\"\n"
+        f"    echo \"$op\" >> '{touched_log}'\n"
         "    store=\"$(dirname \"$cpio_f\")/fstab_store\"\n"
         "    case \"$op\" in\n"
-        "      ls)\n"
-        "        echo '0644 first_stage_ramdisk/fstab.qcom'\n"
-        "        ;;\n"
         "      extract*)\n"
         "        out_f=\"${op##* }\"\n"
         "        cp -f \"$store\" \"$out_f\"\n"
@@ -1352,12 +1399,40 @@ def test_patch_vendor_boot_exit_code_3_and_vendor_ramdisk_cpio(tmp_path: Path):
         "--out-dir", str(out_dir),
         "--magiskboot", str(mock_mb),
     ])
+    ops_txt = touched_log.read_text(encoding="utf-8")
+    assert "first_stage_ramdisk/fstab.qcom" in ops_txt
+    assert "fstab.symlink" not in ops_txt
+
     patched_bytes = (out_dir / "vendor_boot.img").read_bytes()
     assert patched_bytes.startswith(b"VNDRBOOT")
     assert b"first_stage_mount" in patched_bytes
     assert b"avb=" not in patched_bytes
     assert b"avb_keys=" not in patched_bytes
     assert (out_dir / "vendor_boot_stock.img").read_bytes() == stock_vb.read_bytes()
+
+
+def test_phase15b_ps1_sparse_magic_adb_order_and_sh_fb_getvar():
+    """Verify Phase 1.5b fixes: PS 5.1 byte-wise sparse magic, ADB modes [5][C]/[6] before Fastboot check, and SIGPIPE-safe fb_getvar."""
+    import re
+    ps1_txt = (REPO_ROOT / "flash_rom.ps1").read_text(encoding="utf-8-sig")
+    assert "[BitConverter]::ToUInt32($buf, 0) -ne 0xED26FF3A" not in ps1_txt
+    assert "-eq 0xED26FF3A" not in ps1_txt
+    assert ps1_txt.count("$buf[0] -eq 0x3A -and $buf[1] -eq 0xFF -and $buf[2] -eq 0x26 -and $buf[3] -eq 0xED") >= 2
+    # Mode [6] and Mode [5] handlers must appear BEFORE the top-level Fastboot device check
+    mode6_idx = ps1_txt.index('if ($modeSel -eq "6")')
+    mode5_idx = ps1_txt.index('if ($modeSel -eq "5")')
+    fb_gate_idx = ps1_txt.index("# 其餘所有 Fastboot 模式（[1]/[2]/[3]/[4]）皆執行完整 Fastboot 實機防呆檢查")
+    assert mode6_idx < fb_gate_idx and mode5_idx < fb_gate_idx
+    assert "$batMv -ge 2000 -and $batMv -lt 3700" in ps1_txt
+
+    sh_txt = (REPO_ROOT / "flash_rom.sh").read_text(encoding="utf-8")
+    m = re.search(r"fb_getvar\(\)\s*\{(.*?)\n\}", sh_txt, re.DOTALL)
+    assert m is not None
+    fb_getvar_body = m.group(1)
+    assert "|| true" in fb_getvar_body
+    assert "printf '%s\\n'" in fb_getvar_body
+    assert "exit}" not in fb_getvar_body
+    assert "BAT_MV >= 2000 && BAT_MV < 3700" in sh_txt
 
 
 def test_generate_fs_config_and_meta_preserve_dotfiles_removeprefix(tmp_path: Path):
