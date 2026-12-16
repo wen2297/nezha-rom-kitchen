@@ -763,21 +763,14 @@ else
 fi
 
 # ==============================================================================
-# Step 5: Inject NezhaControl.apk as Normal System App (Zero Privapp Risk)
+# Step 5: Inject NezhaControl.apk (Normal System App) & Root Control Helper
 # ==============================================================================
 if [[ "${SKIP_APP}" -eq 0 ]]; then
-    log_info "Step 5: Injecting NezhaControl.apk as normal system app..."
-    if [[ -d "${EXTRACTED_DIR}/system_ext" ]]; then
-        APP_TARGET_BASE="${EXTRACTED_DIR}/system_ext"
-    elif [[ -d "${EXTRACTED_DIR}/system/system" ]]; then
-        APP_TARGET_BASE="${EXTRACTED_DIR}/system/system"
-    else
-        APP_TARGET_BASE="${EXTRACTED_DIR}/system"
-    fi
-
-    install -d -m 0755 "${APP_TARGET_BASE}/app/NezhaControl"
-    install -m 0644 "${NEZHA_APK}" "${APP_TARGET_BASE}/app/NezhaControl/NezhaControl.apk"
-    log_ok "Injected NezhaControl.apk into ${APP_TARGET_BASE#${EXTRACTED_DIR}/}/app/NezhaControl/"
+    log_info "Step 5: Deploying NezhaControl.apk (system app) & nezha_control_helper via setup_nezha_control.sh..."
+    bash "${SCRIPTS_DIR}/setup_nezha_control.sh" \
+        --extracted-dir "${EXTRACTED_DIR}" \
+        --apk "${NEZHA_APK}"
+    log_ok "NezhaControl.apk & nezha_control_helper deployed (legacy privapp XML cleaned)."
 else
     log_warn "Step 5: Skipping NezhaControl.apk injection (--skip-app)."
 fi

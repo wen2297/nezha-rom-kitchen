@@ -131,17 +131,58 @@ if (-not $hasDistro) {
     Write-Host "       EROFS 分區解包、SELinux 權限保留與 super.img 重打包必須在 Ubuntu 中進行。"
     Write-Host "========================================================================" -ForegroundColor Yellow
     Write-Host ""
-    $ans = Read-Host "是否現在自動以系統管理員身分安裝 Ubuntu (wsl --install -d Ubuntu)？[Y/n]"
+    $ans = Read-Host "是否現在自動以系統管理員身分安裝 Ubuntu？[Y/n]"
     if ([string]::IsNullOrWhiteSpace($ans) -or $ans -match '^[Yy]$') {
-        Write-Host "[執行] 正在啟動 Ubuntu 安裝視窗（請於跳出的 UAC 視窗點選「是」）..." -ForegroundColor Cyan
-        Start-Process -FilePath "wsl.exe" -ArgumentList "--install", "-d", "Ubuntu" -Verb RunAs -Wait
+        Write-Host ""
+        Write-Host "請選擇 Ubuntu WSL 虛擬硬碟 (ext4.vhdx) 安裝位置（避免佔滿 C 槽）：" -ForegroundColor Cyan
+        Write-Host "  [1] D 槽 (D:\WSL\Ubuntu)"
+        Write-Host "  [2] F 槽 (F:\WSL\Ubuntu)"
+        Write-Host "  [3] 自訂路徑"
+        Write-Host "  [4] 預設 C 槽"
+        $locChoice = Read-Host "請選擇 [1/2/3/4] (預設 1)"
+        if ([string]::IsNullOrWhiteSpace($locChoice)) { $locChoice = "1" }
+
+        $WslInstallLoc = ""
+        switch ($locChoice.Trim()) {
+            "1" { $WslInstallLoc = "D:\WSL\Ubuntu" }
+            "2" { $WslInstallLoc = "F:\WSL\Ubuntu" }
+            "3" {
+                $WslInstallLoc = (Read-Host "請輸入完整安裝路徑（例如 E:\WSL\Ubuntu）").Trim().Trim('"')
+                if ([string]::IsNullOrWhiteSpace($WslInstallLoc)) {
+                    Write-Host "[錯誤] 自訂路徑不可為空！" -ForegroundColor Red
+                    Pause-Exit 1
+                }
+            }
+            "4" { $WslInstallLoc = "" }
+            default {
+                Write-Host "[錯誤] 無效選項：$locChoice" -ForegroundColor Red
+                Pause-Exit 1
+            }
+        }
+
+        if (-not [string]::IsNullOrWhiteSpace($WslInstallLoc)) {
+            try {
+                if (-not (Test-Path -LiteralPath $WslInstallLoc)) {
+                    New-Item -ItemType Directory -Path $WslInstallLoc -Force | Out-Null
+                }
+            } catch {
+                Write-Host "[警告] 無法預先建立目錄 $WslInstallLoc，將交由 wsl.exe 建立。" -ForegroundColor Yellow
+            }
+            Write-Host "[執行] 正在安裝 Ubuntu 至 $WslInstallLoc（請於跳出的 UAC 視窗點選「是」）..." -ForegroundColor Cyan
+            Write-Host "       指令：wsl --install -d Ubuntu --location `"$WslInstallLoc`"" -ForegroundColor Gray
+            Start-Process -FilePath "wsl.exe" -ArgumentList "--install", "-d", "Ubuntu", "--location", $WslInstallLoc -Verb RunAs -Wait
+        } else {
+            Write-Host "[執行] 正在啟動 Ubuntu 安裝視窗（預設 C 槽，請於跳出的 UAC 視窗點選「是」）..." -ForegroundColor Cyan
+            Start-Process -FilePath "wsl.exe" -ArgumentList "--install", "-d", "Ubuntu" -Verb RunAs -Wait
+        }
+
         Write-Host ""
         Write-Host "[下一步]" -ForegroundColor Green
         Write-Host "  1. 若系統提示重開機，請先重新啟動電腦。"
         Write-Host "  2. 開啟「Ubuntu」完成首次帳號與密碼設定（任意小寫英文帳號與密碼即可）。"
         Write-Host "  3. 完成後再次將官方底包拖曳到 OneClick_Build_Nezha.bat 即可開始一鍵官改！"
     } else {
-        Write-Host "您可以隨時在終端機手動執行：wsl --install -d Ubuntu"
+        Write-Host "您可以隨時在終端機手動執行：wsl --install -d Ubuntu --location D:\WSL\Ubuntu"
     }
     Pause-Exit 1
 }

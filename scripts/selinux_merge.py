@@ -111,7 +111,9 @@ def strip_fstab_avb(text: str) -> Tuple[str, int]:
 # Default mount-prefixed contexts appended when falling back to plat_file_contexts
 NEZHA_EXTRA_CONTEXTS = [
     "/system_ext/app/NezhaControl(/.*)? u:object_r:system_file:s0",
+    "/system_ext/bin/nezha_control_helper u:object_r:system_file:s0",
     "/system/app/NezhaControl(/.*)? u:object_r:system_file:s0",
+    "/system/bin/nezha_control_helper u:object_r:system_file:s0",
 ]
 
 # Known locations of mount-prefixed stock SELinux file_contexts inside unpacked ROM partitions.
@@ -224,7 +226,13 @@ def _parse_stock_fs_config(stock_cfg: Optional[Path]) -> Dict[str, str]:
         path_tok, uid, gid, mode = tokens[0], tokens[1], tokens[2], tokens[3]
         # Keep only valid capabilities=... as optional 5th token (never symlink targets)
         extras = [t for t in tokens[4:] if t.startswith("capabilities=")]
-        norm_key = "/" if path_tok == "/" else path_tok.lstrip("/")
+        if path_tok in ("/", "."):
+            norm_key = "/"
+        else:
+            cleaned = path_tok.removeprefix("./").lstrip("/")
+            norm_key = os.path.normpath(cleaned).replace("\\", "/")
+            if norm_key == ".":
+                norm_key = "/"
         attrs = f"{uid} {gid} {mode}" + (f" {' '.join(extras)}" if extras else "")
         entries[norm_key] = attrs
     return entries

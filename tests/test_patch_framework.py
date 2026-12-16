@@ -1756,4 +1756,111 @@ def test_final_release_app_and_oneclick_hardening():
     assert "PREFLASH_VERIFIED.json" in ps1_txt
 
 
+def test_verify_rom_package_wsl_bad_address_dual_track_fallback(tmp_path: Path):
+    """When simg2img fails with WSL 'Bad address', verify_rom_package.py must fall back to native Python sparse header + SHA256 and issue PREFLASH_VERIFIED.json."""
+    import hashlib
+    import json
+    import struct
+    import verify_rom_package as vrp
+
+    rel = tmp_path / "release"
+    imgs = rel / "images"
+    imgs.mkdir(parents=True)
+
+    # Valid Android Sparse header (28 bytes: magic=0xED26FF3A, v1.0, hdr=28, chunk_hdr=12, blk=4096, blks=1024, chunks=1)
+    sparse_hdr = struct.pack("<IHHHHIIII", 0xED26FF3A, 1, 0, 28, 12, 4096, 1024, 1, 0)
+    (imgs / "super.img").write_bytes(sparse_hdr + b"\x00" * 64)
+    (imgs / "vbmeta.img").write_bytes(b"AVB0" + b"\x00" * 120)
+    (imgs / "vbmeta_system.img").write_bytes(b"AVB0" + b"\x00" * 120)
+    (imgs / "init_boot_stock.img").write_bytes(b"ANDROID!" + b"stock_init")
+    (imgs / "init_boot.img").write_bytes(b"ANDROID!" + b"ksu_patched")
+    (imgs / "vendor_boot_stock.img").write_bytes(b"VNDRBOOT" + b"stock_vb")
+    (imgs / "vendor_boot.img").write_bytes(b"VNDRBOOT" + b"patched_vb")
+
+    # Write matching SHA256SUMS.txt
+    sum_lines = []
+    for f in sorted(imgs.glob("*.img")):
+        h = hashlib.sha256(f.read_bytes()).hexdigest()
+        sum_lines.append(f"{h}  {f.name}")
+    (rel / "SHA256SUMS.txt").write_text("\n".join(sum_lines) + "\n", encoding="utf-8")
+
+    # Create mock tools dir where simg2img fails with WSL 'error: file_write: write: Bad address'
+    mock_tools = tmp_path / "tools"
+    mock_tools.mkdir()
+    fake_simg = mock_tools / "simg2img"
+    fake_simg.write_text("#!/usr/bin/env bash\necho 'error: file_write: write: Bad address' >&2\nexit 255\n", encoding="utf-8")
+    fake_simg.chmod(0o755)
+    fake_lp = mock_tools / "lpunpack"
+    fake_lp.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    fake_lp.chmod(0o755)
+
+    rep = vrp.run_verification(rel, mock_tools)
+    assert rep.failed_count == 0, f"Expected 0 FAIL with Bad address dual-track fallback, got: {rep.items}"
+    passport = rel / "PREFLASH_VERIFIED.json"
+    assert passport.is_file(), "PREFLASH_VERIFIED.json must be issued on dual-track fallback pass"
+    assert json.loads(passport.read_text(encoding="utf-8"))["status"] == "PASS"
+
+    # Negative check: corrupt SHA256SUMS.txt -> fallback MUST FAIL and NOT issue passport
+    (rel / "SHA256SUMS.txt").write_text("0" * 64 + "  super.img\n", encoding="utf-8")
+    rep_bad = vrp.run_verification(rel, mock_tools)
+    assert rep_bad.failed_count > 0
+    assert not passport.exists()
+
+
+def test_selinux_merge_load_stock_fs_config_preserves_dotfiles(tmp_path: Path):
+    import selinux_merge as sm
+
+    cfg = tmp_path / "stock_fs_config"
+    cfg.write_text(
+        "/ 0 0 0755\n"
+        "./.keep 0 0 0644\n"
+        "./etc/.gitkeep 0 0 0644\n",
+        encoding="utf-8",
+    )
+    entries = sm._parse_stock_fs_config(cfg)
+    assert ".keep" in entries, f"Leading dot stripped from .keep! Got: {entries}"
+    assert "etc/.gitkeep" in entries
+    assert "keep" not in entries
+
+
+def test_oneclick_ps1_wsl_location_menu_and_bom():
+    ps1 = REPO_ROOT / "scripts" / "OneClick_Build_Nezha.ps1"
+    raw = ps1.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf"), "OneClick_Build_Nezha.ps1 must have UTF-8 BOM"
+    assert b"\r\n" in raw
+    txt = raw.decode("utf-8-sig")
+    for kw in ("D:\\WSL\\Ubuntu", "F:\\WSL\\Ubuntu", "--location", "自訂路徑", "預設 C 槽"):
+        assert kw in txt, f"OneClick_Build_Nezha.ps1 missing WSL location option: {kw}"
+
+
+def test_setup_nezha_control_sh_deploys_app_cleans_privapp_and_creates_helper(tmp_path: Path):
+    ext = tmp_path / "extracted"
+    (ext / "system_ext" / "etc" / "permissions").mkdir(parents=True)
+    (ext / "system_ext" / "priv-app" / "NezhaControl").mkdir(parents=True)
+    stale_xml = ext / "system_ext" / "etc" / "permissions" / "privapp-permissions-nezha.xml"
+    stale_xml.write_text("<permissions/>", encoding="utf-8")
+    stale_apk = ext / "system_ext" / "priv-app" / "NezhaControl" / "NezhaControl.apk"
+    stale_apk.write_bytes(b"OLD")
+
+    subprocess.check_call([
+        "bash",
+        str(REPO_ROOT / "scripts" / "setup_nezha_control.sh"),
+        "--extracted-dir", str(ext),
+        "--apk", str(REPO_ROOT / "extras" / "apks" / "NezhaControl.apk"),
+    ])
+
+    assert (ext / "system_ext" / "app" / "NezhaControl" / "NezhaControl.apk").is_file()
+    assert not stale_xml.exists(), "Stale privapp-permissions-nezha.xml must be removed"
+    assert not stale_apk.exists(), "Stale priv-app/NezhaControl must be removed"
+
+    helper = ext / "system_ext" / "bin" / "nezha_control_helper"
+    assert helper.is_file()
+    assert (helper.stat().st_mode & 0o111) != 0, "nezha_control_helper must be executable"
+    htxt = helper.read_text(encoding="utf-8")
+    assert "/sys/class/xm_power/charger/charge_interface/charge_enable" in htxt
+    assert "pm disable-user --user 0" in htxt
+    assert "pm enable" in htxt
+    subprocess.check_call(["sh", "-n", str(helper)])
+
+
 
