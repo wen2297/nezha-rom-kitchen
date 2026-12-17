@@ -536,18 +536,20 @@ def patch_cross_window_blur_smali(smali_text: str) -> Tuple[str, List[str], List
 # ==============================================================================
 
 
-def clean_art_caches(system_root: Path) -> List[Path]:
+def clean_art_caches(system_root: Path, clean_miui_services: bool = False) -> List[Path]:
     """
-    Remove precompiled ART caches (odex/vdex/art/oat/prof) for services.jar and
-    framework.jar under system_root so Android regenerates them cleanly on first boot.
+    Remove precompiled ART caches (odex/vdex/art/oat/prof/fsv_meta) for services.jar and
+    framework.jar under system_root (and miui-services.jar ONLY when clean_miui_services=True)
+    so Android regenerates them cleanly on first boot.
     """
     removed: List[Path] = []
     # Support passing either `<mount>/system` or `<mount>` containing `system/framework`
     candidates = [
         system_root / "framework",
         system_root / "system" / "framework",
-        system_root.parent / "system_ext" / "framework",
     ]
+    if clean_miui_services:
+        candidates.append(system_root.parent / "system_ext" / "framework")
     framework_dirs = [p for p in candidates if p.is_dir()]
     if not framework_dirs:
         return removed
@@ -556,9 +558,6 @@ def clean_art_caches(system_root: Path) -> List[Path]:
         "oat/*/services.odex*",
         "oat/*/services.vdex*",
         "oat/*/services.art*",
-        "oat/*/miui-services.odex*",
-        "oat/*/miui-services.vdex*",
-        "oat/*/miui-services.art*",
         "oat/*/framework.odex*",
         "oat/*/framework.vdex*",
         "oat/*/framework.art*",
@@ -571,13 +570,19 @@ def clean_art_caches(system_root: Path) -> List[Path]:
         "services.jar.prof*",
         "services.jar.bprof*",
         "services.jar.fsv_meta",
-        "miui-services.jar.prof*",
-        "miui-services.jar.bprof*",
-        "miui-services.jar.fsv_meta",
         "framework.jar.prof*",
         "framework.jar.bprof*",
         "framework.jar.fsv_meta",
     ]
+    if clean_miui_services:
+        target_patterns.extend([
+            "oat/*/miui-services.odex*",
+            "oat/*/miui-services.vdex*",
+            "oat/*/miui-services.art*",
+            "miui-services.jar.prof*",
+            "miui-services.jar.bprof*",
+            "miui-services.jar.fsv_meta",
+        ])
 
     seen_removed = set()
     for fw_dir in framework_dirs:
@@ -1491,6 +1496,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             len(svc_summary["results"]),
         )
 
+    miui_patched = False
     if miui_services_jar is not None and not args.skip_install_bypass:
         LOG.info("Patching miui-services.jar: %s", miui_services_jar)
         miui_summary = patch_jar(
@@ -1503,6 +1509,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             skip_install_bypass=args.skip_install_bypass,
         )
         summaries.append(miui_summary)
+        miui_patched = bool(miui_summary.get("patched_dexes"))
         LOG.info(
             "miui-services.jar done: patched_dexes=%s targets=%d",
             miui_summary["patched_dexes"],
@@ -1518,7 +1525,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         LOG.info("Wrote framework hook report: %s", args.report_out)
 
     if args.system_root is not None and not args.no_clean_oat:
-        removed = clean_art_caches(args.system_root)
+        removed = clean_art_caches(args.system_root, clean_miui_services=miui_patched)
         LOG.info("Cleared %d stale ART cache file(s).", len(removed))
 
     return 0

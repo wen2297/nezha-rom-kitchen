@@ -126,6 +126,8 @@ public final class SpoofHelper {
     private SpoofHelper() {
     }
 
+    public static final String SECURE_KEY_SPOOF = "nezha_spoof_config";
+
     public static boolean isProtected(String pkg) {
         return pkg == null || pkg.trim().isEmpty() || PROTECTED_PACKAGES.contains(pkg.trim());
     }
@@ -133,13 +135,26 @@ public final class SpoofHelper {
     public static JSONObject readConfigRoot() {
         try {
             PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+                    "settings get secure " + SECURE_KEY_SPOOF
+            );
+            String raw = (res.ok && res.stdout != null) ? res.stdout.trim() : "";
+            if (!raw.isEmpty() && !"null".equals(raw)) {
+                String json = raw.startsWith("{")
+                        ? raw
+                        : new String(Base64.decode(raw, Base64.DEFAULT), StandardCharsets.UTF_8).trim();
+                if (json.startsWith("{")) {
+                    JSONObject root = new JSONObject(json);
+                    if (!root.has("apps")) root.put("apps", new JSONObject());
+                    return root;
+                }
+            }
+            // Legacy fallback read from /data/system/nezha_spoof.json
+            PrivilegedHelper.ExecResult fRes = PrivilegedHelper.execRoot(
                     "[ -f " + CONFIG_PATH + " ] && cat " + CONFIG_PATH
             );
-            if (res.ok && res.stdout != null && !res.stdout.trim().isEmpty()) {
-                JSONObject root = new JSONObject(res.stdout.trim());
-                if (!root.has("apps")) {
-                    root.put("apps", new JSONObject());
-                }
+            if (fRes.ok && fRes.stdout != null && !fRes.stdout.trim().isEmpty()) {
+                JSONObject root = new JSONObject(fRes.stdout.trim());
+                if (!root.has("apps")) root.put("apps", new JSONObject());
                 return root;
             }
         } catch (Throwable ignored) {
@@ -230,18 +245,15 @@ public final class SpoofHelper {
                     apps.remove(blocked);
                 }
             }
-            String json = root.toString(2) + "\n";
+            String json = root.toString() + "\n";
             String b64 = Base64.encodeToString(json.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
             String script =
-                    "mkdir -p /data/system\n"
-                            + "printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > " + CONFIG_PATH + ".tmp\n"
-                            + "mv -f " + CONFIG_PATH + ".tmp " + CONFIG_PATH + "\n"
-                            + "chmod 0644 " + CONFIG_PATH + "\n";
+                    "settings put secure " + SECURE_KEY_SPOOF + " " + PrivilegedHelper.shellQuote(b64) + "\n";
             PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
             if (!res.ok) {
-                return new IntegrityHelper.OpResult(false, "寫入 " + CONFIG_PATH + " 失敗：" + res.stderr);
+                return new IntegrityHelper.OpResult(false, "寫入 Settings.Secure[" + SECURE_KEY_SPOOF + "] 失敗：" + res.stderr);
             }
-            return new IntegrityHelper.OpResult(true, "已儲存機型模擬設定至 " + CONFIG_PATH);
+            return new IntegrityHelper.OpResult(true, "已儲存機型模擬設定至 Settings.Secure（SELinux Enforcing 原生可讀）");
         } catch (Throwable t) {
             return new IntegrityHelper.OpResult(false, "序列化設定失敗：" + t.getMessage());
         }

@@ -1,7 +1,10 @@
 package com.nezha.attest;
 
 import android.app.ActivityThread;
+import android.app.Application;
+import android.content.ContentResolver;
 import android.os.SystemProperties;
+import android.provider.Settings;
 
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
@@ -18,6 +21,7 @@ import java.security.cert.Certificate;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -32,20 +36,17 @@ import javax.xml.parsers.DocumentBuilderFactory;
  * 100% ROM-Native Keybox Attestation Provider injected into framework.jar.
  * Zero TrickyStore, zero Zygisk, zero KSU modules required.
  *
- * Hooked at android.security.keystore2.AndroidKeyStoreSpi.engineGetCertificateChain(String).
- * Intercepts ONLY when:
- *   1. persist.sys.nezha.keybox_enable == "1"
- *   2. /data/system/nezha_keybox.xml exists and parses cleanly
- *   3. Current app package is in the target list (default: gms, vending, gsf;
- *      extensible via /data/system/nezha_keybox_targets.txt)
- *   4. The original hardware chain has an attestation extension (never touches
- *      normal lockscreen, banking local keys, or non-attestation chains)
+ * Reads Base64-encoded Keybox XML & target list from Settings.Secure via
+ * ActivityThread.currentApplication().getContentResolver() so it works seamlessly
+ * under Android 17 SELinux Enforcing without avc: denied on /data/system/.
  *
  * Any exception silently returns the original hardware certificate chain untouched.
  */
 public final class NezhaKeyboxProvider {
 
     public static final String PROP_KEYBOX_ENABLE = "persist.sys.nezha.keybox_enable";
+    public static final String SECURE_KEY_KEYBOX_XML = "nezha_keybox_xml";
+    public static final String SECURE_KEY_KEYBOX_TARGETS = "nezha_keybox_targets";
     public static final String KEYBOX_PATH = "/data/system/nezha_keybox.xml";
     public static final String TARGETS_PATH = "/data/system/nezha_keybox_targets.txt";
 
@@ -55,8 +56,10 @@ public final class NezhaKeyboxProvider {
             "com.google.android.gsf"
     ));
 
-    private static volatile long sCachedMtime = -1L;
+    private static volatile String sCachedRawXml = null;
     private static volatile Map<String, NezhaKeyboxChainGenerator.KeyboxMaterial> sCachedKeys = null;
+    private static volatile String sCachedRawTargets = null;
+    private static volatile Set<String> sCachedTargets = null;
 
     private NezhaKeyboxProvider() {
     }
@@ -74,7 +77,12 @@ public final class NezhaKeyboxProvider {
             }
 
             String pkgName = getCurrentPackageName();
-            if (pkgName == null || !isTargetPackage(pkgName)) {
+            if (pkgName == null) {
+                return origChain;
+            }
+
+            ContentResolver cr = getCurrentContentResolver();
+            if (!isTargetPackage(cr, pkgName)) {
                 return origChain;
             }
 
@@ -89,7 +97,7 @@ public final class NezhaKeyboxProvider {
                 return origChain;
             }
 
-            Map<String, NezhaKeyboxChainGenerator.KeyboxMaterial> keys = loadKeyboxCached();
+            Map<String, NezhaKeyboxChainGenerator.KeyboxMaterial> keys = loadKeyboxCached(cr);
             if (keys == null || keys.isEmpty()) {
                 return origChain;
             }
@@ -122,24 +130,40 @@ public final class NezhaKeyboxProvider {
         }
     }
 
-    private static boolean isTargetPackage(String pkgName) {
+    private static ContentResolver getCurrentContentResolver() {
         try {
-            File tf = new File(TARGETS_PATH);
-            if (tf.isFile() && tf.canRead()) {
-                try (BufferedReader br = new BufferedReader(
-                        new InputStreamReader(new FileInputStream(tf), StandardCharsets.UTF_8))) {
-                    String line;
-                    boolean any = false;
-                    while ((line = br.readLine()) != null) {
-                        String t = line.trim();
-                        if (t.isEmpty() || t.startsWith("#")) continue;
-                        if (t.endsWith("!") || t.endsWith("?")) {
-                            t = t.substring(0, t.length() - 1).trim();
+            Application app = ActivityThread.currentApplication();
+            return app != null ? app.getContentResolver() : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isTargetPackage(ContentResolver cr, String pkgName) {
+        try {
+            String raw = readSecureOrFile(cr, SECURE_KEY_KEYBOX_TARGETS, TARGETS_PATH);
+            if (raw != null && !raw.isEmpty()) {
+                Set<String> targets;
+                if (raw.equals(sCachedRawTargets) && sCachedTargets != null) {
+                    targets = sCachedTargets;
+                } else {
+                    String decoded = decodeMaybeBase64(raw, false);
+                    targets = new HashSet<>();
+                    if (decoded != null) {
+                        for (String line : decoded.split("\\r?\\n")) {
+                            String t = line.trim();
+                            if (t.isEmpty() || t.startsWith("#")) continue;
+                            if (t.endsWith("!") || t.endsWith("?")) {
+                                t = t.substring(0, t.length() - 1).trim();
+                            }
+                            if (!t.isEmpty()) targets.add(t);
                         }
-                        any = true;
-                        if (pkgName.equals(t)) return true;
                     }
-                    if (any) return false;
+                    sCachedRawTargets = raw;
+                    sCachedTargets = targets;
+                }
+                if (!targets.isEmpty()) {
+                    return targets.contains(pkgName);
                 }
             }
         } catch (Throwable ignored) {
@@ -147,17 +171,17 @@ public final class NezhaKeyboxProvider {
         return DEFAULT_TARGETS.contains(pkgName);
     }
 
-    private static Map<String, NezhaKeyboxChainGenerator.KeyboxMaterial> loadKeyboxCached() {
+    private static Map<String, NezhaKeyboxChainGenerator.KeyboxMaterial> loadKeyboxCached(ContentResolver cr) {
         try {
-            File kbFile = new File(KEYBOX_PATH);
-            if (!kbFile.isFile() || !kbFile.canRead()) {
+            String raw = readSecureOrFile(cr, SECURE_KEY_KEYBOX_XML, KEYBOX_PATH);
+            if (raw == null || raw.isEmpty()) {
                 return null;
             }
-            long mtime = kbFile.lastModified();
-            if (sCachedKeys != null && mtime == sCachedMtime) {
+            if (raw.equals(sCachedRawXml) && sCachedKeys != null) {
                 return sCachedKeys;
             }
-            String xml = readFileUtf8(kbFile);
+
+            String xml = decodeMaybeBase64(raw, true);
             if (xml == null || xml.isEmpty()) {
                 return null;
             }
@@ -203,12 +227,50 @@ public final class NezhaKeyboxProvider {
                 PrivateKey privKey = NezhaKeyboxChainGenerator.parsePrivateKeyPem(pkPem, normAlg);
                 parsed.put(normAlg, new NezhaKeyboxChainGenerator.KeyboxMaterial(normAlg, privKey, chain));
             }
+            sCachedRawXml = raw;
             sCachedKeys = parsed;
-            sCachedMtime = mtime;
             return parsed;
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    private static String readSecureOrFile(ContentResolver cr, String secureKey, String fallbackPath) {
+        if (cr != null) {
+            try {
+                String val = Settings.Secure.getString(cr, secureKey);
+                if (val != null && !val.trim().isEmpty()) {
+                    return val.trim();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            File f = new File(fallbackPath);
+            if (f.isFile() && f.canRead()) {
+                return readFileUtf8(f);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String decodeMaybeBase64(String raw, boolean expectXml) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (expectXml && trimmed.startsWith("<")) {
+            return trimmed;
+        }
+        if (!expectXml && trimmed.contains(".")) {
+            return trimmed;
+        }
+        try {
+            byte[] decoded = Base64.getMimeDecoder().decode(trimmed);
+            String s = new String(decoded, StandardCharsets.UTF_8).trim();
+            if (!s.isEmpty()) return s;
+        } catch (Throwable ignored) {
+        }
+        return trimmed;
     }
 
     private static String readFileUtf8(File file) {

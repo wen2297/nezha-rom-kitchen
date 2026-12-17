@@ -475,6 +475,52 @@ def inspect_super_and_erofs(
         else:
             report.ok("舊版 ART / fs-verity 快取清理檢查", "無殘留 boot-framework / services.odex / .fsv_meta 衝突快取")
 
+        # 3b. Verify patched miui-services.jar DEX v040 headers & stale ART / fsv_meta cache cleanup (if modified)
+        for miui_fw_dir in (ext_dir / "system_ext_a" / "framework", fw_base):
+            miui_jar = miui_fw_dir / "miui-services.jar"
+            if not miui_jar.is_file():
+                continue
+            try:
+                with zipfile.ZipFile(miui_jar, "r") as mzf:
+                    m_dexes = sorted(n for n in mzf.namelist() if re.match(r"^classes\d*\.dex$", n))
+                    is_patched = False
+                    for dn in m_dexes:
+                        dbytes = mzf.read(dn)
+                        if b"Lcom/nezha/hooks/NezhaHooks;" in dbytes:
+                            is_patched = True
+                    if is_patched:
+                        bad_m = mzf.testzip()
+                        if bad_m is not None:
+                            report.fail("miui-services.jar ZIP 結構", f"損毀項目: {bad_m}")
+                            break
+                        for dn in m_dexes:
+                            pf.verify_dex_header(mzf.read(dn), f"miui-services.jar:{dn}")
+                        report.ok(
+                            "miui-services.jar ART DEX 標頭驗證",
+                            f"已修補之 miui-services.jar 共 {len(m_dexes)} 顆 DEX v040 標頭全數合法",
+                        )
+                        miui_stale = []
+                        for pat in (
+                            "oat/*/miui-services.odex*",
+                            "oat/*/miui-services.vdex*",
+                            "oat/*/miui-services.art*",
+                            "miui-services.jar.fsv_meta",
+                        ):
+                            miui_stale.extend(str(p.relative_to(miui_fw_dir)) for p in miui_fw_dir.glob(pat))
+                        if miui_stale:
+                            report.fail(
+                                "miui-services.jar ART / fs-verity 快取清理檢查",
+                                f"殘留未清除快取: {', '.join(miui_stale[:5])}",
+                            )
+                        else:
+                            report.ok(
+                                "miui-services.jar ART / fs-verity 快取清理檢查",
+                                "無殘留舊版 miui-services ART / .fsv_meta 衝突快取",
+                            )
+            except Exception as exc:
+                report.fail("miui-services.jar ART DEX 標頭驗證", str(exc))
+            break
+
         # 4. Verify NezhaControl.apk preinstalled as normal system app (zero privapp-permissions dependency)
         apk_candidates = [
             ext_dir / "system_ext_a" / "app" / "NezhaControl" / "NezhaControl.apk",

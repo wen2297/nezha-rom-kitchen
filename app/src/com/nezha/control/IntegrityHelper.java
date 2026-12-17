@@ -36,6 +36,10 @@ import javax.xml.parsers.DocumentBuilderFactory;
 public final class IntegrityHelper {
 
     public static final String PROP_KEYBOX_ENABLE = "persist.sys.nezha.keybox_enable";
+    public static final String SECURE_KEY_KEYBOX_XML = "nezha_keybox_xml";
+    public static final String SECURE_KEY_KEYBOX_TARGETS = "nezha_keybox_targets";
+    public static final String SECURE_KEY_KEYBOX_MTIME = "nezha_keybox_mtime";
+    public static final String SECURE_KEY_PIF = "nezha_pif_config";
     public static final String KEYBOX_PATH = "/data/system/nezha_keybox.xml";
     public static final String KEYBOX_BAK_PATH = "/data/system/nezha_keybox.xml.bak";
     public static final String TARGETS_PATH = "/data/system/nezha_keybox_targets.txt";
@@ -104,10 +108,13 @@ public final class IntegrityHelper {
         if (selinux.isEmpty()) selinux = "Unknown";
 
         String script =
-                "echo \"HAS_KB=$([ -s " + KEYBOX_PATH + " ] && echo 1 || echo 0)\"\n"
+                "KB_VAL=$(settings get secure " + SECURE_KEY_KEYBOX_XML + " 2>/dev/null)\n"
+                        + "PIF_VAL=$(settings get secure " + SECURE_KEY_PIF + " 2>/dev/null)\n"
+                        + "MT_VAL=$(settings get secure " + SECURE_KEY_KEYBOX_MTIME + " 2>/dev/null)\n"
+                        + "echo \"HAS_KB=$([ -n \\\"$KB_VAL\\\" ] && [ \\\"$KB_VAL\\\" != 'null' ] && echo 1 || echo 0)\"\n"
                         + "echo \"HAS_BAK=$([ -s " + KEYBOX_BAK_PATH + " ] && echo 1 || echo 0)\"\n"
-                        + "echo \"HAS_PIF=$([ -s " + PIF_PATH + " ] && echo 1 || echo 0)\"\n"
-                        + "echo \"MTIME=$(stat -c '%y' " + KEYBOX_PATH + " 2>/dev/null | cut -d. -f1 || true)\"\n";
+                        + "echo \"HAS_PIF=$([ -n \\\"$PIF_VAL\\\" ] && [ \\\"$PIF_VAL\\\" != 'null' ] && echo 1 || echo 0)\"\n"
+                        + "echo \"MTIME=${MT_VAL}\"\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
         boolean hasKb = false;
         boolean hasBak = false;
@@ -119,7 +126,10 @@ public final class IntegrityHelper {
                 if (line.startsWith("HAS_KB=")) hasKb = "1".equals(line.substring(7).trim());
                 else if (line.startsWith("HAS_BAK=")) hasBak = "1".equals(line.substring(8).trim());
                 else if (line.startsWith("HAS_PIF=")) hasPif = "1".equals(line.substring(8).trim());
-                else if (line.startsWith("MTIME=")) mtime = line.substring(6).trim();
+                else if (line.startsWith("MTIME=")) {
+                    String mv = line.substring(6).trim();
+                    mtime = "null".equals(mv) ? "" : mv;
+                }
             }
         }
 
@@ -314,35 +324,42 @@ public final class IntegrityHelper {
         String b64 = Base64.encodeToString(xmlContent.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
         String script =
                 "mkdir -p /data/system\n"
-                        + "[ -f " + KEYBOX_PATH + " ] && cp -f " + KEYBOX_PATH + " " + KEYBOX_BAK_PATH + "\n"
-                        + "printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > " + KEYBOX_PATH + ".tmp\n"
-                        + "mv -f " + KEYBOX_PATH + ".tmp " + KEYBOX_PATH + "\n"
-                        + "chmod 0644 " + KEYBOX_PATH + "\n"
+                        + "CUR_B64=$(settings get secure " + SECURE_KEY_KEYBOX_XML + " 2>/dev/null)\n"
+                        + "if [ -n \"$CUR_B64\" ] && [ \"$CUR_B64\" != 'null' ]; then\n"
+                        + "  printf '%s' \"$CUR_B64\" | base64 -d > " + KEYBOX_BAK_PATH + " 2>/dev/null || true\n"
+                        + "elif [ -f " + KEYBOX_PATH + " ]; then\n"
+                        + "  cp -f " + KEYBOX_PATH + " " + KEYBOX_BAK_PATH + "\n"
+                        + "fi\n"
+                        + "settings put secure " + SECURE_KEY_KEYBOX_XML + " " + PrivilegedHelper.shellQuote(b64) + "\n"
+                        + "settings put secure " + SECURE_KEY_KEYBOX_MTIME + " \"$(date '+%Y-%m-%d %H:%M:%S')\"\n"
                         + "setprop " + PROP_KEYBOX_ENABLE + " 1\n"
                         + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
         if (!res.ok) {
-            return new OpResult(false, "寫入 " + KEYBOX_PATH + " 失敗：" + res.stderr);
+            return new OpResult(false, "寫入 Settings.Secure[" + SECURE_KEY_KEYBOX_XML + "] 失敗：" + res.stderr);
         }
-        return new OpResult(true, valid.message + "；已備份舊檔、啟用原生 Keybox 並重啟 gms.unstable！");
+        return new OpResult(true, valid.message + "；已備份舊檔、寫入 Settings.Secure 並重啟 gms.unstable！");
     }
 
     public static OpResult restoreKeyboxBackup() {
         String script =
                 "if [ ! -s " + KEYBOX_BAK_PATH + " ]; then exit 2; fi\n"
-                        + "cp -f " + KEYBOX_BAK_PATH + " " + KEYBOX_PATH + "\n"
-                        + "chmod 0644 " + KEYBOX_PATH + "\n"
+                        + "BAK_B64=$(base64 " + KEYBOX_BAK_PATH + " | tr -d '\\r\\n')\n"
+                        + "settings put secure " + SECURE_KEY_KEYBOX_XML + " \"$BAK_B64\"\n"
+                        + "settings put secure " + SECURE_KEY_KEYBOX_MTIME + " \"$(date '+%Y-%m-%d %H:%M:%S') (restored)\"\n"
                         + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
         if (res.exitCode == 2) {
             return new OpResult(false, "找不到上次備份檔 (" + KEYBOX_BAK_PATH + ")");
         }
-        return new OpResult(res.ok, res.ok ? "已還原上次 Keybox 備份並重啟 gms.unstable" : ("還原失敗：" + res.stderr));
+        return new OpResult(res.ok, res.ok ? "已還原上次 Keybox 備份至 Settings.Secure 並重啟 gms.unstable" : ("還原失敗：" + res.stderr));
     }
 
     public static OpResult clearKeybox() {
         String script =
                 "setprop " + PROP_KEYBOX_ENABLE + " 0\n"
+                        + "settings delete secure " + SECURE_KEY_KEYBOX_XML + " 2>/dev/null || true\n"
+                        + "settings delete secure " + SECURE_KEY_KEYBOX_MTIME + " 2>/dev/null || true\n"
                         + "rm -f " + KEYBOX_PATH + "\n"
                         + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
@@ -352,17 +369,34 @@ public final class IntegrityHelper {
     public static Set<String> readTargetPackages() {
         Set<String> pkgs = new LinkedHashSet<>();
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
-                "[ -f " + TARGETS_PATH + " ] && cat " + TARGETS_PATH
+                "settings get secure " + SECURE_KEY_KEYBOX_TARGETS
         );
+        String content = "";
         if (res.ok && res.stdout != null) {
-            for (String line : res.stdout.split("\n")) {
-                String t = line.trim();
-                if (t.isEmpty() || t.startsWith("#")) continue;
-                if (t.endsWith("!") || t.endsWith("?")) {
-                    t = t.substring(0, t.length() - 1).trim();
+            String raw = res.stdout.trim();
+            if (!raw.isEmpty() && !"null".equals(raw)) {
+                try {
+                    content = raw.contains(".")
+                            ? raw
+                            : new String(Base64.decode(raw, Base64.DEFAULT), StandardCharsets.UTF_8);
+                } catch (Throwable ignored) {
+                    content = raw;
                 }
-                if (!t.isEmpty()) pkgs.add(t);
             }
+        }
+        if (content.isEmpty()) {
+            PrivilegedHelper.ExecResult fRes = PrivilegedHelper.execRoot(
+                    "[ -f " + TARGETS_PATH + " ] && cat " + TARGETS_PATH
+            );
+            if (fRes.ok && fRes.stdout != null) content = fRes.stdout;
+        }
+        for (String line : content.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("#")) continue;
+            if (t.endsWith("!") || t.endsWith("?")) {
+                t = t.substring(0, t.length() - 1).trim();
+            }
+            if (!t.isEmpty()) pkgs.add(t);
         }
         if (pkgs.isEmpty()) {
             pkgs.addAll(DEFAULT_TARGETS);
@@ -381,15 +415,12 @@ public final class IntegrityHelper {
         }
         String b64 = Base64.encodeToString(sb.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
         String script =
-                "mkdir -p /data/system\n"
-                        + "printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > " + TARGETS_PATH + ".tmp\n"
-                        + "mv -f " + TARGETS_PATH + ".tmp " + TARGETS_PATH + "\n"
-                        + "chmod 0644 " + TARGETS_PATH + "\n";
+                "settings put secure " + SECURE_KEY_KEYBOX_TARGETS + " " + PrivilegedHelper.shellQuote(b64) + "\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
         if (!res.ok) {
-            return new OpResult(false, "寫入 " + TARGETS_PATH + " 失敗：" + res.stderr);
+            return new OpResult(false, "寫入 Settings.Secure[" + SECURE_KEY_KEYBOX_TARGETS + "] 失敗：" + res.stderr);
         }
-        return new OpResult(true, "已儲存 " + packages.size() + " 個目標套件至 " + TARGETS_PATH);
+        return new OpResult(true, "已儲存 " + packages.size() + " 個目標套件至 Settings.Secure");
     }
 
     public static OpResult fixPlayAndWalletCache() {

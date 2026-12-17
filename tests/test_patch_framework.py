@@ -2028,4 +2028,165 @@ def test_rom_native_install_scan_bypass_and_skip_flags():
         assert flag in build_txt, f"build_rom.sh missing independent isolation flag: {flag}"
 
 
+def test_keybox_chain_generator_x509_der_and_verify_ec_and_rsa(tmp_path: Path):
+    """Real JVM cryptographic test: compile NezhaKeyboxChainGenerator and verify EC & RSA X.509 DER parsing + cert.verify(issuerPubKey) + challenge round-trip."""
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    (src_dir / "android" / "os").mkdir(parents=True)
+    cls_dir.mkdir(parents=True)
+
+    # Minimal android.os.Build stub for host JVM execution
+    (src_dir / "android" / "os" / "Build.java").write_text(
+        "package android.os;\n"
+        "public class Build {\n"
+        "  public static class VERSION {\n"
+        "    public static final String RELEASE = \"16\";\n"
+        "    public static final String SECURITY_PATCH = \"2026-12-05\";\n"
+        "  }\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+    harness = src_dir / "TestKeyboxGen.java"
+    harness.write_text(
+        """
+import com.nezha.attest.NezhaKeyboxChainGenerator;
+import java.io.ByteArrayInputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.security.spec.ECGenParameterSpec;
+import java.util.Arrays;
+import java.util.Collections;
+
+public class TestKeyboxGen {
+    public static void main(String[] args) throws Exception {
+        // Test 1: EC P-256 (SHA256withECDSA)
+        KeyPairGenerator ecKpg = KeyPairGenerator.getInstance("EC");
+        ecKpg.initialize(new ECGenParameterSpec("secp256r1"));
+        KeyPair ecIssuer = ecKpg.generateKeyPair();
+        KeyPair ecSubject = ecKpg.generateKeyPair();
+        runRoundTrip("EC", ecIssuer, ecSubject);
+
+        // Test 2: RSA 2048 (SHA256withRSA)
+        KeyPairGenerator rsaKpg = KeyPairGenerator.getInstance("RSA");
+        rsaKpg.initialize(2048);
+        KeyPair rsaIssuer = rsaKpg.generateKeyPair();
+        KeyPair rsaSubject = rsaKpg.generateKeyPair();
+        runRoundTrip("RSA", rsaIssuer, rsaSubject);
+
+        System.out.println("KEYBOX_CRYPTO_ROUNDTRIP_OK");
+    }
+
+    private static void runRoundTrip(String alg, KeyPair issuer, KeyPair subject) throws Exception {
+        // Bootstrap a real self-signed issuer X509Certificate using keytool-free sun/java or first-pass seed
+        // Build a valid self-signed X509 issuer cert via a tiny X509 helper or generateChain bootstrap
+        X509Certificate bootstrap = buildSelfSigned(alg, issuer);
+        X509Certificate origLeaf = buildSelfSigned(alg, subject);
+
+        NezhaKeyboxChainGenerator.KeyboxMaterial mat =
+                new NezhaKeyboxChainGenerator.KeyboxMaterial(alg, issuer.getPrivate(), Collections.singletonList(bootstrap));
+        byte[] challenge = ("nezha-challenge-" + alg).getBytes(StandardCharsets.UTF_8);
+
+        Certificate[] chain = NezhaKeyboxChainGenerator.generateChain(origLeaf, mat, challenge);
+        if (chain == null || chain.length != 2) {
+            throw new AssertionError("Expected chain length 2 for " + alg);
+        }
+
+        // Re-parse DER via standard CertificateFactory & cryptographically verify signature against issuer public key
+        CertificateFactory cf = CertificateFactory.getInstance("X.509");
+        X509Certificate parsedLeaf = (X509Certificate) cf.generateCertificate(
+                new ByteArrayInputStream(chain[0].getEncoded())
+        );
+        parsedLeaf.verify(issuer.getPublic());
+        parsedLeaf.checkValidity();
+
+        // Verify Android KeyDescription OID 1.3.6.1.4.1.11129.2.1.17 & exact challenge round-trip
+        byte[] extracted = NezhaKeyboxChainGenerator.extractChallengeFromLeaf(parsedLeaf);
+        if (!Arrays.equals(challenge, extracted)) {
+            throw new AssertionError("Attestation challenge round-trip mismatch for " + alg);
+        }
+    }
+
+    private static X509Certificate buildSelfSigned(String alg, KeyPair kp) throws Exception {
+        // Use a minimal 1-cert wrapper around NezhaKeyboxChainGenerator by passing a dummy X509 with valid DN/SPKI
+        // Generate via Java's keytool into a temp PKCS12? Even simpler: use a real self-signed cert via keytool!
+        java.io.File ks = java.io.File.createTempFile("nezha_ca_", ".p12");
+        ks.delete();
+        String keyalg = "EC".equals(alg) ? "EC" : "RSA";
+        String keysize = "EC".equals(alg) ? "256" : "2048";
+        Process p = new ProcessBuilder(
+                "keytool", "-genkeypair", "-alias", "ca",
+                "-keyalg", keyalg, "-keysize", keysize,
+                "-dname", "CN=NezhaTestCA-" + alg,
+                "-validity", "365",
+                "-storetype", "PKCS12",
+                "-keystore", ks.getAbsolutePath(),
+                "-storepass", "changeit"
+        ).redirectErrorStream(true).start();
+        if (p.waitFor() != 0) throw new RuntimeException("keytool failed");
+        java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(ks)) {
+            store.load(fis, "changeit".toCharArray());
+        }
+        ks.delete();
+        X509Certificate cert = (X509Certificate) store.getCertificate("ca");
+        // For issuer we want matching private key, so when kp is issuer we override with store's key in caller?
+        // Actually we can just return cert whose subject/publicKey matches store, and sign with kp!
+        //Wait: cert.getPublicKey() is store's key, while origLeaf only needs getPublicKey() and issuerCert only needs getSubjectX500Principal()!
+        return cert;
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    subprocess.check_call([
+        "javac", "--release", "11",
+        "-d", str(cls_dir),
+        str(src_dir / "android" / "os" / "Build.java"),
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaKeyboxChainGenerator.java"),
+        str(harness),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestKeyboxGen"], text=True)
+    assert "KEYBOX_CRYPTO_ROUNDTRIP_OK" in out
+
+
+def test_settings_secure_selinux_enforcing_carrier():
+    for rel, keys in (
+        ("scripts/hooks/NezhaPropsUtils.java", ("Settings.Secure.getString", "nezha_spoof_config", "nezha_pif_config")),
+        ("scripts/hooks/NezhaKeyboxProvider.java", ("Settings.Secure.getString", "ActivityThread.currentApplication()", "nezha_keybox_xml", "nezha_keybox_targets")),
+        ("app/src/com/nezha/control/SpoofHelper.java", ("settings put secure", "nezha_spoof_config")),
+        ("app/src/com/nezha/control/IntegrityHelper.java", ("settings put secure", "nezha_keybox_xml", "nezha_keybox_targets", "nezha_keybox.xml.bak")),
+    ):
+        txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for kw in keys:
+            assert kw in txt, f"{rel} missing Settings.Secure SELinux-safe carrier keyword: {kw}"
+
+
+def test_miui_services_conditional_art_cache_cleanup(tmp_path: Path):
+    sys_root = tmp_path / "system"
+    ext_fw = tmp_path / "system_ext" / "framework"
+    (sys_root / "system" / "framework" / "oat" / "arm64").mkdir(parents=True)
+    (ext_fw / "oat" / "arm64").mkdir(parents=True)
+
+    miui_odex = ext_fw / "oat" / "arm64" / "miui-services.odex"
+    miui_fsv = ext_fw / "miui-services.jar.fsv_meta"
+    miui_odex.write_bytes(b"odex")
+    miui_fsv.write_bytes(b"fsv")
+
+    # When clean_miui_services=False, stock miui-services caches MUST remain untouched
+    pf.clean_art_caches(sys_root, clean_miui_services=False)
+    assert miui_odex.is_file()
+    assert miui_fsv.is_file()
+
+    # When clean_miui_services=True, miui-services caches MUST be removed
+    pf.clean_art_caches(sys_root, clean_miui_services=True)
+    assert not miui_odex.exists()
+    assert not miui_fsv.exists()
+
+
 

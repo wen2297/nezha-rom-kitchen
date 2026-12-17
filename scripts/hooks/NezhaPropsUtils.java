@@ -1,8 +1,10 @@
 package com.nezha.util;
 
 import android.app.Application;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.os.Build;
+import android.provider.Settings;
 
 import org.json.JSONObject;
 
@@ -13,6 +15,7 @@ import java.io.InputStreamReader;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
@@ -21,21 +24,21 @@ import java.util.Set;
  * 100% ROM-Native Per-App Device Spoofing & Optional GMS-Unstable PIF Utility
  * (zero LSPosed, zero Zygisk, zero background services).
  *
- * Reads /data/system/nezha_spoof.json (mode 0644) on app process startup via
- * Instrumentation.newApplication and reflects android.os.Build / Build.VERSION
- * fields for opted-in third-party apps only.
+ * Reads Base64-encoded JSON configs from Settings.Secure (SELinux Enforcing safe for
+ * all untrusted_app & gmscore_app processes):
+ *   - Settings.Secure["nezha_spoof_config"] (general per-app spoofing)
+ *   - Settings.Secure["nezha_pif_config"]   (independent optional GMS-unstable PIF)
  *
- * Also supports an independent, default-OFF GMS-only PIF config at
- * /data/system/nezha_pif.json that applies strictly to the
- * com.google.android.gms.unstable process when explicitly enabled by the user.
- *
- * Every public method is wrapped in try-catch(Throwable) so any I/O, JSON, or
- * reflection error silently falls back to stock behavior without ever crashing.
+ * Falls back to /data/system/nezha_spoof.json only if Settings.Secure is empty.
+ * Every public method is wrapped in try-catch(Throwable) for zero-crash guarantee.
  */
 public final class NezhaPropsUtils {
 
+    public static final String SECURE_KEY_SPOOF = "nezha_spoof_config";
+    public static final String SECURE_KEY_PIF = "nezha_pif_config";
     public static final String CONFIG_PATH = "/data/system/nezha_spoof.json";
     public static final String PIF_CONFIG_PATH = "/data/system/nezha_pif.json";
+
     public static final String PHOTOS_PKG = "com.google.android.apps.photos";
     public static final String GMS_PKG = "com.google.android.gms";
     public static final String GMS_UNSTABLE_PROC = "com.google.android.gms.unstable";
@@ -79,6 +82,8 @@ public final class NezhaPropsUtils {
     };
 
     private static volatile boolean sPhotosPixelXlActive = false;
+    private static volatile String sCachedSpoofKey = null;
+    private static volatile JSONObject sCachedSpoofRoot = null;
 
     private NezhaPropsUtils() {
     }
@@ -92,8 +97,8 @@ public final class NezhaPropsUtils {
 
     /**
      * Called at the tail of android.app.Instrumentation.newApplication.
-     * Applies per-app Build field spoofing if enabled in /data/system/nezha_spoof.json,
-     * or independent GMS-only PIF if enabled in /data/system/nezha_pif.json for gms.unstable.
+     * Applies per-app Build field spoofing from Settings.Secure["nezha_spoof_config"],
+     * or independent GMS-only PIF from Settings.Secure["nezha_pif_config"] for gms.unstable.
      */
     public static void setProps(Context context) {
         try {
@@ -105,6 +110,12 @@ public final class NezhaPropsUtils {
                 return;
             }
 
+            ContentResolver cr = null;
+            try {
+                cr = context.getContentResolver();
+            } catch (Throwable ignored) {
+            }
+
             // Independent optional GMS-only PIF channel (strictly com.google.android.gms.unstable, default OFF)
             if (GMS_PKG.equals(pkgName)) {
                 String procName = "";
@@ -113,7 +124,7 @@ public final class NezhaPropsUtils {
                 } catch (Throwable ignored) {
                 }
                 if (GMS_UNSTABLE_PROC.equals(procName)) {
-                    applyOptionalGmsPif();
+                    applyOptionalGmsPif(cr);
                 }
                 return;
             }
@@ -123,17 +134,10 @@ public final class NezhaPropsUtils {
                 return;
             }
 
-            File cfgFile = new File(CONFIG_PATH);
-            if (!cfgFile.isFile() || !cfgFile.canRead()) {
+            JSONObject root = loadSpoofConfig(cr);
+            if (root == null) {
                 return;
             }
-
-            String jsonText = readFileUtf8(cfgFile);
-            if (jsonText == null || jsonText.isEmpty()) {
-                return;
-            }
-
-            JSONObject root = new JSONObject(jsonText);
             JSONObject apps = root.optJSONObject("apps");
             if (apps == null) {
                 return;
@@ -187,13 +191,35 @@ public final class NezhaPropsUtils {
         }
     }
 
-    private static void applyOptionalGmsPif() {
+    private static JSONObject loadSpoofConfig(ContentResolver cr) {
         try {
-            File pifFile = new File(PIF_CONFIG_PATH);
-            if (!pifFile.isFile() || !pifFile.canRead()) {
+            String raw = readSecureOrFile(cr, SECURE_KEY_SPOOF, CONFIG_PATH);
+            if (raw == null || raw.isEmpty()) {
+                return null;
+            }
+            if (raw.equals(sCachedSpoofKey) && sCachedSpoofRoot != null) {
+                return sCachedSpoofRoot;
+            }
+            String jsonText = decodeMaybeBase64(raw);
+            if (jsonText == null || jsonText.isEmpty()) {
+                return null;
+            }
+            JSONObject parsed = new JSONObject(jsonText);
+            sCachedSpoofKey = raw;
+            sCachedSpoofRoot = parsed;
+            return parsed;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void applyOptionalGmsPif(ContentResolver cr) {
+        try {
+            String raw = readSecureOrFile(cr, SECURE_KEY_PIF, PIF_CONFIG_PATH);
+            if (raw == null || raw.isEmpty()) {
                 return;
             }
-            String jsonText = readFileUtf8(pifFile);
+            String jsonText = decodeMaybeBase64(raw);
             if (jsonText == null || jsonText.isEmpty()) {
                 return;
             }
@@ -205,6 +231,41 @@ public final class NezhaPropsUtils {
             applyVersionFieldIfPresent(pif, "SECURITY_PATCH");
             applyVersionIntFieldIfPresent(pif, "DEVICE_INITIAL_SDK_INT");
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static String readSecureOrFile(ContentResolver cr, String secureKey, String fallbackPath) {
+        if (cr != null) {
+            try {
+                String val = Settings.Secure.getString(cr, secureKey);
+                if (val != null && !val.trim().isEmpty()) {
+                    return val.trim();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            File f = new File(fallbackPath);
+            if (f.isFile() && f.canRead()) {
+                return readFileUtf8(f);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static String decodeMaybeBase64(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.startsWith("{")) {
+            return trimmed;
+        }
+        try {
+            byte[] decoded = Base64.getMimeDecoder().decode(trimmed);
+            String s = new String(decoded, StandardCharsets.UTF_8).trim();
+            return s.startsWith("{") ? s : trimmed;
+        } catch (Throwable ignored) {
+            return trimmed;
         }
     }
 

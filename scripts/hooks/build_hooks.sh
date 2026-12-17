@@ -71,11 +71,17 @@ package android.app;
 
 public final class ActivityThread {
     public static String currentPackageName() { return null; }
+    public static Application currentApplication() { return null; }
 }
 EOF
 
 echo "[build_hooks] Compiling compile-only framework stubs..."
-javac --release 11 -d "${STUB_CLASSES_DIR}" "${STUB_SRC}" "${AT_STUB}"
+STUB_CP="${ANDROID_JAR:-}"
+if [[ -n "${STUB_CP}" ]]; then
+    javac --release 11 -cp "${STUB_CP}" -d "${STUB_CLASSES_DIR}" "${STUB_SRC}" "${AT_STUB}"
+else
+    javac --release 11 -d "${STUB_CLASSES_DIR}" "${STUB_SRC}" "${AT_STUB}"
+fi
 
 echo "[build_hooks] Compiling NezhaHooks, NezhaPropsUtils, NezhaKeybox*..."
 CP="${STUB_CLASSES_DIR}"
