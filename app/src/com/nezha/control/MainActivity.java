@@ -29,18 +29,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * NezhaControl v2.0 - 4-Tab Normal System App Control Center for Xiaomi 17 Ultra (nezha).
+ * NezhaControl v2.1 - 100% ROM-Native 4-Tab Control Center for Xiaomi 17 Ultra (nezha).
  *
- * Installed as a normal system app (/system_ext/app/NezhaControl/NezhaControl.apk) with
- * zero privapp-permissions dependency. All privileged operations run via KernelSU Root (su);
- * when Root is not yet granted, the UI safely degrades to read-only mode without crashing.
+ * Zero LSPosed, zero Zygisk, zero TrickyStore/PIF modules, zero third-party installer app,
+ * zero background polling. Installed as a normal system app at
+ * /system_ext/app/NezhaControl/NezhaControl.apk (zero privapp-permissions dependency).
  */
 public class MainActivity extends Activity {
 
     private static final String[] TAB_LABELS = {
             "系統框架",
-            "三綠支付",
-            "電池螢幕",
+            "三綠Keybox",
+            "電池應用",
             "重啟救援"
     };
 
@@ -53,7 +53,6 @@ public class MainActivity extends Activity {
 
     private boolean mSyncingUi = false;
     private boolean mRootGranted = false;
-    private int mActiveTab = 0;
 
     // Header & Root read-only banner
     private TextView mRootBadgeTv;
@@ -63,18 +62,22 @@ public class MainActivity extends Activity {
     private final Button[] mTabButtons = new Button[4];
     private final ScrollView[] mTabPages = new ScrollView[4];
 
-    // Tab 1: System & Framework
+    // Tab 1: System, Framework, Per-App Spoof, Native Install Bypass
     private Switch mSwDowngrade, mSwDisableSig, mSwSigMismatch;
     private final Button[] mSsModeButtons = new Button[4];
     private Button mManageSsAppsBtn;
     private Switch mSwFreeformLimit, mSwForceHighBlur;
+    private Switch mSwPhotosPixelXl;
+    private Button mManageSpoofBtn;
+    private Switch mSwSkipInstallScan, mSwUseNativeInstaller;
+    private TextView mNativeInstallerNoteTv;
 
-    // Tab 2: Play Integrity & Google Pay
-    private TextView mIntegrityDashTv;
-    private LinearLayout mConflictBox;
-    private TextView mConflictTv;
+    // Tab 2: ROM-Native Keybox (Zero TrickyStore/Zygisk)
+    private TextView mKeyboxDashTv;
+    private Switch mSwKeyboxEnable;
+    private Button mRestoreKbBtn;
 
-    // Tab 3: Battery, Display & App Freezer
+    // Tab 3: Battery, Display & System App Manager
     private TextView mBatteryStatsTv;
     private LinearLayout mHardwareChargeCard;
     private TextView mChargeNodeTv;
@@ -95,15 +98,14 @@ public class MainActivity extends Activity {
         root.addView(buildTopHeader());
         root.addView(buildReadOnlyBanner());
 
-        // Main 4-tab content container
         FrameLayout tabHost = new FrameLayout(this);
         tabHost.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
         ));
 
         mTabPages[0] = wrapInScroll(buildTab1Framework());
-        mTabPages[1] = wrapInScroll(buildTab2Integrity());
-        mTabPages[2] = wrapInScroll(buildTab3BatteryDisplay());
+        mTabPages[1] = wrapInScroll(buildTab2Keybox());
+        mTabPages[2] = wrapInScroll(buildTab3BatteryApps());
         mTabPages[3] = wrapInScroll(buildTab4Rescue());
 
         for (int i = 0; i < 4; i++) {
@@ -111,8 +113,6 @@ public class MainActivity extends Activity {
             tabHost.addView(mTabPages[i]);
         }
         root.addView(tabHost);
-
-        // Bottom 4-Tab Navigation Bar
         root.addView(buildBottomTabBar());
 
         setContentView(root);
@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NezhaControl v2.0");
+        title.setText("NezhaControl v2.1");
         title.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
         title.setTextSize(19f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -169,7 +169,7 @@ public class MainActivity extends Activity {
         String slot = PrivilegedHelper.getProp("ro.boot.slot_suffix", "");
         String slotTxt = slot.isEmpty() ? "" : (" · Slot " + slot.replace("_", "").toUpperCase(Locale.US));
         TextView sub = new TextView(this);
-        sub.setText(Build.MODEL + " (" + Build.DEVICE + ")" + slotTxt + " · " + Build.VERSION.INCREMENTAL);
+        sub.setText(Build.MODEL + " (" + Build.DEVICE + ")" + slotTxt + " · ROM 原生零外掛版");
         sub.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         sub.setTextSize(11.5f);
         sub.setPadding(0, UiKit.dp(this, 2), 0, UiKit.dp(this, 4));
@@ -212,12 +212,12 @@ public class MainActivity extends Activity {
         for (int i = 0; i < 4; i++) {
             final int idx = i;
             Button btn = UiKit.makePillButton(this, TAB_LABELS[i], UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_SECONDARY);
-            btn.setTextSize(12.5f);
-            btn.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 8), UiKit.dp(this, 6), UiKit.dp(this, 8));
+            btn.setTextSize(12f);
+            btn.setPadding(UiKit.dp(this, 4), UiKit.dp(this, 8), UiKit.dp(this, 4), UiKit.dp(this, 8));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             );
-            if (i > 0) lp.leftMargin = UiKit.dp(this, 6);
+            if (i > 0) lp.leftMargin = UiKit.dp(this, 5);
             btn.setLayoutParams(lp);
             btn.setOnClickListener(v -> selectTab(idx));
             mTabButtons[i] = btn;
@@ -227,7 +227,6 @@ public class MainActivity extends Activity {
     }
 
     private void selectTab(int index) {
-        mActiveTab = index;
         for (int i = 0; i < 4; i++) {
             boolean active = (i == index);
             mTabPages[i].setVisibility(active ? View.VISIBLE : View.GONE);
@@ -245,13 +244,91 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 1: 系統與框架控制 (NezhaHooks persist.sys.nezha.*)
+    // TAB 1: 系統框架 · Per-App 機型模擬 · 免安全掃描安裝
     // =========================================================================
     private LinearLayout buildTab1Framework() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Card 1: Core Patches
+        // Card 1: Per-App Device Spoofing (ROM-Native, zero LSPosed)
+        LinearLayout spoofCard = UiKit.makeCard(this);
+        spoofCard.addView(UiKit.makeSectionHeader(this, "Per-App 機型模擬（ROM 原生 · 零 LSPosed）"));
+
+        mSwPhotosPixelXl = UiKit.addSwitchRow(
+                this, spoofCard,
+                "Google 相簿 → Pixel XL 無限原始畫質",
+                "模擬 marlin 並自動放行 NEXUS_PRELOAD／隱藏 PIXEL_2017..2026_EXPERIENCE",
+                false
+        );
+        mSwPhotosPixelXl.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) togglePhotosPixelXlAsync(checked);
+        });
+
+        LinearLayout spoofBtnRow = new LinearLayout(this);
+        spoofBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams sbrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        sbrLp.topMargin = UiKit.dp(this, 10);
+        spoofBtnRow.setLayoutParams(sbrLp);
+
+        mManageSpoofBtn = UiKit.makePillButton(this, "自訂 App 模擬清單", UiKit.COLOR_BLUE, Color.WHITE);
+        LinearLayout.LayoutParams msLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        msLp.rightMargin = UiKit.dp(this, 8);
+        mManageSpoofBtn.setLayoutParams(msLp);
+        mManageSpoofBtn.setOnClickListener(v -> {
+            if (!requireRootOrWarn()) return;
+            startActivity(new Intent(this, SpoofManagerActivity.class));
+        });
+        spoofBtnRow.addView(mManageSpoofBtn);
+
+        Button stopPhotosBtn = UiKit.makePillButton(this, "強停相簿生效", UiKit.COLOR_PILL_OFF, UiKit.COLOR_CYAN);
+        stopPhotosBtn.setOnClickListener(v -> {
+            if (!requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                boolean ok = SpoofHelper.forceStopPackage(SpoofHelper.PHOTOS_PKG);
+                mMainHandler.post(() -> Toast.makeText(this, ok ? "已強制停止 Google 相簿" : "操作失敗", Toast.LENGTH_SHORT).show());
+            });
+        });
+        spoofBtnRow.addView(stopPhotosBtn);
+        spoofCard.addView(spoofBtnRow);
+        page.addView(spoofCard);
+
+        // Card 2: Native APK Install Security Scan Bypass (Zero InstallerX)
+        LinearLayout instCard = UiKit.makeCard(this);
+        instCard.addView(UiKit.makeSectionHeader(this, "免安全檢查安裝 APK（ROM 原生 · 零外掛）"));
+
+        mSwSkipInstallScan = UiKit.addSwitchRow(
+                this, instCard,
+                "停用安裝 APK 安全檢查提醒",
+                "寫入 persist.sys.nezha.skip_install_scan 與系統驗證器設定（開機一次套用，零常駐）",
+                true
+        );
+        mSwSkipInstallScan.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) toggleSkipInstallScanAsync(checked);
+        });
+
+        instCard.addView(UiKit.makeDivider(this));
+
+        mSwUseNativeInstaller = UiKit.addSwitchRow(
+                this, instCard,
+                "切換為系統原生無倒數安裝器",
+                "僅在偵測到已啟用的原生 Google/AOSP 安裝器時才開放切換，絕不鎖死安裝功能",
+                false
+        );
+        mSwUseNativeInstaller.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) toggleUseNativeInstallerAsync(checked);
+        });
+
+        mNativeInstallerNoteTv = new TextView(this);
+        mNativeInstallerNoteTv.setText("正在偵測備用系統原生安裝器...");
+        mNativeInstallerNoteTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mNativeInstallerNoteTv.setTextSize(11.5f);
+        mNativeInstallerNoteTv.setPadding(0, UiKit.dp(this, 4), 0, 0);
+        instCard.addView(mNativeInstallerNoteTv);
+        page.addView(instCard);
+
+        // Card 3: Core Patches
         LinearLayout coreCard = UiKit.makeCard(this);
         coreCard.addView(UiKit.makeSectionHeader(this, "核心破解（NezhaHooks 無鎖即時生效）"));
 
@@ -293,22 +370,15 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        dLp.topMargin = UiKit.dp(this, 12);
+        dLp.topMargin = UiKit.dp(this, 10);
         disableAllBtn.setLayoutParams(dLp);
         disableAllBtn.setOnClickListener(v -> disableAllCorePatchesAsync());
         coreCard.addView(disableAllBtn);
         page.addView(coreCard);
 
-        // Card 2: FLAG_SECURE Screenshot Bypass
+        // Card 4: FLAG_SECURE Screenshot Bypass + HyperOS Freeform / Blur
         LinearLayout ssCard = UiKit.makeCard(this);
-        ssCard.addView(UiKit.makeSectionHeader(this, "解除 FLAG_SECURE 任意視窗截圖"));
-
-        TextView ssDesc = new TextView(this);
-        ssDesc.setText("無鎖讀取 persist.sys.nezha.screenshot_mode，支援全域／白名單／黑名單模式。");
-        ssDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        ssDesc.setTextSize(12f);
-        ssDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
-        ssCard.addView(ssDesc);
+        ssCard.addView(UiKit.makeSectionHeader(this, "截圖解除 · 小窗上限 · 高階毛玻璃"));
 
         LinearLayout ssRow = new LinearLayout(this);
         ssRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -328,94 +398,76 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        mLp.topMargin = UiKit.dp(this, 10);
+        mLp.topMargin = UiKit.dp(this, 8);
         mManageSsAppsBtn.setLayoutParams(mLp);
         mManageSsAppsBtn.setOnClickListener(v -> startActivity(new Intent(this, AppListActivity.class)));
         ssCard.addView(mManageSsAppsBtn);
-        page.addView(ssCard);
 
-        // Card 3: HyperOS Framework Enhancements
-        LinearLayout fxCard = UiKit.makeCard(this);
-        fxCard.addView(UiKit.makeSectionHeader(this, "HyperOS 框架增強（小窗與毛玻璃）"));
+        ssCard.addView(UiKit.makeDivider(this));
 
         mSwFreeformLimit = UiKit.addSwitchRow(
-                this, fxCard,
+                this, ssCard,
                 "解除小窗同開數量上限 (2 → 8)",
-                "寫入 persist.sys.nezha.freeform_unlimited",
+                "persist.sys.nezha.freeform_unlimited",
                 false
         );
         mSwFreeformLimit.setOnCheckedChangeListener((b, checked) -> {
             if (!mSyncingUi) setNezhaPropAsync(NezhaProps.PROP_FREEFORM_UNLIMITED, checked ? "1" : "0", "解除小窗上限");
         });
 
-        fxCard.addView(UiKit.makeDivider(this));
+        ssCard.addView(UiKit.makeDivider(this));
 
         mSwForceHighBlur = UiKit.addSwitchRow(
-                this, fxCard,
+                this, ssCard,
                 "強制開啟高階即時毛玻璃模糊",
-                "寫入 persist.sys.nezha.force_high_blur（CrossWindowBlurListeners）",
+                "persist.sys.nezha.force_high_blur",
                 false
         );
         mSwForceHighBlur.setOnCheckedChangeListener((b, checked) -> {
             if (!mSyncingUi) setNezhaPropAsync(NezhaProps.PROP_FORCE_HIGH_BLUR, checked ? "1" : "0", "強制高階毛玻璃");
         });
 
-        page.addView(fxCard);
+        page.addView(ssCard);
         return page;
     }
 
     // =========================================================================
-    // TAB 2: 三綠與 Google Pay（模組無關控制台）
+    // TAB 2: 三綠 Keybox 管理（100% ROM 原生 · 零 TrickyStore / 零 Zygisk）
     // =========================================================================
-    private LinearLayout buildTab2Integrity() {
+    private LinearLayout buildTab2Keybox() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Prominent Red Conflict Warning Box
-        mConflictBox = new LinearLayout(this);
-        mConflictBox.setOrientation(LinearLayout.VERTICAL);
-        mConflictBox.setBackground(UiKit.roundedRect(this, Color.parseColor("#3B1219"), 14, UiKit.COLOR_RED));
-        int cp = UiKit.dp(this, 14);
-        mConflictBox.setPadding(cp, cp, cp, cp);
-        LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        cLp.bottomMargin = UiKit.dp(this, 12);
-        mConflictBox.setLayoutParams(cLp);
-        mConflictBox.setVisibility(View.GONE);
-
-        TextView warnTitle = new TextView(this);
-        warnTitle.setText("⛔ 偵測到三綠 / Zygisk 模組衝突警告（防卡開機動畫）");
-        warnTitle.setTextColor(Color.parseColor("#FCA5A5"));
-        warnTitle.setTextSize(14f);
-        warnTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        mConflictBox.addView(warnTitle);
-
-        mConflictTv = new TextView(this);
-        mConflictTv.setTextColor(Color.WHITE);
-        mConflictTv.setTextSize(12.5f);
-        mConflictTv.setPadding(0, UiKit.dp(this, 6), 0, 0);
-        mConflictBox.addView(mConflictTv);
-        page.addView(mConflictBox);
-
-        // Status Dashboard Card
+        // Status & Live Toggle Card
         LinearLayout dashCard = UiKit.makeCard(this);
-        dashCard.addView(UiKit.makeSectionHeader(this, "三綠與 Google Pay 狀態儀表板"));
+        dashCard.addView(UiKit.makeSectionHeader(this, "ROM 原生 Keybox 引擎（零 TrickyStore / 零 Zygisk）"));
 
-        mIntegrityDashTv = new TextView(this);
-        mIntegrityDashTv.setText("正在掃描 KernelSU、SELinux 與 /data/adb/modules/...");
-        mIntegrityDashTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
-        mIntegrityDashTv.setTextSize(12.5f);
-        mIntegrityDashTv.setLineSpacing(UiKit.dp(this, 3), 1f);
-        dashCard.addView(mIntegrityDashTv);
+        mSwKeyboxEnable = UiKit.addSwitchRow(
+                this, dashCard,
+                "啟用 ROM 原生 Keybox 憑證鏈攔截",
+                "關閉後立即退回原廠硬體證書鏈（免重開機），僅對目標套件生效",
+                false
+        );
+        mSwKeyboxEnable.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) toggleKeyboxEnableAsync(checked);
+        });
+
+        dashCard.addView(UiKit.makeDivider(this));
+
+        mKeyboxDashTv = new TextView(this);
+        mKeyboxDashTv.setText("正在檢查 /data/system/nezha_keybox.xml 狀態...");
+        mKeyboxDashTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        mKeyboxDashTv.setTextSize(12.5f);
+        mKeyboxDashTv.setLineSpacing(UiKit.dp(this, 3), 1f);
+        dashCard.addView(mKeyboxDashTv);
         page.addView(dashCard);
 
-        // Keybox / Target / Security Patch Management Card
+        // Import & Validation Card
         LinearLayout kbCard = UiKit.makeCard(this);
-        kbCard.addView(UiKit.makeSectionHeader(this, "TrickyStore / TEESimulator / Integrity-Box 管理"));
+        kbCard.addView(UiKit.makeSectionHeader(this, "Keybox 匯入與自動驗證（支援純 XML / 多層 Base64）"));
 
         TextView kbDesc = new TextView(this);
-        kbDesc.setText("同時相容 /data/adb/tricky_store/ 與 /data/adb/Box-Brain/；匯入 keybox.xml 前會先驗證 XML 結構並自動備份舊檔為 keybox.xml.bak。");
+        kbDesc.setText("寫入前強制驗證 XML 結構與 PEM 私鑰/憑證鏈可解析，覆蓋前自動備份為 nezha_keybox.xml.bak，寫入後自動重啟 gms.unstable 立即生效。");
         kbDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         kbDesc.setTextSize(12f);
         kbDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
@@ -423,20 +475,41 @@ public class MainActivity extends Activity {
 
         LinearLayout kbRow = new LinearLayout(this);
         kbRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button urlBtn = UiKit.makePillButton(this, "線上 URL 匯入 Keybox", UiKit.COLOR_BLUE, Color.WHITE);
+        Button urlBtn = UiKit.makePillButton(this, "貼上 URL 匯入", UiKit.COLOR_BLUE, Color.WHITE);
         urlBtn.setOnClickListener(v -> showImportKeyboxUrlDialog());
         LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         uLp.rightMargin = UiKit.dp(this, 8);
         urlBtn.setLayoutParams(uLp);
         kbRow.addView(urlBtn);
 
-        Button fileBtn = UiKit.makePillButton(this, "本機檔案匯入 Keybox", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        Button fileBtn = UiKit.makePillButton(this, "本機檔案匯入", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
         fileBtn.setOnClickListener(v -> showImportKeyboxFileDialog());
         fileBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         kbRow.addView(fileBtn);
         kbCard.addView(kbRow);
 
-        Button targetBtn = UiKit.makePillButton(this, "勾選管理 target.txt（GMS / 商店 / 錢包 / 銀行）", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
+        LinearLayout actRow = new LinearLayout(this);
+        actRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        aLp.topMargin = UiKit.dp(this, 8);
+        actRow.setLayoutParams(aLp);
+
+        mRestoreKbBtn = UiKit.makePillButton(this, "還原上次備份", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rLp.rightMargin = UiKit.dp(this, 8);
+        mRestoreKbBtn.setLayoutParams(rLp);
+        mRestoreKbBtn.setOnClickListener(v -> restoreKeyboxAsync());
+        actRow.addView(mRestoreKbBtn);
+
+        Button clearBtn = UiKit.makePillButton(this, "清除並復原原廠", UiKit.COLOR_RED, Color.WHITE);
+        clearBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        clearBtn.setOnClickListener(v -> clearKeyboxAsync());
+        actRow.addView(clearBtn);
+        kbCard.addView(actRow);
+
+        Button targetBtn = UiKit.makePillButton(this, "管理 Keybox 目標套件清單 (gms / vending / gsf)", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
         LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
@@ -447,25 +520,11 @@ public class MainActivity extends Activity {
             startActivity(new Intent(this, TargetListActivity.class));
         });
         kbCard.addView(targetBtn);
-
-        Button patchBtn = UiKit.makePillButton(
-                this,
-                "一鍵對齊 security_patch.txt (" + Build.VERSION.SECURITY_PATCH + ")",
-                UiKit.COLOR_PILL_OFF,
-                UiKit.COLOR_TEXT_PRIMARY
-        );
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        pLp.topMargin = UiKit.dp(this, 8);
-        patchBtn.setLayoutParams(pLp);
-        patchBtn.setOnClickListener(v -> alignSecurityPatchAsync());
-        kbCard.addView(patchBtn);
         page.addView(kbCard);
 
-        // One-Click Play Store / Google Wallet Fix Card
+        // Play Store / Wallet Fix Card
         LinearLayout fixCard = UiKit.makeCard(this);
-        fixCard.addView(UiKit.makeSectionHeader(this, "一鍵修復與模組檢視"));
+        fixCard.addView(UiKit.makeSectionHeader(this, "Play 商店與 Google 錢包快取修復"));
 
         Button fixBtn = UiKit.makePillButton(this, "一鍵修復 Play 商店 / Google 錢包（停止並清快取）", UiKit.COLOR_GREEN, Color.WHITE);
         fixBtn.setLayoutParams(new LinearLayout.LayoutParams(
@@ -473,28 +532,38 @@ public class MainActivity extends Activity {
         ));
         fixBtn.setOnClickListener(v -> fixPlayWalletAsync());
         fixCard.addView(fixBtn);
-
-        Button ksuBtn = UiKit.makePillButton(this, "檢視已安裝 KernelSU 模組清單", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
-        LinearLayout.LayoutParams kLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        kLp.topMargin = UiKit.dp(this, 8);
-        ksuBtn.setLayoutParams(kLp);
-        ksuBtn.setOnClickListener(v -> startActivity(new Intent(this, KsuModulesActivity.class)));
-        fixCard.addView(ksuBtn);
         page.addView(fixCard);
 
         return page;
     }
 
     // =========================================================================
-    // TAB 3: 小米 17 電池保養、螢幕與凍結箱
+    // TAB 3: 電池保養 · 螢幕更新率 · 系統應用管理（凍結箱／移除）
     // =========================================================================
-    private LinearLayout buildTab3BatteryDisplay() {
+    private LinearLayout buildTab3BatteryApps() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Card 1: Real Battery Telemetry
+        // Card 1: System App Safe Manager (Requirement 2)
+        LinearLayout freezeCard = UiKit.makeCard(this);
+        freezeCard.addView(UiKit.makeSectionHeader(this, "系統應用管理（凍結箱／安全移除 · 防卡米版）"));
+
+        TextView fDesc = new TextView(this);
+        fDesc.setText("絕不刪除 /system 唯讀分區實體檔；提供安全凍結 (pm disable-user) 與移除 (pm uninstall -k --user 0) 並保留一鍵還原 (install-existing)，內建 17 項核心防卡米鎖定清單。");
+        fDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        fDesc.setTextSize(12f);
+        fDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        freezeCard.addView(fDesc);
+
+        Button freezeBtn = UiKit.makePillButton(this, "開啟系統應用管理（凍結／移除／已移除還原）", UiKit.COLOR_BLUE, Color.WHITE);
+        freezeBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        freezeBtn.setOnClickListener(v -> startActivity(new Intent(this, DebloatManagerActivity.class)));
+        freezeCard.addView(freezeBtn);
+        page.addView(freezeCard);
+
+        // Card 2: Real Battery Telemetry
         LinearLayout telCard = UiKit.makeCard(this);
         telCard.addView(UiKit.makeSectionHeader(this, "電池健康與即時狀態（Root sysfs 讀取）"));
 
@@ -506,7 +575,7 @@ public class MainActivity extends Activity {
         telCard.addView(mBatteryStatsTv);
         page.addView(telCard);
 
-        // Card 2: Xiaomi 17 Surge MCA Hardware Bypass & Charge Limit (auto-hidden if unsupported)
+        // Card 3: Xiaomi 17 Surge MCA Hardware Bypass & Charge Limit
         mHardwareChargeCard = UiKit.makeCard(this);
         mHardwareChargeCard.addView(UiKit.makeSectionHeader(this, "小米 17 Surge MCA 硬體旁路供電與充電上限"));
 
@@ -520,7 +589,7 @@ public class MainActivity extends Activity {
         mSwBypassCharge = UiKit.addSwitchRow(
                 this, mHardwareChargeCard,
                 "純硬體旁路供電 (0 mA 停充直供)",
-                "寫入 bypass all 0（拔除 USB 線將自動觸發看門狗寫回 bypass all 1）",
+                "寫入 bypass all 0（拔除 USB 線將自動釋放鎖回 bypass all 1）",
                 false
         );
         mSwBypassCharge.setOnCheckedChangeListener((b, checked) -> {
@@ -551,7 +620,7 @@ public class MainActivity extends Activity {
         mHardwareChargeCard.addView(limRow);
         page.addView(mHardwareChargeCard);
 
-        // Card 3: Display Refresh Rate Toggle
+        // Card 4: Display Refresh Rate Toggle
         LinearLayout dispCard = UiKit.makeCard(this);
         dispCard.addView(UiKit.makeSectionHeader(this, "螢幕更新率快捷切換"));
 
@@ -584,25 +653,6 @@ public class MainActivity extends Activity {
         });
         page.addView(dispCard);
 
-        // Card 4: System App Safe Freezer
-        LinearLayout freezeCard = UiKit.makeCard(this);
-        freezeCard.addView(UiKit.makeSectionHeader(this, "系統 App 安全凍結箱"));
-
-        TextView fDesc = new TextView(this);
-        fDesc.setText("透過 pm disable-user --user 0 / pm enable 安全凍結與解凍內建軟體，完全不動實體系統分區檔案。");
-        fDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        fDesc.setTextSize(12f);
-        fDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
-        freezeCard.addView(fDesc);
-
-        Button freezeBtn = UiKit.makePillButton(this, "開啟系統 App 安全凍結箱", UiKit.COLOR_BLUE, Color.WHITE);
-        freezeBtn.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        freezeBtn.setOnClickListener(v -> startActivity(new Intent(this, DebloatManagerActivity.class)));
-        freezeCard.addView(freezeBtn);
-        page.addView(freezeCard);
-
         return page;
     }
 
@@ -613,45 +663,37 @@ public class MainActivity extends Activity {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Card 1: Advanced Power Menu
         LinearLayout pwrCard = UiKit.makeCard(this);
         pwrCard.addView(UiKit.makeSectionHeader(this, "進階重啟選單"));
 
         Button fbBtn = UiKit.makePillButton(this, "重啟至 Fastboot 模式（線刷 / 救磚）", UiKit.COLOR_AMBER, Color.BLACK);
-        fbBtn.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
+        fbBtn.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         fbBtn.setOnClickListener(v -> confirmAndRun("重啟至 Fastboot", "確定立即重啟至 Fastboot 模式？",
-                () -> RescueHelper.rebootFastboot()));
+                RescueHelper::rebootFastboot));
         pwrCard.addView(fbBtn);
 
         Button recBtn = UiKit.makePillButton(this, "重啟至 Recovery 模式", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
-        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         rLp.topMargin = UiKit.dp(this, 8);
         recBtn.setLayoutParams(rLp);
         recBtn.setOnClickListener(v -> confirmAndRun("重啟至 Recovery", "確定立即重啟至 Recovery 模式？",
-                () -> RescueHelper.rebootRecovery()));
+                RescueHelper::rebootRecovery));
         pwrCard.addView(recBtn);
 
         Button uiBtn = UiKit.makePillButton(this, "僅重啟 SystemUI（套用介面設定免重開機）", UiKit.COLOR_BLUE, Color.WHITE);
-        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
+        LinearLayout.LayoutParams uLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         uLp.topMargin = UiKit.dp(this, 8);
         uiBtn.setLayoutParams(uLp);
         uiBtn.setOnClickListener(v -> confirmAndRun("重啟 SystemUI", "確定重新啟動系統介面？畫面會短暫黑屏 1-2 秒。",
-                () -> RescueHelper.restartSystemUi()));
+                RescueHelper::restartSystemUi));
         pwrCard.addView(uiBtn);
         page.addView(pwrCard);
 
-        // Card 2: One-Click Debug Log Export
         LinearLayout logCard = UiKit.makeCard(this);
         logCard.addView(UiKit.makeSectionHeader(this, "一鍵匯出排錯日誌"));
 
         TextView logDesc = new TextView(this);
-        logDesc.setText("擷取最近 500 行 logcat、KernelSU 模組清單、SELinux 狀態與 persist.sys.nezha.* 屬性，輸出至：\n"
+        logDesc.setText("擷取最近 500 行 logcat、SELinux 狀態與 persist.sys.nezha.* 屬性，輸出至：\n"
                 + RescueHelper.DEBUG_LOG_PATH);
         logDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         logDesc.setTextSize(12f);
@@ -659,32 +701,20 @@ public class MainActivity extends Activity {
         logCard.addView(logDesc);
 
         Button exportBtn = UiKit.makePillButton(this, "立即匯出排錯日誌", UiKit.COLOR_GREEN, Color.WHITE);
-        exportBtn.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
+        exportBtn.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         exportBtn.setOnClickListener(v -> exportDebugLogAsync());
         logCard.addView(exportBtn);
         page.addView(logCard);
 
-        // Card 3: Emergency Safe Mode
         LinearLayout safeCard = UiKit.makeCard(this);
         safeCard.addView(UiKit.makeSectionHeader(this, "緊急安全模式（一鍵停用全部 KSU 模組）"));
 
-        TextView safeDesc = new TextView(this);
-        safeDesc.setText("若安裝新模組後異常或擔心重開機卡動畫，將為 /data/adb/modules/* 底下所有模組建立 disable 標記並立即重啟。");
-        safeDesc.setTextColor(Color.parseColor("#FCA5A5"));
-        safeDesc.setTextSize(12f);
-        safeDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
-        safeCard.addView(safeDesc);
-
         Button safeBtn = UiKit.makePillButton(this, "⚠ 啟動緊急安全模式並重啟", UiKit.COLOR_RED, Color.WHITE);
-        safeBtn.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
+        safeBtn.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         safeBtn.setOnClickListener(v -> confirmAndRun(
                 "啟動緊急安全模式",
                 "這將停用所有 /data/adb/modules/* 內的 KernelSU 模組並立即重啟手機，確定繼續？",
-                () -> RescueHelper.triggerEmergencySafeMode()
+                RescueHelper::triggerEmergencySafeMode
         ));
         safeCard.addView(safeBtn);
         page.addView(safeCard);
@@ -707,6 +737,9 @@ public class MainActivity extends Activity {
             final Set<String> ssPkgs = NezhaProps.readScreenshotPackageList();
             final boolean freeform = PrivilegedHelper.getPropBool(NezhaProps.PROP_FREEFORM_UNLIMITED, false);
             final boolean highBlur = PrivilegedHelper.getPropBool(NezhaProps.PROP_FORCE_HIGH_BLUR, false);
+            final boolean photosPixelXl = rootOk && SpoofHelper.isGooglePhotosPixelXlEnabled();
+            final int spoofCnt = rootOk ? SpoofHelper.getActiveSpoofCount() : 0;
+            final InstallerHelper.NativeInstallerStatus instStatus = InstallerHelper.inspectStatus(this);
 
             // Tab 2 state
             final IntegrityHelper.IntegrityStatus integrity = IntegrityHelper.inspectStatus();
@@ -725,7 +758,7 @@ public class MainActivity extends Activity {
                 mRootGranted = rootOk;
                 try {
                     if (rootOk) {
-                        mRootBadgeTv.setText("● KernelSU Root 已授權（一般系統 App 模式）");
+                        mRootBadgeTv.setText("● KernelSU Root 已授權（ROM 原生一般系統 App 模式）");
                         mRootBadgeTv.setTextColor(UiKit.COLOR_GREEN);
                         mReadOnlyBanner.setVisibility(View.GONE);
                     } else {
@@ -735,6 +768,21 @@ public class MainActivity extends Activity {
                     }
 
                     // Tab 1 UI
+                    mSwPhotosPixelXl.setChecked(photosPixelXl);
+                    mManageSpoofBtn.setText("自訂 App 模擬清單 (" + spoofCnt + ")");
+                    mSwSkipInstallScan.setChecked(instStatus.skipScanEnabled);
+                    if (instStatus.canSafelySwitchToNative()) {
+                        mSwUseNativeInstaller.setEnabled(true);
+                        mSwUseNativeInstaller.setChecked(!instStatus.miuiInstallerEnabled);
+                        mNativeInstallerNoteTv.setText("✓ 已驗證備用原生安裝器：" + instStatus.verifiedFallbackPkg + "（可安全切換）");
+                        mNativeInstallerNoteTv.setTextColor(UiKit.COLOR_GREEN);
+                    } else {
+                        mSwUseNativeInstaller.setChecked(false);
+                        mSwUseNativeInstaller.setEnabled(false);
+                        mNativeInstallerNoteTv.setText("🔒 未偵測到可解析 APK 的備用原生安裝器，已自動鎖定此開關防止無法安裝 APK。");
+                        mNativeInstallerNoteTv.setTextColor(UiKit.COLOR_AMBER);
+                    }
+
                     mSwDowngrade.setChecked(downgrade);
                     mSwDisableSig.setChecked(disableSig);
                     mSwSigMismatch.setChecked(sigMismatch);
@@ -744,32 +792,17 @@ public class MainActivity extends Activity {
                     mSwForceHighBlur.setChecked(highBlur);
 
                     // Tab 2 UI
-                    if (!integrity.conflictWarnings.isEmpty()) {
-                        mConflictBox.setVisibility(View.VISIBLE);
-                        StringBuilder wsb = new StringBuilder();
-                        for (String w : integrity.conflictWarnings) {
-                            if (wsb.length() > 0) wsb.append("\n\n");
-                            wsb.append("• ").append(w);
-                        }
-                        mConflictTv.setText(wsb.toString());
-                    } else {
-                        mConflictBox.setVisibility(View.GONE);
-                    }
-
+                    mSwKeyboxEnable.setChecked(integrity.keyboxEnabled);
+                    mRestoreKbBtn.setEnabled(integrity.hasBackup);
                     StringBuilder dsb = new StringBuilder();
-                    dsb.append("• KernelSU Root：").append(integrity.rootGranted ? "已授權 ✓" : "未授權（唯讀）").append('\n');
+                    dsb.append("• 引擎架構：100% ROM 原生 framework.jar（零 TrickyStore / 零 Zygisk）\n");
                     dsb.append("• SELinux 狀態：").append(integrity.selinuxMode)
                             .append(integrity.selinuxEnforcing ? " ✓" : " ⚠（需 Enforcing）").append('\n');
-                    dsb.append("• 啟用中模組數：").append(integrity.activeModuleCount).append(" 個\n");
-                    dsb.append("• 偵測 Zygisk 實作：")
-                            .append(integrity.activeZygiskImpls.isEmpty() ? "未偵測到" : String.join(", ", integrity.activeZygiskImpls))
-                            .append(integrity.hasShamiko ? " + Shamiko" : "").append('\n');
-                    dsb.append("• TrickyStore / TEESimulator：").append(integrity.hasTrickyStoreDir ? "已偵測 (/data/adb/tricky_store)" : "未建立").append('\n');
-                    dsb.append("• Integrity-Box：").append(integrity.hasBoxBrainDir ? "已偵測 (/data/adb/Box-Brain)" : "未建立").append('\n');
-                    dsb.append("• keybox.xml：").append(integrity.hasKeybox ? "已存在 ✓" : "尚未匯入").append('\n');
-                    dsb.append("• target.txt 目標數：").append(integrity.targetCount).append(" 個套件\n");
-                    dsb.append("• security_patch.txt：").append(integrity.securityPatchFile.isEmpty() ? "未設定" : integrity.securityPatchFile);
-                    mIntegrityDashTv.setText(dsb.toString());
+                    dsb.append("• Keybox 檔案：").append(integrity.hasKeybox ? ("已就緒 (" + integrity.keyboxMtime + ")") : "尚未匯入").append('\n');
+                    dsb.append("• 舊檔備份：").append(integrity.hasBackup ? "已保留 (nezha_keybox.xml.bak)" : "無").append('\n');
+                    dsb.append("• 目標套件數：").append(integrity.targetCount).append(" 個 (預設 gms / vending / gsf)\n");
+                    dsb.append("• GMS 專用 PIF：").append(integrity.hasPifConfig ? "已設定 (/data/system/nezha_pif.json)" : "未啟用（預設關閉）");
+                    mKeyboxDashTv.setText(dsb.toString());
 
                     // Tab 3 UI
                     String cycStr = bat.cycleCount >= 0 ? (bat.cycleCount + " 次") : "系統未提供";
@@ -802,9 +835,7 @@ public class MainActivity extends Activity {
     private void updateSsModeButtons(int activeMode) {
         for (int i = 0; i < 4; i++) {
             boolean sel = (i == activeMode);
-            mSsModeButtons[i].setBackground(UiKit.roundedRect(
-                    this, sel ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0
-            ));
+            mSsModeButtons[i].setBackground(UiKit.roundedRect(this, sel ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
             mSsModeButtons[i].setTextColor(sel ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
         }
     }
@@ -812,9 +843,7 @@ public class MainActivity extends Activity {
     private void updateChargeLimitButtons(int activeLimit) {
         for (int i = 0; i < 4; i++) {
             boolean sel = (CHARGE_LIMIT_VALUES[i] == activeLimit);
-            mChargeLimitButtons[i].setBackground(UiKit.roundedRect(
-                    this, sel ? UiKit.COLOR_GREEN : UiKit.COLOR_PILL_OFF, 10, 0
-            ));
+            mChargeLimitButtons[i].setBackground(UiKit.roundedRect(this, sel ? UiKit.COLOR_GREEN : UiKit.COLOR_PILL_OFF, 10, 0));
             mChargeLimitButtons[i].setTextColor(sel ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
         }
     }
@@ -829,6 +858,57 @@ public class MainActivity extends Activity {
     // =========================================================================
     // Tab 1 Actions
     // =========================================================================
+    private void togglePhotosPixelXlAsync(boolean enable) {
+        if (!requireRootOrWarn()) {
+            refreshAllStatesAsync();
+            return;
+        }
+        mExecutor.execute(() -> {
+            IntegrityHelper.OpResult res = SpoofHelper.setAppProfile(
+                    SpoofHelper.PHOTOS_PKG, SpoofHelper.PRESET_PIXEL_XL, enable
+            );
+            if (res.ok) {
+                SpoofHelper.forceStopPackage(SpoofHelper.PHOTOS_PKG);
+            }
+            mMainHandler.post(() -> {
+                Toast.makeText(this,
+                        res.ok ? (enable ? "已啟用 Google 相簿 Pixel XL 無限原始畫質並重啟相簿" : "已關閉 Google 相簿機型模擬") : res.message,
+                        Toast.LENGTH_LONG).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private void toggleSkipInstallScanAsync(boolean enable) {
+        if (!requireRootOrWarn()) {
+            refreshAllStatesAsync();
+            return;
+        }
+        mExecutor.execute(() -> {
+            boolean ok = InstallerHelper.applySkipInstallScan(enable);
+            mMainHandler.post(() -> {
+                Toast.makeText(this,
+                        ok ? (enable ? "已停用安裝 APK 安全檢查提醒" : "已恢復安裝 APK 安全檢查") : "設定失敗",
+                        Toast.LENGTH_SHORT).show();
+                if (!ok) refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private void toggleUseNativeInstallerAsync(boolean useNative) {
+        if (!requireRootOrWarn()) {
+            refreshAllStatesAsync();
+            return;
+        }
+        mExecutor.execute(() -> {
+            IntegrityHelper.OpResult res = InstallerHelper.setUseNativeInstaller(this, useNative);
+            mMainHandler.post(() -> {
+                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
     private void setNezhaPropAsync(String key, String value, String label) {
         if (!requireRootOrWarn()) {
             refreshAllStatesAsync();
@@ -870,20 +950,36 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // Tab 2 Actions
+    // Tab 2 Actions (ROM-Native Keybox)
     // =========================================================================
+    private void toggleKeyboxEnableAsync(boolean enable) {
+        if (!requireRootOrWarn()) {
+            refreshAllStatesAsync();
+            return;
+        }
+        mExecutor.execute(() -> {
+            boolean ok = IntegrityHelper.setKeyboxEnabled(enable);
+            mMainHandler.post(() -> {
+                Toast.makeText(this,
+                        ok ? (enable ? "已啟用 ROM 原生 Keybox" : "已關閉 Keybox，立即恢復原廠硬體證書鏈") : "切換失敗",
+                        Toast.LENGTH_SHORT).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
     private void showImportKeyboxUrlDialog() {
         if (!requireRootOrWarn()) return;
         EditText et = new EditText(this);
-        et.setHint("https://example.com/keybox.xml");
+        et.setHint("https://raw.githubusercontent.com/.../keybox.xml");
         et.setSingleLine(true);
         new AlertDialog.Builder(this)
-                .setTitle("從線上 URL 匯入 keybox.xml")
-                .setMessage("下載後會自動驗證 XML 結構合法並備份舊檔為 keybox.xml.bak。")
+                .setTitle("從網址匯入 Keybox（支援純 XML / Base64）")
+                .setMessage("下載解碼後會驗證 XML 與 PEM 私鑰/憑證鏈合法，覆蓋前自動備份為 nezha_keybox.xml.bak。")
                 .setView(et)
-                .setPositiveButton("下載並匯入", (d, w) -> {
+                .setPositiveButton("下載驗證並匯入", (d, w) -> {
                     String url = et.getText().toString().trim();
-                    Toast.makeText(this, "正在下載並驗證 keybox.xml...", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "正在下載並驗證 Keybox...", Toast.LENGTH_SHORT).show();
                     mExecutor.execute(() -> {
                         IntegrityHelper.OpResult res = IntegrityHelper.importKeyboxFromUrl(url);
                         mMainHandler.post(() -> {
@@ -902,8 +998,8 @@ public class MainActivity extends Activity {
         et.setText("/sdcard/Download/keybox.xml");
         et.setSingleLine(true);
         new AlertDialog.Builder(this)
-                .setTitle("從本機檔案匯入 keybox.xml")
-                .setMessage("讀取前會驗證 XML 結構合法，並自動備份既有檔案為 keybox.xml.bak。")
+                .setTitle("從本機檔案匯入 Keybox")
+                .setMessage("讀取後會驗證 XML 結構與 PEM 金鑰合法，並自動備份既有檔案。")
                 .setView(et)
                 .setPositiveButton("驗證並匯入", (d, w) -> {
                     String path = et.getText().toString().trim();
@@ -919,10 +1015,21 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void alignSecurityPatchAsync() {
+    private void restoreKeyboxAsync() {
         if (!requireRootOrWarn()) return;
         mExecutor.execute(() -> {
-            IntegrityHelper.OpResult res = IntegrityHelper.alignSecurityPatch();
+            IntegrityHelper.OpResult res = IntegrityHelper.restoreKeyboxBackup();
+            mMainHandler.post(() -> {
+                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private void clearKeyboxAsync() {
+        if (!requireRootOrWarn()) return;
+        mExecutor.execute(() -> {
+            IntegrityHelper.OpResult res = IntegrityHelper.clearKeybox();
             mMainHandler.post(() -> {
                 Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
                 refreshAllStatesAsync();

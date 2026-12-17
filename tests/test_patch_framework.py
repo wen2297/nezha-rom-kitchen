@@ -355,11 +355,14 @@ def test_compiled_nezha_hooks_dex_is_valid():
     ):
         assert symbol in raw, f"Missing expected symbol in nezha_hooks.dex: {symbol!r}"
 
-    # Verify dexdump reports exactly 1 class_def (no SystemProperties stub leaked!)
+    # Verify dexdump reports only com.nezha.* classes (zero leaked SystemProperties/ActivityThread stubs!)
     dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
     if dexdump.is_file():
         out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
-        assert "class_defs_size     : 1" in out
+        assert "class_defs_size     : 5" in out
+        full = subprocess.check_output([str(dexdump), str(dex_path)], text=True)
+        assert "Class descriptor  : 'Landroid/os/SystemProperties;'" not in full
+        assert "Class descriptor  : 'Landroid/app/ActivityThread;'" not in full
 
 
 def test_patch_freeform_limit_and_cross_window_blur():
@@ -501,13 +504,14 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "android.permission.REBOOT" not in manifest_txt, "Normal system app must not require privapp REBOOT"
     assert "BatteryWatchdogReceiver" in manifest_txt
     assert "TargetListActivity" in manifest_txt
+    assert "SpoofManagerActivity" in manifest_txt
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
-        assert "versionName='2.0.0'" in badging
+        assert "versionName='2.1.0'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -1861,6 +1865,167 @@ def test_setup_nezha_control_sh_deploys_app_cleans_privapp_and_creates_helper(tm
     assert "pm disable-user --user 0" in htxt
     assert "pm enable" in htxt
     subprocess.check_call(["sh", "-n", str(helper)])
+
+
+def test_rom_native_spoof_blacklist_pixel_xl_and_dex_v040():
+    # 1. Verify compiled nezha_hooks.dex is valid DEX v040 (112-byte header) and bundles all 4 classes
+    dex_bytes = (REPO_ROOT / "scripts" / "hooks" / "nezha_hooks.dex").read_bytes()
+    pf.verify_dex_header(dex_bytes, "nezha_hooks.dex")
+    for desc in (
+        b"Lcom/nezha/hooks/NezhaHooks;",
+        b"Lcom/nezha/util/NezhaPropsUtils;",
+        b"Lcom/nezha/attest/NezhaKeyboxProvider;",
+        b"Lcom/nezha/attest/NezhaKeyboxChainGenerator;",
+    ):
+        assert desc in dex_bytes, f"Missing {desc!r} in nezha_hooks.dex"
+
+    # 2. Verify hardcoded blacklist in BOTH framework NezhaPropsUtils.java and UI SpoofHelper.java
+    required_blacklist = (
+        "android",
+        "system_server",
+        "com.android.systemui",
+        "com.android.settings",
+        "com.miui.securitycenter",
+        "com.xiaomi.finddevice",
+        "com.miui.home",
+        "com.google.android.gms",
+        "com.android.vending",
+    )
+    for rel in ("scripts/hooks/NezhaPropsUtils.java", "app/src/com/nezha/control/SpoofHelper.java"):
+        txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        for pkg in required_blacklist:
+            assert f'"{pkg}"' in txt, f"{rel} missing protected spoof blacklist package: {pkg}"
+    props_txt = (REPO_ROOT / "scripts" / "hooks" / "NezhaPropsUtils.java").read_text(encoding="utf-8")
+    assert "NEXUS_PRELOAD" in props_txt
+    assert "PIXEL_2026_EXPERIENCE" in props_txt
+    assert "catch (Throwable" in props_txt
+
+    # 3. Verify Smali hooks for Instrumentation.newApplication & ApplicationPackageManager.hasSystemFeature
+    sample_inst = (
+        ".class public Landroid/app/Instrumentation;\n"
+        ".method public static newApplication(Ljava/lang/Class;Landroid/content/Context;)Landroid/app/Application;\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return-object v0\n"
+        ".end method\n"
+    )
+    p1, app1, _ = pf.patch_instrumentation_smali(sample_inst)
+    assert len(app1) == 1
+    assert "invoke-static {p1}, Lcom/nezha/util/NezhaPropsUtils;->setProps(Landroid/content/Context;)V" in p1
+    _, app2, sk2 = pf.patch_instrumentation_smali(p1)
+    assert not app2 and len(sk2) == 1  # idempotent
+
+    sample_apm = (
+        ".class public Landroid/app/ApplicationPackageManager;\n"
+        ".method public hasSystemFeature(Ljava/lang/String;I)Z\n"
+        "    .locals 0\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    p3, app3, _ = pf.patch_application_package_manager_smali(sample_apm)
+    assert len(app3) == 1
+    assert ".locals 1" in p3
+    assert "Lcom/nezha/util/NezhaPropsUtils;->checkSystemFeatureOverride(Ljava/lang/String;)I" in p3
+    _, app4, sk4 = pf.patch_application_package_manager_smali(p3)
+    assert not app4 and len(sk4) == 1
+
+
+def test_rom_native_keybox_smali_hook_and_validator():
+    sample_ks = (
+        ".class public Landroid/security/keystore2/AndroidKeyStoreSpi;\n"
+        ".method public engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x0\n"
+        "    return-object v0\n"
+        ".end method\n"
+    )
+    patched, applied, _ = pf.patch_android_keystore_spi_smali(sample_ks)
+    assert len(applied) == 1
+    assert "Lcom/nezha/attest/NezhaKeyboxProvider;->interceptCertificateChain(Ljava/lang/String;[Ljava/security/cert/Certificate;)[Ljava/security/cert/Certificate;" in patched
+    _, app2, sk2 = pf.patch_android_keystore_spi_smali(patched)
+    assert not app2 and len(sk2) == 1
+
+    # Verify IntegrityHelper XML + PEM validation & backup/restore invariants
+    ih_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityHelper.java").read_text(encoding="utf-8")
+    for kw in (
+        "/data/system/nezha_keybox.xml",
+        "/data/system/nezha_keybox.xml.bak",
+        "persist.sys.nezha.keybox_enable",
+        "<AndroidAttestation",
+        "<Keybox",
+        "<PrivateKey",
+        "<CertificateChain",
+        "BEGIN CERTIFICATE",
+        "decodePotentialBase64Xml",
+        "am force-stop com.google.android.gms.unstable",
+    ):
+        assert kw in ih_txt, f"IntegrityHelper.java missing required ROM-native Keybox feature: {kw}"
+
+
+def test_rom_native_system_app_core_protection_lock():
+    dm_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DebloatManagerActivity.java").read_text(encoding="utf-8")
+    required_core = (
+        "android",
+        "com.android.systemui",
+        "com.android.settings",
+        "com.android.phone",
+        "com.android.providers.settings",
+        "com.xiaomi.finddevice",
+        "com.xiaomi.powerkeeper",
+        "com.miui.securitycenter",
+        "com.xiaomi.xmsf",
+        "com.xiaomi.account",
+        "com.miui.global.packageinstaller",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.google.android.gms",
+        "com.google.android.gsf",
+        "com.android.vending",
+        "com.miui.home",
+    )
+    for pkg in required_core:
+        assert f'"{pkg}"' in dm_txt, f"DebloatManagerActivity.java missing locked core package: {pkg}"
+    assert "pm disable-user --user 0" in dm_txt
+    assert "pm uninstall -k --user 0" in dm_txt
+    assert "cmd package install-existing" in dm_txt
+
+
+def test_rom_native_install_scan_bypass_and_skip_flags():
+    sample_vs = (
+        ".class final Lcom/android/server/pm/VerifyingSession;\n"
+        ".method private isVerificationEnabled()Z\n"
+        "    .locals 0\n"
+        "    const/4 v0, 0x1\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    p_vs, app_vs, _ = pf.patch_verifying_session_smali(sample_vs)
+    assert len(app_vs) == 1
+    assert "Lcom/nezha/hooks/NezhaHooks;->isSkipInstallScan()Z" in p_vs
+
+    sample_miui = (
+        ".class public Lcom/android/server/pm/PackageManagerServiceStubImpl;\n"
+        ".method public isNeedCheckApk()Z\n"
+        "    .locals 0\n"
+        "    const/4 v0, 0x1\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    p_miui, app_miui, _ = pf.patch_miui_pm_stub_smali(sample_miui)
+    assert len(app_miui) == 1
+    assert "Lcom/nezha/hooks/NezhaHooks;->isSkipInstallScan()Z" in p_miui
+
+    inst_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "InstallerHelper.java").read_text(encoding="utf-8")
+    assert "detectVerifiedNativeFallback" in inst_txt
+    assert "application/vnd.android.package-archive" in inst_txt
+    assert "package_verifier_enable" in inst_txt
+    assert "miui_install_verify" in inst_txt
+    assert "security_scan_before_install" in inst_txt
+
+    build_txt = (REPO_ROOT / "build_rom.sh").read_text(encoding="utf-8")
+    for flag in ("--skip-spoof", "--skip-keybox", "--skip-install-bypass"):
+        assert flag in build_txt, f"build_rom.sh missing independent isolation flag: {flag}"
 
 
 

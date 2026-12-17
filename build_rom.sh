@@ -40,6 +40,9 @@ EROFS_COMP="lz4hc,9"
 SUPER_SIZE_OVERRIDE=""
 SKIP_DEBLOAT=0
 SKIP_FRAMEWORK=0
+SKIP_SPOOF=0
+SKIP_KEYBOX=0
+SKIP_INSTALL_BYPASS=0
 SKIP_KSU=0
 SKIP_APP=0
 SKIP_VENDOR_BOOT=0
@@ -86,6 +89,9 @@ Options:
   --skip-debloat            Alias for --no-debloat
   --no-framework-patch      Skip framework.jar / services.jar smali patching (alias: --skip-framework)
   --skip-framework          Alias for --no-framework-patch
+  --skip-spoof              Skip Per-App Device Spoofing hooks in framework.jar
+  --skip-keybox             Skip ROM-native Keybox attestation hook in framework.jar
+  --skip-install-bypass     Skip APK install security scan bypass hooks in services/miui-services
   --skip-ksu                Skip KernelSU init_boot.img patching
   --skip-vendor-boot        Skip vendor_boot.img fstab AVB stripping (for synthetic tests only)
   --skip-app                Skip injecting NezhaControl.apk
@@ -110,6 +116,9 @@ while [[ $# -gt 0 ]]; do
         --super-size)         SUPER_SIZE_OVERRIDE="$2"; shift 2 ;;
         --no-debloat|--skip-debloat)         SKIP_DEBLOAT=1; shift ;;
         --no-framework-patch|--skip-framework) SKIP_FRAMEWORK=1; shift ;;
+        --skip-spoof)         SKIP_SPOOF=1; shift ;;
+        --skip-keybox)        SKIP_KEYBOX=1; shift ;;
+        --skip-install-bypass) SKIP_INSTALL_BYPASS=1; shift ;;
         --skip-ksu)           SKIP_KSU=1; shift ;;
         --skip-vendor-boot)   SKIP_VENDOR_BOOT=1; shift ;;
         --skip-app)           SKIP_APP=1; shift ;;
@@ -747,12 +756,17 @@ if [[ "${SKIP_FRAMEWORK}" -eq 0 ]]; then
     SYS_ROOT="${EXTRACTED_DIR}/system"
     if [[ -d "${SYS_ROOT}" ]]; then
         log_info "Step 4: Patching framework.jar & services.jar with NezhaHooks..."
-        "${PYTHON3_BIN}" "${SCRIPTS_DIR}/patch_framework.py" \
-            --system-root "${SYS_ROOT}" \
-            --hooks-dex "${NEZHA_HOOKS_DEX}" \
-            --tools-dir "${TOOLS_DIR}" \
-            --api-level 34 \
+        PF_ARGS=(
+            --system-root "${SYS_ROOT}"
+            --hooks-dex "${NEZHA_HOOKS_DEX}"
+            --tools-dir "${TOOLS_DIR}"
+            --api-level 34
             --report-out "${OUT_DIR}/framework_patch_report.txt"
+        )
+        [[ "${SKIP_SPOOF}" -eq 1 ]] && PF_ARGS+=(--skip-spoof)
+        [[ "${SKIP_KEYBOX}" -eq 1 ]] && PF_ARGS+=(--skip-keybox)
+        [[ "${SKIP_INSTALL_BYPASS}" -eq 1 ]] && PF_ARGS+=(--skip-install-bypass)
+        "${PYTHON3_BIN}" "${SCRIPTS_DIR}/patch_framework.py" "${PF_ARGS[@]}"
         log_ok "Framework & services patched and stale ART/fsv_meta caches cleared."
     else
         log_err "Extracted system partition (${SYS_ROOT}) not found; cannot patch framework!"

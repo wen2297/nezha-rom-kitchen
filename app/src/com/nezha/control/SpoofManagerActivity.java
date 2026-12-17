@@ -1,0 +1,319 @@
+package com.nezha.control;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Per-App Device Spoofing manager UI (ROM-native, zero LSPosed).
+ * Allows selecting third-party apps, applying built-in presets or custom Build fields,
+ * and one-click force-stopping the target app so new spoofed props take effect immediately.
+ */
+public class SpoofManagerActivity extends Activity {
+
+    private static final class AppRow {
+        final String label;
+        final String pkg;
+
+        AppRow(String label, String pkg) {
+            this.label = label;
+            this.pkg = pkg;
+        }
+    }
+
+    private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private final List<AppRow> mAllApps = new ArrayList<>();
+    private Map<String, JSONObject> mConfigured = new LinkedHashMap<>();
+
+    private LinearLayout mListContainer;
+    private TextView mStatusTv;
+    private String mQuery = "";
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(UiKit.COLOR_BG_PAGE);
+        root.setFitsSystemWindows(true);
+
+        root.addView(UiKit.makeTopBar(this, "自訂 App 機型模擬管理", this::finish));
+
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.VERTICAL);
+        int p = UiKit.dp(this, 14);
+        top.setPadding(p, p, p, UiKit.dp(this, 8));
+
+        EditText searchEt = new EditText(this);
+        searchEt.setHint("搜尋第三方 App 名稱或套件名...");
+        searchEt.setHintTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        searchEt.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        searchEt.setSingleLine(true);
+        searchEt.setBackground(UiKit.roundedRect(this, UiKit.COLOR_BG_ELEVATED, 10, UiKit.COLOR_BORDER));
+        searchEt.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+        searchEt.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                mQuery = s != null ? s.toString().trim().toLowerCase(Locale.US) : "";
+                renderList();
+            }
+            @Override public void afterTextChanged(Editable s) {}
+        });
+        top.addView(searchEt);
+
+        mStatusTv = new TextView(this);
+        mStatusTv.setText("載入已安裝 App 與 /data/system/nezha_spoof.json...");
+        mStatusTv.setTextColor(UiKit.COLOR_CYAN);
+        mStatusTv.setTextSize(12f);
+        mStatusTv.setPadding(0, UiKit.dp(this, 8), 0, 0);
+        top.addView(mStatusTv);
+        root.addView(top);
+
+        ScrollView scroll = new ScrollView(this);
+        mListContainer = new LinearLayout(this);
+        mListContainer.setOrientation(LinearLayout.VERTICAL);
+        mListContainer.setPadding(p, 0, p, p);
+        scroll.addView(mListContainer);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        setContentView(root);
+        loadAppsAsync();
+    }
+
+    @Override
+    protected void onDestroy() {
+        mExecutor.shutdownNow();
+        super.onDestroy();
+    }
+
+    private void loadAppsAsync() {
+        mExecutor.execute(() -> {
+            Map<String, JSONObject> cfg = SpoofHelper.readAllConfiguredApps();
+            PackageManager pm = getPackageManager();
+            List<ApplicationInfo> installed = pm.getInstalledApplications(PackageManager.GET_META_DATA);
+            List<AppRow> rows = new ArrayList<>();
+
+            for (ApplicationInfo ai : installed) {
+                if (SpoofHelper.isProtected(ai.packageName)) continue;
+                boolean isUser = (ai.flags & ApplicationInfo.FLAG_SYSTEM) == 0;
+                boolean isPhotos = SpoofHelper.PHOTOS_PKG.equals(ai.packageName);
+                boolean isConfigured = cfg.containsKey(ai.packageName);
+                if (!isUser && !isPhotos && !isConfigured) continue;
+                CharSequence cs = pm.getApplicationLabel(ai);
+                String label = cs != null ? cs.toString() : ai.packageName;
+                rows.add(new AppRow(label, ai.packageName));
+            }
+            Collections.sort(rows, (a, b) -> {
+                boolean ac = cfg.containsKey(a.pkg);
+                boolean bc = cfg.containsKey(b.pkg);
+                if (ac != bc) return ac ? -1 : 1;
+                return a.label.compareToIgnoreCase(b.label);
+            });
+
+            mMainHandler.post(() -> {
+                mConfigured = cfg;
+                mAllApps.clear();
+                mAllApps.addAll(rows);
+                renderList();
+            });
+        });
+    }
+
+    private void renderList() {
+        mListContainer.removeAllViews();
+        int shown = 0;
+        for (AppRow app : mAllApps) {
+            if (!mQuery.isEmpty()
+                    && !app.label.toLowerCase(Locale.US).contains(mQuery)
+                    && !app.pkg.toLowerCase(Locale.US).contains(mQuery)) {
+                continue;
+            }
+            shown++;
+            JSONObject entry = mConfigured.get(app.pkg);
+            boolean active = entry != null && entry.optBoolean("enabled", false);
+
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setBackground(UiKit.roundedRect(
+                    this, UiKit.COLOR_BG_CARD, 12,
+                    active ? UiKit.COLOR_BLUE : UiKit.COLOR_BORDER
+            ));
+            int pad = UiKit.dp(this, 12);
+            card.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 10));
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            cLp.bottomMargin = UiKit.dp(this, 8);
+            card.setLayoutParams(cLp);
+
+            TextView titleTv = new TextView(this);
+            titleTv.setText(active ? ("● " + app.label) : app.label);
+            titleTv.setTextColor(active ? UiKit.COLOR_CYAN : UiKit.COLOR_TEXT_PRIMARY);
+            titleTv.setTextSize(14f);
+            titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+            card.addView(titleTv);
+
+            TextView pkgTv = new TextView(this);
+            String detail = app.pkg;
+            if (active) {
+                detail += "\n已模擬：" + entry.optString("MODEL", "") + " (" + entry.optString("DEVICE", "") + ")";
+            }
+            pkgTv.setText(detail);
+            pkgTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+            pkgTv.setTextSize(11.5f);
+            pkgTv.setPadding(0, UiKit.dp(this, 2), 0, UiKit.dp(this, 8));
+            card.addView(pkgTv);
+
+            LinearLayout btnRow = new LinearLayout(this);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            btnRow.setGravity(Gravity.END);
+
+            Button pickBtn = UiKit.makePillButton(this, active ? "變更機型" : "設定模擬", UiKit.COLOR_BLUE, Color.WHITE);
+            pickBtn.setOnClickListener(v -> showPresetChooserDialog(app, entry));
+            btnRow.addView(pickBtn);
+
+            if (active) {
+                Button stopBtn = UiKit.makePillButton(this, "強停生效", UiKit.COLOR_GREEN, Color.WHITE);
+                LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                sLp.leftMargin = UiKit.dp(this, 6);
+                stopBtn.setLayoutParams(sLp);
+                stopBtn.setOnClickListener(v -> forceStopAsync(app));
+                btnRow.addView(stopBtn);
+
+                Button clearBtn = UiKit.makePillButton(this, "關閉", UiKit.COLOR_RED, Color.WHITE);
+                LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                clLp.leftMargin = UiKit.dp(this, 6);
+                clearBtn.setLayoutParams(clLp);
+                clearBtn.setOnClickListener(v -> applyProfileAsync(app, SpoofHelper.PRESET_PIXEL_XL, false));
+                btnRow.addView(clearBtn);
+            }
+
+            card.addView(btnRow);
+            mListContainer.addView(card);
+        }
+        mStatusTv.setText("已啟用模擬 " + mConfigured.size() + " 個 App（顯示 " + shown + " 項，系統核心黑名單已自動排除）");
+    }
+
+    private void showPresetChooserDialog(AppRow app, JSONObject existing) {
+        String[] labels = new String[SpoofHelper.ALL_PRESETS.length + 1];
+        for (int i = 0; i < SpoofHelper.ALL_PRESETS.length; i++) {
+            labels[i] = SpoofHelper.ALL_PRESETS[i].label;
+        }
+        labels[SpoofHelper.ALL_PRESETS.length] = "手動自訂 Build 欄位...";
+
+        new AlertDialog.Builder(this)
+                .setTitle("選擇模擬機型：" + app.label)
+                .setItems(labels, (d, which) -> {
+                    if (which < SpoofHelper.ALL_PRESETS.length) {
+                        applyProfileAsync(app, SpoofHelper.ALL_PRESETS[which], true);
+                    } else {
+                        showCustomProfileDialog(app, existing);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showCustomProfileDialog(AppRow app, JSONObject existing) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int p = UiKit.dp(this, 16);
+        form.setPadding(p, p, p, p);
+
+        EditText etBrand = makeField(form, "BRAND", existing != null ? existing.optString("BRAND", "google") : "google");
+        EditText etMfr = makeField(form, "MANUFACTURER", existing != null ? existing.optString("MANUFACTURER", "Google") : "Google");
+        EditText etDev = makeField(form, "DEVICE", existing != null ? existing.optString("DEVICE", "marlin") : "marlin");
+        EditText etProd = makeField(form, "PRODUCT", existing != null ? existing.optString("PRODUCT", "marlin") : "marlin");
+        EditText etModel = makeField(form, "MODEL", existing != null ? existing.optString("MODEL", "Pixel XL") : "Pixel XL");
+        EditText etFp = makeField(form, "FINGERPRINT", existing != null ? existing.optString("FINGERPRINT", "") : "");
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(form);
+
+        new AlertDialog.Builder(this)
+                .setTitle("手動自訂機型：" + app.label)
+                .setView(sv)
+                .setPositiveButton("儲存並套用", (d, w) -> {
+                    SpoofHelper.DeviceProfile custom = new SpoofHelper.DeviceProfile(
+                            "custom",
+                            etModel.getText().toString().trim(),
+                            etBrand.getText().toString().trim(),
+                            etMfr.getText().toString().trim(),
+                            etDev.getText().toString().trim(),
+                            etProd.getText().toString().trim(),
+                            etModel.getText().toString().trim(),
+                            etFp.getText().toString().trim()
+                    );
+                    applyProfileAsync(app, custom, true);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private EditText makeField(LinearLayout parent, String hint, String value) {
+        TextView lbl = new TextView(this);
+        lbl.setText(hint);
+        lbl.setTextSize(12f);
+        parent.addView(lbl);
+
+        EditText et = new EditText(this);
+        et.setText(value);
+        et.setSingleLine(true);
+        parent.addView(et);
+        return et;
+    }
+
+    private void applyProfileAsync(AppRow app, SpoofHelper.DeviceProfile profile, boolean enable) {
+        mExecutor.execute(() -> {
+            IntegrityHelper.OpResult res = SpoofHelper.setAppProfile(app.pkg, profile, enable);
+            mMainHandler.post(() -> {
+                Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
+                loadAppsAsync();
+            });
+        });
+    }
+
+    private void forceStopAsync(AppRow app) {
+        mExecutor.execute(() -> {
+            boolean ok = SpoofHelper.forceStopPackage(app.pkg);
+            mMainHandler.post(() -> Toast.makeText(
+                    this,
+                    ok ? ("已強制停止 " + app.label + "，下次開啟即套用新機型") : "強制停止失敗",
+                    Toast.LENGTH_SHORT
+            ).show());
+        });
+    }
+}

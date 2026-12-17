@@ -1,0 +1,254 @@
+package com.nezha.control;
+
+import android.util.Base64;
+
+import org.json.JSONObject;
+
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 100% ROM-Native Per-App Device Spoofing manager (/data/system/nezha_spoof.json, 0644).
+ * Zero LSPosed / Zygisk required; read passively by framework.jar's NezhaPropsUtils.
+ */
+public final class SpoofHelper {
+
+    public static final String CONFIG_PATH = "/data/system/nezha_spoof.json";
+    public static final String PHOTOS_PKG = "com.google.android.apps.photos";
+
+    // Hardcoded anti-bootloop & Play Integrity blacklist (mirrored in NezhaPropsUtils.java)
+    public static final Set<String> PROTECTED_PACKAGES = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "android",
+                    "system_server",
+                    "com.android.systemui",
+                    "com.android.settings",
+                    "com.miui.securitycenter",
+                    "com.xiaomi.finddevice",
+                    "com.miui.home",
+                    "com.google.android.gms",
+                    "com.android.vending"
+            ))
+    );
+
+    public static final class DeviceProfile {
+        public final String presetId;
+        public final String label;
+        public final String brand;
+        public final String manufacturer;
+        public final String device;
+        public final String product;
+        public final String model;
+        public final String fingerprint;
+
+        public DeviceProfile(String presetId, String label, String brand, String manufacturer,
+                             String device, String product, String model, String fingerprint) {
+            this.presetId = presetId;
+            this.label = label;
+            this.brand = brand;
+            this.manufacturer = manufacturer;
+            this.device = device;
+            this.product = product;
+            this.model = model;
+            this.fingerprint = fingerprint;
+        }
+
+        public JSONObject toJson(boolean enabled) throws Exception {
+            JSONObject obj = new JSONObject();
+            obj.put("enabled", enabled);
+            obj.put("preset", presetId);
+            obj.put("BRAND", brand);
+            obj.put("MANUFACTURER", manufacturer);
+            obj.put("DEVICE", device);
+            obj.put("PRODUCT", product);
+            obj.put("MODEL", model);
+            obj.put("FINGERPRINT", fingerprint);
+            return obj;
+        }
+    }
+
+    public static final DeviceProfile PRESET_PIXEL_XL = new DeviceProfile(
+            "pixel_xl",
+            "Pixel XL (Google 相簿無限原始畫質)",
+            "google",
+            "Google",
+            "marlin",
+            "marlin",
+            "Pixel XL",
+            "google/marlin/marlin:10/QP1A.191005.007.A3/5972272:user/release-keys"
+    );
+
+    public static final DeviceProfile PRESET_PIXEL_9_PRO = new DeviceProfile(
+            "pixel_9_pro",
+            "Pixel 9 Pro (caiman)",
+            "google",
+            "Google",
+            "caiman",
+            "caiman",
+            "Pixel 9 Pro",
+            "google/caiman/caiman:15/AP3A.241105.008/12485923:user/release-keys"
+    );
+
+    public static final DeviceProfile PRESET_S25_ULTRA = new DeviceProfile(
+            "s25_ultra",
+            "Samsung Galaxy S25 Ultra (SM-S938B)",
+            "samsung",
+            "samsung",
+            "pa3q",
+            "pa3qxxx",
+            "SM-S938B",
+            "samsung/pa3qxxx/pa3q:15/AP3A.240905.015.A2/S938BXXU1AYA1:user/release-keys"
+    );
+
+    public static final DeviceProfile PRESET_ROG_9 = new DeviceProfile(
+            "rog_9",
+            "ASUS ROG Phone 9 (高幀率遊戲模擬)",
+            "asus",
+            "asus",
+            "AI2501",
+            "WW_AI2501",
+            "ASUS_AI2501",
+            "asus/WW_AI2501/AI2501:15/AQ3A.240812.002/35.1810.1810.120:user/release-keys"
+    );
+
+    public static final DeviceProfile[] ALL_PRESETS = {
+            PRESET_PIXEL_XL,
+            PRESET_PIXEL_9_PRO,
+            PRESET_S25_ULTRA,
+            PRESET_ROG_9
+    };
+
+    private SpoofHelper() {
+    }
+
+    public static boolean isProtected(String pkg) {
+        return pkg == null || pkg.trim().isEmpty() || PROTECTED_PACKAGES.contains(pkg.trim());
+    }
+
+    public static JSONObject readConfigRoot() {
+        try {
+            PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+                    "[ -f " + CONFIG_PATH + " ] && cat " + CONFIG_PATH
+            );
+            if (res.ok && res.stdout != null && !res.stdout.trim().isEmpty()) {
+                JSONObject root = new JSONObject(res.stdout.trim());
+                if (!root.has("apps")) {
+                    root.put("apps", new JSONObject());
+                }
+                return root;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            JSONObject empty = new JSONObject();
+            empty.put("apps", new JSONObject());
+            return empty;
+        } catch (Throwable ignored) {
+            return new JSONObject();
+        }
+    }
+
+    public static boolean isGooglePhotosPixelXlEnabled() {
+        try {
+            JSONObject apps = readConfigRoot().optJSONObject("apps");
+            if (apps == null) return false;
+            JSONObject entry = apps.optJSONObject(PHOTOS_PKG);
+            return entry != null && entry.optBoolean("enabled", false);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static int getActiveSpoofCount() {
+        try {
+            JSONObject apps = readConfigRoot().optJSONObject("apps");
+            if (apps == null) return 0;
+            int cnt = 0;
+            java.util.Iterator<String> it = apps.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                if (isProtected(k)) continue;
+                JSONObject e = apps.optJSONObject(k);
+                if (e != null && e.optBoolean("enabled", false)) cnt++;
+            }
+            return cnt;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    public static Map<String, JSONObject> readAllConfiguredApps() {
+        Map<String, JSONObject> map = new LinkedHashMap<>();
+        try {
+            JSONObject apps = readConfigRoot().optJSONObject("apps");
+            if (apps == null) return map;
+            java.util.Iterator<String> it = apps.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                if (isProtected(k)) continue;
+                JSONObject e = apps.optJSONObject(k);
+                if (e != null) map.put(k, e);
+            }
+        } catch (Throwable ignored) {
+        }
+        return map;
+    }
+
+    public static IntegrityHelper.OpResult setAppProfile(String pkg, DeviceProfile profile, boolean enabled) {
+        if (isProtected(pkg)) {
+            return new IntegrityHelper.OpResult(false, "安全攔截：系統核心套件 " + pkg + " 禁止套用機型模擬！");
+        }
+        try {
+            JSONObject root = readConfigRoot();
+            JSONObject apps = root.optJSONObject("apps");
+            if (apps == null) {
+                apps = new JSONObject();
+                root.put("apps", apps);
+            }
+            if (!enabled) {
+                apps.remove(pkg);
+            } else {
+                apps.put(pkg, profile.toJson(true));
+            }
+            return writeConfigRoot(root);
+        } catch (Throwable t) {
+            return new IntegrityHelper.OpResult(false, "寫入機型模擬設定失敗：" + t.getMessage());
+        }
+    }
+
+    public static IntegrityHelper.OpResult writeConfigRoot(JSONObject root) {
+        try {
+            // Strip any protected packages as a hard safety invariant
+            JSONObject apps = root.optJSONObject("apps");
+            if (apps != null) {
+                for (String blocked : PROTECTED_PACKAGES) {
+                    apps.remove(blocked);
+                }
+            }
+            String json = root.toString(2) + "\n";
+            String b64 = Base64.encodeToString(json.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+            String script =
+                    "mkdir -p /data/system\n"
+                            + "printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > " + CONFIG_PATH + ".tmp\n"
+                            + "mv -f " + CONFIG_PATH + ".tmp " + CONFIG_PATH + "\n"
+                            + "chmod 0644 " + CONFIG_PATH + "\n";
+            PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
+            if (!res.ok) {
+                return new IntegrityHelper.OpResult(false, "寫入 " + CONFIG_PATH + " 失敗：" + res.stderr);
+            }
+            return new IntegrityHelper.OpResult(true, "已儲存機型模擬設定至 " + CONFIG_PATH);
+        } catch (Throwable t) {
+            return new IntegrityHelper.OpResult(false, "序列化設定失敗：" + t.getMessage());
+        }
+    }
+
+    public static boolean forceStopPackage(String pkg) {
+        if (isProtected(pkg)) return false;
+        return PrivilegedHelper.execRoot("am force-stop " + PrivilegedHelper.shellQuote(pkg)).ok;
+    }
+}

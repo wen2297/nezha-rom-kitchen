@@ -42,6 +42,8 @@ from typing import Dict, List, Optional, Sequence, Tuple
 LOG = logging.getLogger("nezha.patch_framework")
 
 HOOK_CLASS = "Lcom/nezha/hooks/NezhaHooks;"
+SPOOF_CLASS = "Lcom/nezha/util/NezhaPropsUtils;"
+KEYBOX_CLASS = "Lcom/nezha/attest/NezhaKeyboxProvider;"
 MARKER_PREFIX = "# NEZHA_HOOK:"
 
 
@@ -541,7 +543,11 @@ def clean_art_caches(system_root: Path) -> List[Path]:
     """
     removed: List[Path] = []
     # Support passing either `<mount>/system` or `<mount>` containing `system/framework`
-    candidates = [system_root / "framework", system_root / "system" / "framework"]
+    candidates = [
+        system_root / "framework",
+        system_root / "system" / "framework",
+        system_root.parent / "system_ext" / "framework",
+    ]
     framework_dirs = [p for p in candidates if p.is_dir()]
     if not framework_dirs:
         return removed
@@ -550,6 +556,9 @@ def clean_art_caches(system_root: Path) -> List[Path]:
         "oat/*/services.odex*",
         "oat/*/services.vdex*",
         "oat/*/services.art*",
+        "oat/*/miui-services.odex*",
+        "oat/*/miui-services.vdex*",
+        "oat/*/miui-services.art*",
         "oat/*/framework.odex*",
         "oat/*/framework.vdex*",
         "oat/*/framework.art*",
@@ -562,6 +571,9 @@ def clean_art_caches(system_root: Path) -> List[Path]:
         "services.jar.prof*",
         "services.jar.bprof*",
         "services.jar.fsv_meta",
+        "miui-services.jar.prof*",
+        "miui-services.jar.bprof*",
+        "miui-services.jar.fsv_meta",
         "framework.jar.prof*",
         "framework.jar.bprof*",
         "framework.jar.fsv_meta",
@@ -610,25 +622,320 @@ def _next_dex_name(existing_dexes: Sequence[str]) -> str:
     return f"classes{max_num + 1}.dex"
 
 
-def _dex_may_contain_targets(dex_bytes: bytes, target_kind: str) -> bool:
+def _patch_smali_methods(smali_text: str, transform) -> str:
+    """Iterate over `.method ... .end method` blocks and apply `transform(header_match, block_lines)`."""
+    lines = smali_text.splitlines()
+    out_lines: List[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        m = METHOD_HEADER_RE.match(line)
+        if not m:
+            out_lines.append(line)
+            i += 1
+            continue
+        block = [line]
+        i += 1
+        while i < n:
+            block.append(lines[i])
+            if lines[i].strip() == ".end method":
+                i += 1
+                break
+            i += 1
+        out_lines.extend(transform(m, block))
+    return "\n".join(out_lines) + ("\n" if smali_text.endswith("\n") else "")
+
+
+def _find_context_param_register(access_flags: str, params_desc: str) -> Optional[str]:
+    """Find the pN register name of the first android.content.Context parameter."""
+    flags = set(access_flags.split())
+    reg_idx = 0 if "static" in flags else 1
+    for t in parse_param_types(params_desc):
+        if t == "Landroid/content/Context;":
+            return f"p{reg_idx}"
+        reg_idx += 2 if t in ("J", "D") else 1
+    return None
+
+
+def patch_instrumentation_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch android.app.Instrumentation.newApplication(...) to invoke
+    NezhaPropsUtils.setProps(Context) right before returning the Application instance.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaPropsUtils.setProps"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        if m.group("name") != "newApplication":
+            return method_lines
+        if m.group("ret") != "Landroid/app/Application;":
+            return method_lines
+        ctx_reg = _find_context_param_register(m.group("access"), m.group("params"))
+        if ctx_reg is None:
+            return method_lines
+
+        sig = f"newApplication({m.group('params')}){m.group('ret')}"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+
+        new_lines: List[str] = []
+        injected = False
+        for ln in method_lines:
+            if re.match(r"^\s*return-object\s+\S+", ln):
+                new_lines.append(f"    {marker}")
+                new_lines.append(
+                    f"    invoke-static {{{ctx_reg}}}, {SPOOF_CLASS}->setProps(Landroid/content/Context;)V"
+                )
+                injected = True
+            new_lines.append(ln)
+
+        if injected:
+            applied.append(sig)
+            return new_lines
+        return method_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_application_package_manager_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch android.app.ApplicationPackageManager.hasSystemFeature(String[, int])Z to query
+    NezhaPropsUtils.checkSystemFeatureOverride(String)I for Google Photos Pixel XL spoofing.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaPropsUtils.checkSystemFeatureOverride"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        if m.group("name") != "hasSystemFeature" or m.group("ret") != "Z":
+            return method_lines
+        params = m.group("params")
+        if params not in ("Ljava/lang/String;I", "Ljava/lang/String;"):
+            return method_lines
+
+        sig = f"hasSystemFeature({params})Z"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+        name_reg = "p0" if "static" in flags else "p1"
+
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params, 1)
+        inj_idx += delta
+
+        snippet = [
+            f"    {marker}",
+            f"    invoke-static {{{name_reg}}}, {SPOOF_CLASS}->checkSystemFeatureOverride(Ljava/lang/String;)I",
+            "    move-result v0",
+            "    if-ltz v0, :nezha_feat_orig",
+            "    return v0",
+            "    :nezha_feat_orig",
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_android_keystore_spi_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch android.security.keystore2.AndroidKeyStoreSpi.engineGetCertificateChain(String)
+    to pass the returned chain through NezhaKeyboxProvider.interceptCertificateChain.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaKeyboxProvider.interceptCertificateChain"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        if m.group("name") != "engineGetCertificateChain":
+            return method_lines
+        if m.group("params") != "Ljava/lang/String;" or m.group("ret") != "[Ljava/security/cert/Certificate;":
+            return method_lines
+
+        sig = "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+
+        flags = set(m.group("access").split())
+        alias_reg = "p0" if "static" in flags else "p1"
+
+        new_lines: List[str] = []
+        injected = False
+        for ln in method_lines:
+            rm = re.match(r"^(\s*)return-object\s+([vp]\d+)\s*$", ln)
+            if rm:
+                ret_reg = rm.group(2)
+                reg_num = int(ret_reg[1:])
+                if reg_num <= 15:
+                    new_lines.append(f"    {marker}")
+                    new_lines.append(
+                        f"    invoke-static {{{alias_reg}, {ret_reg}}}, {KEYBOX_CLASS}->interceptCertificateChain(Ljava/lang/String;[Ljava/security/cert/Certificate;)[Ljava/security/cert/Certificate;"
+                    )
+                    new_lines.append(f"    move-result-object {ret_reg}")
+                    injected = True
+            new_lines.append(ln)
+
+        if injected:
+            applied.append(sig)
+            return new_lines
+        return method_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_verifying_session_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch com.android.server.pm.VerifyingSession.isVerificationEnabled()Z so that when
+    NezhaHooks.isSkipInstallScan() is true, APK install verification prompts are skipped cleanly.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaHooks.isSkipInstallScan"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        if m.group("name") != "isVerificationEnabled" or m.group("ret") != "Z":
+            return method_lines
+
+        sig = f"isVerificationEnabled({m.group('params')})Z"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), m.group("params"), 1)
+        inj_idx += delta
+
+        snippet = [
+            f"    {marker}",
+            f"    invoke-static {{}}, {HOOK_CLASS}->isSkipInstallScan()Z",
+            "    move-result v0",
+            "    if-eqz v0, :nezha_verif_orig",
+            "    const/4 v0, 0x0",
+            "    return v0",
+            "    :nezha_verif_orig",
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_miui_pm_stub_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch Xiaomi PackageManagerServiceStubImpl pre-install security scan trigger methods
+    (boolean methods matching isNeedCheck* / shouldVerify* / isInstall*Verify*) guarded
+    by NezhaHooks.isSkipInstallScan(). Safe no-op if signatures are absent on a given build.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaHooks.isSkipInstallScan(miui)"
+    target_re = re.compile(r"^(?:isNeedCheck|shouldVerify|isInstall.*Verify|checkApk.*Verify)")
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        name = m.group("name")
+        if m.group("ret") != "Z" or not target_re.match(name):
+            return method_lines
+
+        sig = f"{name}({m.group('params')})Z"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), m.group("params"), 1)
+        inj_idx += delta
+
+        snippet = [
+            f"    {marker}",
+            f"    invoke-static {{}}, {HOOK_CLASS}->isSkipInstallScan()Z",
+            "    move-result v0",
+            "    if-eqz v0, :nezha_miui_scan_orig",
+            "    const/4 v0, 0x0",
+            "    return v0",
+            "    :nezha_miui_scan_orig",
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def _dex_may_contain_targets(
+    dex_bytes: bytes,
+    target_kind: str,
+    skip_spoof: bool = False,
+    skip_keybox: bool = False,
+    skip_install_bypass: bool = False,
+) -> bool:
     """Fast raw-byte pre-filter so untouched DEXes in framework/services are skipped cleanly."""
     if target_kind == "framework":
-        return (
+        matched = (
             b"Landroid/util/apk/ApkSignatureVerifier;" in dex_bytes
             or b"Landroid/content/pm/SigningDetails;" in dex_bytes
             or b"Landroid/view/CrossWindowBlurListeners;" in dex_bytes
         )
+        if not skip_spoof:
+            matched = (
+                matched
+                or b"Landroid/app/Instrumentation;" in dex_bytes
+                or b"Landroid/app/ApplicationPackageManager;" in dex_bytes
+            )
+        if not skip_keybox:
+            matched = matched or b"Landroid/security/keystore2/AndroidKeyStoreSpi;" in dex_bytes
+        return matched
     if target_kind == "services":
-        return (
+        matched = (
             b"Lcom/android/server/wm/WindowState;" in dex_bytes
             or b"Lcom/android/server/pm/" in dex_bytes
             or b"getMaxMiuiFreeFormStackCount" in dex_bytes
         )
+        if not skip_install_bypass:
+            matched = matched or b"VerifyingSession" in dex_bytes
+        return matched
+    if target_kind == "miui-services":
+        return (not skip_install_bypass) and (b"PackageManagerServiceStubImpl" in dex_bytes)
     return True
 
 
-def _apply_smali_dir_patches(smali_dir: Path, target_kind: str) -> List[PatchResult]:
-    """Apply all relevant patches for target_kind ('services' or 'framework') inside smali_dir."""
+def _apply_smali_dir_patches(
+    smali_dir: Path,
+    target_kind: str,
+    skip_spoof: bool = False,
+    skip_keybox: bool = False,
+    skip_install_bypass: bool = False,
+) -> List[PatchResult]:
+    """Apply all relevant patches for target_kind ('services', 'miui-services', or 'framework') inside smali_dir."""
     results: List[PatchResult] = []
 
     if target_kind == "services":
@@ -660,15 +967,36 @@ def _apply_smali_dir_patches(smali_dir: Path, target_kind: str) -> List[PatchRes
         if pm_dir.is_dir():
             for pm_smali in sorted(pm_dir.rglob("*.smali")):
                 text = pm_smali.read_text(encoding="utf-8")
-                if not any(
-                    kw in text for kw in ("checkDowngrade", "verifySignatures", "compareSignatures")
-                ):
-                    continue
-                patched, applied, skipped = patch_pm_utils_smali(text)
+                if any(kw in text for kw in ("checkDowngrade", "verifySignatures", "compareSignatures")):
+                    patched, applied, skipped = patch_pm_utils_smali(text)
+                    if applied:
+                        pm_smali.write_text(patched, encoding="utf-8")
+                        text = patched
+                    if applied or skipped:
+                        results.append(PatchResult(str(pm_smali), applied, skipped))
+
+                if (not skip_install_bypass) and "isVerificationEnabled" in text and "VerifyingSession" in pm_smali.name:
+                    patched, applied, skipped = patch_verifying_session_smali(text)
+                    if applied:
+                        pm_smali.write_text(patched, encoding="utf-8")
+                    if applied or skipped:
+                        results.append(PatchResult(str(pm_smali), applied, skipped))
+
+    elif target_kind == "miui-services":
+        if not skip_install_bypass:
+            matched_any = False
+            for stub_smali in sorted(smali_dir.rglob("*PackageManagerServiceStubImpl*.smali")):
+                text = stub_smali.read_text(encoding="utf-8")
+                patched, applied, skipped = patch_miui_pm_stub_smali(text)
                 if applied:
-                    pm_smali.write_text(patched, encoding="utf-8")
+                    stub_smali.write_text(patched, encoding="utf-8")
                 if applied or skipped:
-                    results.append(PatchResult(str(pm_smali), applied, skipped))
+                    matched_any = True
+                    results.append(PatchResult(str(stub_smali), applied, skipped))
+            if not matched_any:
+                LOG.warning(
+                    "miui-services.jar: no matching PackageManagerServiceStubImpl scan hook found; safely skipped."
+                )
 
     elif target_kind == "framework":
         # 1. ApkSignatureVerifier.smali
@@ -700,6 +1028,37 @@ def _apply_smali_dir_patches(smali_dir: Path, target_kind: str) -> List[PatchRes
                 blur_path.write_text(patched, encoding="utf-8")
             if applied or skipped:
                 results.append(PatchResult(str(blur_path), applied, skipped))
+
+        # 4. Per-App Device Spoofing (Instrumentation.newApplication & ApplicationPackageManager.hasSystemFeature)
+        if not skip_spoof:
+            inst_path = smali_dir / "android/app/Instrumentation.smali"
+            if inst_path.is_file():
+                orig = inst_path.read_text(encoding="utf-8")
+                patched, applied, skipped = patch_instrumentation_smali(orig)
+                if applied:
+                    inst_path.write_text(patched, encoding="utf-8")
+                if applied or skipped:
+                    results.append(PatchResult(str(inst_path), applied, skipped))
+
+            apm_path = smali_dir / "android/app/ApplicationPackageManager.smali"
+            if apm_path.is_file():
+                orig = apm_path.read_text(encoding="utf-8")
+                patched, applied, skipped = patch_application_package_manager_smali(orig)
+                if applied:
+                    apm_path.write_text(patched, encoding="utf-8")
+                if applied or skipped:
+                    results.append(PatchResult(str(apm_path), applied, skipped))
+
+        # 5. ROM-Native Keybox Attestation Hook (AndroidKeyStoreSpi.engineGetCertificateChain)
+        if not skip_keybox:
+            ks_path = smali_dir / "android/security/keystore2/AndroidKeyStoreSpi.smali"
+            if ks_path.is_file():
+                orig = ks_path.read_text(encoding="utf-8")
+                patched, applied, skipped = patch_android_keystore_spi_smali(orig)
+                if applied:
+                    ks_path.write_text(patched, encoding="utf-8")
+                if applied or skipped:
+                    results.append(PatchResult(str(ks_path), applied, skipped))
 
     return results
 
@@ -744,6 +1103,9 @@ def patch_jar(
     hooks_dex: Optional[Path] = None,
     api_level: int = 34,
     output_path: Optional[Path] = None,
+    skip_spoof: bool = False,
+    skip_keybox: bool = False,
+    skip_install_bypass: bool = False,
 ) -> Dict[str, object]:
     """
     Unpack multi-dex JAR, patch target smali files, optionally inject nezha_hooks.dex,
@@ -791,7 +1153,13 @@ def patch_jar(
 
                 # Skip disassembling unrelated DEXes (huge speedup & avoids touching unrelated classes)
                 # Note: small synthetic DEXes (< 256 bytes, used in unit tests) are always inspected.
-                if len(dex_bytes) >= 256 and not _dex_may_contain_targets(dex_bytes, target_kind):
+                if len(dex_bytes) >= 256 and not _dex_may_contain_targets(
+                    dex_bytes,
+                    target_kind,
+                    skip_spoof=skip_spoof,
+                    skip_keybox=skip_keybox,
+                    skip_install_bypass=skip_install_bypass,
+                ):
                     LOG.debug("Skipping unrelated %s in %s", dex_name, jar_path.name)
                     continue
 
@@ -814,7 +1182,13 @@ def patch_jar(
                     ]
                 )
 
-                results = _apply_smali_dir_patches(smali_dir, target_kind)
+                results = _apply_smali_dir_patches(
+                    smali_dir,
+                    target_kind,
+                    skip_spoof=skip_spoof,
+                    skip_keybox=skip_keybox,
+                    skip_install_bypass=skip_install_bypass,
+                )
                 if results:
                     summary["results"].extend(results)
                 if any(r.patches_applied for r in results):
@@ -971,6 +1345,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Path to extracted system partition root (auto-locates services.jar, framework.jar, and cleans ART caches).",
     )
     parser.add_argument("--services-jar", type=Path, help="Explicit path to services.jar")
+    parser.add_argument("--miui-services-jar", type=Path, help="Explicit path to miui-services.jar (optional)")
     parser.add_argument("--framework-jar", type=Path, help="Explicit path to framework.jar")
     parser.add_argument(
         "--hooks-dex",
@@ -1003,6 +1378,21 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Skip clearing old oat/vdex/art caches under --system-root.",
     )
     parser.add_argument(
+        "--skip-spoof",
+        action="store_true",
+        help="Skip Per-App Device Spoofing hooks (Instrumentation.newApplication & ApplicationPackageManager.hasSystemFeature).",
+    )
+    parser.add_argument(
+        "--skip-keybox",
+        action="store_true",
+        help="Skip ROM-native Keybox attestation hook (AndroidKeyStoreSpi.engineGetCertificateChain).",
+    )
+    parser.add_argument(
+        "--skip-install-bypass",
+        action="store_true",
+        help="Skip APK install security scan bypass hooks in services.jar and miui-services.jar.",
+    )
+    parser.add_argument(
         "--report-out",
         type=Path,
         help="Optional output path to write the explicit per-target hook hit/skip report.",
@@ -1020,6 +1410,17 @@ def resolve_framework_jar_paths(system_root: Path) -> Tuple[Optional[Path], Opti
     return None, None
 
 
+def resolve_miui_services_jar(system_root: Path) -> Optional[Path]:
+    for cand in (
+        system_root / "system" / "framework" / "miui-services.jar",
+        system_root / "framework" / "miui-services.jar",
+        system_root.parent / "system_ext" / "framework" / "miui-services.jar",
+    ):
+        if cand.is_file():
+            return cand
+    return None
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
@@ -1030,14 +1431,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     services_jar = args.services_jar
+    miui_services_jar = args.miui_services_jar
     framework_jar = args.framework_jar
 
     if args.system_root is not None:
         auto_s, auto_f = resolve_framework_jar_paths(args.system_root)
         services_jar = services_jar or auto_s
         framework_jar = framework_jar or auto_f
+        miui_services_jar = miui_services_jar or resolve_miui_services_jar(args.system_root)
 
-    if services_jar is None and framework_jar is None:
+    if services_jar is None and framework_jar is None and miui_services_jar is None:
         parser.error("Provide --system-root or at least one of --services-jar / --framework-jar.")
 
     baksmali_jar = args.baksmali_jar or (args.tools_dir / "baksmali.jar")
@@ -1054,6 +1457,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             smali_jar=smali_jar,
             hooks_dex=args.hooks_dex,
             api_level=args.api_level,
+            skip_spoof=args.skip_spoof,
+            skip_keybox=args.skip_keybox,
+            skip_install_bypass=args.skip_install_bypass,
         )
         summaries.append(fw_summary)
         LOG.info(
@@ -1073,6 +1479,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             smali_jar=smali_jar,
             hooks_dex=inject_in_services,
             api_level=args.api_level,
+            skip_spoof=args.skip_spoof,
+            skip_keybox=args.skip_keybox,
+            skip_install_bypass=args.skip_install_bypass,
         )
         summaries.append(svc_summary)
         LOG.info(
@@ -1080,6 +1489,24 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             svc_summary["patched_dexes"],
             svc_summary["hooks_injected_as"],
             len(svc_summary["results"]),
+        )
+
+    if miui_services_jar is not None and not args.skip_install_bypass:
+        LOG.info("Patching miui-services.jar: %s", miui_services_jar)
+        miui_summary = patch_jar(
+            jar_path=miui_services_jar,
+            target_kind="miui-services",
+            baksmali_jar=baksmali_jar,
+            smali_jar=smali_jar,
+            hooks_dex=None,
+            api_level=args.api_level,
+            skip_install_bypass=args.skip_install_bypass,
+        )
+        summaries.append(miui_summary)
+        LOG.info(
+            "miui-services.jar done: patched_dexes=%s targets=%d",
+            miui_summary["patched_dexes"],
+            len(miui_summary["results"]),
         )
 
     report_text = format_hook_report(summaries)

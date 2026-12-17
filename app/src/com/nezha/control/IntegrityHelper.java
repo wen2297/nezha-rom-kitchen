@@ -1,8 +1,10 @@
 package com.nezha.control;
 
-import android.os.Build;
+import android.util.Base64;
 
 import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -10,7 +12,9 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
+import java.security.KeyFactory;
+import java.security.cert.CertificateFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,60 +25,58 @@ import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
 
 /**
- * Module-agnostic Play Integrity / Google Pay control backend.
- * Compatible with TrickyStore / TEESimulator (/data/adb/tricky_store/)
- * and Integrity-Box (/data/adb/Box-Brain/).
+ * 100% ROM-Native Keybox & Play Integrity Manager (zero TrickyStore / zero Zygisk / zero KSU modules).
+ *
+ * Manages:
+ *   - /data/system/nezha_keybox.xml (mode 0644, read passively by framework.jar NezhaKeyboxProvider)
+ *   - /data/system/nezha_keybox.xml.bak (automatic pre-overwrite backup)
+ *   - /data/system/nezha_keybox_targets.txt (default: gms, vending, gsf)
+ *   - persist.sys.nezha.keybox_enable (live 0/1 toggle; instant fallback to stock hardware chain)
  */
 public final class IntegrityHelper {
 
-    public static final String DIR_TRICKY_STORE = "/data/adb/tricky_store";
-    public static final String DIR_BOX_BRAIN = "/data/adb/Box-Brain";
+    public static final String PROP_KEYBOX_ENABLE = "persist.sys.nezha.keybox_enable";
+    public static final String KEYBOX_PATH = "/data/system/nezha_keybox.xml";
+    public static final String KEYBOX_BAK_PATH = "/data/system/nezha_keybox.xml.bak";
+    public static final String TARGETS_PATH = "/data/system/nezha_keybox_targets.txt";
+    public static final String PIF_PATH = "/data/system/nezha_pif.json";
 
     public static final List<String> DEFAULT_TARGETS = Arrays.asList(
             "com.google.android.gms",
             "com.android.vending",
-            "com.google.android.apps.walletnfcrel"
+            "com.google.android.gsf"
     );
 
     public static final class IntegrityStatus {
         public final boolean rootGranted;
         public final String selinuxMode;
         public final boolean selinuxEnforcing;
-        public final int activeModuleCount;
-        public final List<String> activeZygiskImpls;
-        public final boolean hasShamiko;
-        public final boolean hasTrickyStoreDir;
-        public final boolean hasBoxBrainDir;
+        public final boolean keyboxEnabled;
         public final boolean hasKeybox;
+        public final boolean hasBackup;
+        public final String keyboxMtime;
         public final int targetCount;
-        public final String securityPatchFile;
-        public final List<String> conflictWarnings;
+        public final boolean hasPifConfig;
 
         public IntegrityStatus(
                 boolean rootGranted,
                 String selinuxMode,
-                int activeModuleCount,
-                List<String> activeZygiskImpls,
-                boolean hasShamiko,
-                boolean hasTrickyStoreDir,
-                boolean hasBoxBrainDir,
+                boolean keyboxEnabled,
                 boolean hasKeybox,
+                boolean hasBackup,
+                String keyboxMtime,
                 int targetCount,
-                String securityPatchFile,
-                List<String> conflictWarnings
+                boolean hasPifConfig
         ) {
             this.rootGranted = rootGranted;
             this.selinuxMode = selinuxMode;
             this.selinuxEnforcing = "Enforcing".equalsIgnoreCase(selinuxMode);
-            this.activeModuleCount = activeModuleCount;
-            this.activeZygiskImpls = activeZygiskImpls;
-            this.hasShamiko = hasShamiko;
-            this.hasTrickyStoreDir = hasTrickyStoreDir;
-            this.hasBoxBrainDir = hasBoxBrainDir;
+            this.keyboxEnabled = keyboxEnabled;
             this.hasKeybox = hasKeybox;
+            this.hasBackup = hasBackup;
+            this.keyboxMtime = keyboxMtime;
             this.targetCount = targetCount;
-            this.securityPatchFile = securityPatchFile;
-            this.conflictWarnings = conflictWarnings;
+            this.hasPifConfig = hasPifConfig;
         }
     }
 
@@ -93,90 +95,78 @@ public final class IntegrityHelper {
 
     public static IntegrityStatus inspectStatus() {
         boolean root = PrivilegedHelper.isRootAvailable();
-        List<String> zygiskImpls = new ArrayList<>();
-        List<String> warnings = new ArrayList<>();
+        boolean kbEnabled = "1".equals(PrivilegedHelper.getProp(PROP_KEYBOX_ENABLE, "0"));
         if (!root) {
-            return new IntegrityStatus(false, "未知（未授 Root）", 0, zygiskImpls, false,
-                    false, false, false, 0, "", warnings);
+            return new IntegrityStatus(false, "未知（未授 Root）", kbEnabled, false, false, "", 0, false);
         }
 
         String selinux = PrivilegedHelper.execRoot("getenforce 2>/dev/null || echo Unknown").stdout.trim();
         if (selinux.isEmpty()) selinux = "Unknown";
-        if (!"Enforcing".equalsIgnoreCase(selinux)) {
-            warnings.add("SELinux 目前為 " + selinux + "（必須為 Enforcing 才可通過三綠與 Google Pay）");
-        }
 
-        String scanScript =
-                "echo \"DIR_TS=$([ -d " + DIR_TRICKY_STORE + " ] && echo 1 || echo 0)\"\n"
-                        + "echo \"DIR_BB=$([ -d " + DIR_BOX_BRAIN + " ] && echo 1 || echo 0)\"\n"
-                        + "echo \"HAS_KB=$([ -s " + DIR_TRICKY_STORE + "/keybox.xml ] || [ -s " + DIR_BOX_BRAIN + "/keybox.xml ] && echo 1 || echo 0)\"\n"
-                        + "echo \"PATCH=$(head -n 1 " + DIR_TRICKY_STORE + "/security_patch.txt 2>/dev/null || head -n 1 " + DIR_BOX_BRAIN + "/security_patch.txt 2>/dev/null || true)\"\n"
-                        + "for d in /data/adb/modules/*; do\n"
-                        + "  [ -d \"$d\" ] || continue\n"
-                        + "  [ -f \"$d/disable\" ] || [ -f \"$d/remove\" ] && continue\n"
-                        + "  ID=$(grep -m1 '^id=' \"$d/module.prop\" 2>/dev/null | cut -d= -f2-)\n"
-                        + "  NAME=$(grep -m1 '^name=' \"$d/module.prop\" 2>/dev/null | cut -d= -f2-)\n"
-                        + "  echo \"MOD=$(basename \"$d\")|${ID}|${NAME}\"\n"
-                        + "done\n";
-
-        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(scanScript);
-        boolean hasTs = false;
-        boolean hasBb = false;
+        String script =
+                "echo \"HAS_KB=$([ -s " + KEYBOX_PATH + " ] && echo 1 || echo 0)\"\n"
+                        + "echo \"HAS_BAK=$([ -s " + KEYBOX_BAK_PATH + " ] && echo 1 || echo 0)\"\n"
+                        + "echo \"HAS_PIF=$([ -s " + PIF_PATH + " ] && echo 1 || echo 0)\"\n"
+                        + "echo \"MTIME=$(stat -c '%y' " + KEYBOX_PATH + " 2>/dev/null | cut -d. -f1 || true)\"\n";
+        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
         boolean hasKb = false;
-        String patchTxt = "";
-        int activeMods = 0;
-        boolean hasShamiko = false;
-        boolean hasZygiskNext = false;
-        boolean hasReZygisk = false;
-        boolean hasNeoZygisk = false;
+        boolean hasBak = false;
+        boolean hasPif = false;
+        String mtime = "";
 
         if (res.ok && res.stdout != null) {
             for (String line : res.stdout.split("\n")) {
-                if (line.startsWith("DIR_TS=")) hasTs = "1".equals(line.substring(7).trim());
-                else if (line.startsWith("DIR_BB=")) hasBb = "1".equals(line.substring(7).trim());
-                else if (line.startsWith("HAS_KB=")) hasKb = "1".equals(line.substring(7).trim());
-                else if (line.startsWith("PATCH=")) patchTxt = line.substring(6).trim();
-                else if (line.startsWith("MOD=")) {
-                    activeMods++;
-                    String lower = line.substring(4).toLowerCase(Locale.US);
-                    if (lower.contains("rezygisk")) {
-                        if (!hasReZygisk) {
-                            hasReZygisk = true;
-                            zygiskImpls.add("ReZygisk");
-                        }
-                    } else if (lower.contains("neozygisk")) {
-                        if (!hasNeoZygisk) {
-                            hasNeoZygisk = true;
-                            zygiskImpls.add("NeoZygisk");
-                        }
-                    } else if (lower.contains("zygisksu") || lower.contains("zygisknext") || lower.contains("zygisk next")) {
-                        if (!hasZygiskNext) {
-                            hasZygiskNext = true;
-                            zygiskImpls.add("ZygiskNext");
-                        }
-                    }
-                    if (lower.contains("shamiko")) {
-                        hasShamiko = true;
-                    }
-                }
+                if (line.startsWith("HAS_KB=")) hasKb = "1".equals(line.substring(7).trim());
+                else if (line.startsWith("HAS_BAK=")) hasBak = "1".equals(line.substring(8).trim());
+                else if (line.startsWith("HAS_PIF=")) hasPif = "1".equals(line.substring(8).trim());
+                else if (line.startsWith("MTIME=")) mtime = line.substring(6).trim();
             }
         }
 
-        if (zygiskImpls.size() > 1) {
-            warnings.add("偵測到多套 Zygisk 實作同時啟用：" + String.join(" + ", zygiskImpls)
-                    + "！極高機率導致卡開機動畫，請立即停用其一。");
-        }
-        if (hasReZygisk && hasShamiko) {
-            warnings.add("偵測到不相容組合：ReZygisk + Shamiko！請改用 ZygiskNext 或移除 Shamiko 防卡開機。");
-        }
-
         int targetCount = readTargetPackages().size();
-        return new IntegrityStatus(
-                true, selinux, activeMods, zygiskImpls, hasShamiko,
-                hasTs, hasBb, hasKb, targetCount, patchTxt, warnings
-        );
+        return new IntegrityStatus(true, selinux, kbEnabled, hasKb, hasBak, mtime, targetCount, hasPif);
     }
 
+    public static boolean setKeyboxEnabled(boolean enable) {
+        String cmd = "setprop " + PROP_KEYBOX_ENABLE + " " + (enable ? "1" : "0") + "\n"
+                + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
+        return PrivilegedHelper.execRoot(cmd).ok;
+    }
+
+    /**
+     * Auto-decode single or multi-layer Base64 keybox payloads (up to 5 layers,
+     * compatible with yurikey / tricky-addon community formats) down to raw XML.
+     */
+    public static String decodePotentialBase64Xml(String raw) {
+        if (raw == null) return "";
+        String cur = raw.trim();
+        for (int depth = 0; depth < 5; depth++) {
+            if (cur.startsWith("<") || cur.contains("<AndroidAttestation")) {
+                return cur;
+            }
+            String compact = cur.replaceAll("\\s+", "");
+            if (compact.length() < 16 || !compact.matches("^[A-Za-z0-9+/=_-]+$")) {
+                break;
+            }
+            try {
+                byte[] decoded = Base64.decode(compact, Base64.DEFAULT);
+                String next = new String(decoded, StandardCharsets.UTF_8).trim();
+                if (next.isEmpty() || next.equals(cur)) break;
+                cur = next;
+            } catch (Throwable ignored) {
+                break;
+            }
+        }
+        return cur;
+    }
+
+    /**
+     * Strict pre-write Keybox XML + PEM cryptographic validation.
+     * Verifies:
+     *   1. No DOCTYPE/ENTITY (XXE protection)
+     *   2. Well-formed XML with <AndroidAttestation>, <Keybox>, <PrivateKey>, <CertificateChain>, <Certificate>
+     *   3. Real PEM PrivateKey & X.509 Certificate parsing (never writes corrupted or truncated files)
+     */
     public static OpResult validateKeyboxXml(String xmlContent) {
         if (xmlContent == null || xmlContent.trim().isEmpty()) {
             return new OpResult(false, "keybox.xml 內容為空");
@@ -184,6 +174,12 @@ public final class IntegrityHelper {
         String lower = xmlContent.toLowerCase(Locale.US);
         if (lower.contains("<!doctype") || lower.contains("<!entity")) {
             return new OpResult(false, "拒絕包含 DOCTYPE 或 ENTITY 宣告的不安全 XML");
+        }
+        if (!xmlContent.contains("<AndroidAttestation")
+                || !xmlContent.contains("<Keybox")
+                || !xmlContent.contains("<PrivateKey")
+                || !xmlContent.contains("<CertificateChain")) {
+            return new OpResult(false, "XML 缺少必要標籤（須含 <AndroidAttestation>、<Keybox>、<PrivateKey>、<CertificateChain>）");
         }
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
@@ -197,14 +193,63 @@ public final class IntegrityHelper {
             }
             DocumentBuilder builder = factory.newDocumentBuilder();
             Document doc = builder.parse(new ByteArrayInputStream(xmlContent.getBytes(StandardCharsets.UTF_8)));
-            String rootTag = doc.getDocumentElement() != null ? doc.getDocumentElement().getTagName() : "";
-            if (!"AndroidAttestation".equals(rootTag) && !"Keybox".equals(rootTag)
-                    && !xmlContent.contains("<Keybox")) {
-                return new OpResult(false, "XML 結構不符（缺少 <AndroidAttestation> 或 <Keybox> 節點）");
+
+            NodeList keys = doc.getElementsByTagName("Key");
+            if (keys.getLength() == 0) {
+                return new OpResult(false, "XML 中找不到任何 <Key> 節點");
             }
-            return new OpResult(true, "XML 結構驗證通過");
+
+            CertificateFactory cf = CertificateFactory.getInstance("X.509");
+            int validKeys = 0;
+            for (int i = 0; i < keys.getLength(); i++) {
+                Element keyEl = (Element) keys.item(i);
+                String alg = "rsa".equalsIgnoreCase(keyEl.getAttribute("algorithm")) ? "RSA" : "EC";
+                NodeList pkList = keyEl.getElementsByTagName("PrivateKey");
+                NodeList certList = keyEl.getElementsByTagName("Certificate");
+                if (pkList.getLength() == 0 || certList.getLength() == 0) continue;
+
+                String pkPem = pkList.item(0).getTextContent();
+                if (pkPem == null || !pkPem.contains("PRIVATE KEY")) {
+                    return new OpResult(false, "PrivateKey PEM 格式不完整");
+                }
+                verifyPrivateKeyPem(pkPem, alg);
+
+                for (int j = 0; j < certList.getLength(); j++) {
+                    String cPem = certList.item(j).getTextContent();
+                    if (cPem == null || !cPem.contains("BEGIN CERTIFICATE")) {
+                        return new OpResult(false, "Certificate PEM 格式不完整");
+                    }
+                    cf.generateCertificate(new ByteArrayInputStream(cPem.trim().getBytes(StandardCharsets.UTF_8)));
+                }
+                validKeys++;
+            }
+            if (validKeys == 0) {
+                return new OpResult(false, "未找到任何同時具備有效 PrivateKey 與 CertificateChain 的金鑰組");
+            }
+            return new OpResult(true, "XML 結構與 PEM 金鑰鏈實測解析通過（" + validKeys + " 組金鑰）");
         } catch (Throwable t) {
-            return new OpResult(false, "XML 格式錯誤：" + t.getMessage());
+            return new OpResult(false, "Keybox 驗證失敗：" + t.getMessage());
+        }
+    }
+
+    private static void verifyPrivateKeyPem(String pem, String alg) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        for (String line : pem.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || t.startsWith("-----")) continue;
+            sb.append(t);
+        }
+        byte[] der = Base64.decode(sb.toString(), Base64.DEFAULT);
+        if (der == null || der.length < 32) {
+            throw new IllegalArgumentException("PrivateKey DER 長度異常");
+        }
+        try {
+            KeyFactory.getInstance(alg).generatePrivate(new PKCS8EncodedKeySpec(der));
+        } catch (Exception pkcs8Err) {
+            // SEC1 EC PRIVATE KEY or PKCS#1 RSA PRIVATE KEY are valid ASN.1 SEQUENCE (0x30)
+            if (der[0] != 0x30) {
+                throw pkcs8Err;
+            }
         }
     }
 
@@ -218,7 +263,8 @@ public final class IntegrityHelper {
             conn = (HttpURLConnection) url.openConnection();
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(15000);
-            conn.setRequestProperty("User-Agent", "NezhaControl/2.0");
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", "NezhaControl/2.1");
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 return new OpResult(false, "下載失敗 (HTTP " + code + ")");
@@ -236,8 +282,9 @@ public final class IntegrityHelper {
                     baos.write(buf, 0, n);
                 }
             }
-            String xml = new String(baos.toByteArray(), StandardCharsets.UTF_8);
-            return writeValidatedKeybox(xml);
+            String raw = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+            String decodedXml = decodePotentialBase64Xml(raw);
+            return writeValidatedKeybox(decodedXml);
         } catch (Throwable t) {
             return new OpResult(false, "下載或連線失敗：" + t.getMessage());
         } finally {
@@ -256,49 +303,61 @@ public final class IntegrityHelper {
         if (!readRes.ok || readRes.stdout.trim().isEmpty()) {
             return new OpResult(false, "讀取本機檔案失敗或檔案不存在：" + cleanPath);
         }
-        return writeValidatedKeybox(readRes.stdout);
+        String decodedXml = decodePotentialBase64Xml(readRes.stdout);
+        return writeValidatedKeybox(decodedXml);
     }
 
     private static OpResult writeValidatedKeybox(String xmlContent) {
         OpResult valid = validateKeyboxXml(xmlContent);
         if (!valid.ok) return valid;
 
-        String b64 = android.util.Base64.encodeToString(
-                xmlContent.getBytes(StandardCharsets.UTF_8),
-                android.util.Base64.NO_WRAP
-        );
+        String b64 = Base64.encodeToString(xmlContent.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
         String script =
-                "TARGETS=\"\"\n"
-                        + "[ -d " + DIR_TRICKY_STORE + " ] && TARGETS=\"$TARGETS " + DIR_TRICKY_STORE + "\"\n"
-                        + "[ -d " + DIR_BOX_BRAIN + " ] && TARGETS=\"$TARGETS " + DIR_BOX_BRAIN + "\"\n"
-                        + "if [ -z \"$TARGETS\" ]; then mkdir -p " + DIR_TRICKY_STORE + "; TARGETS=\"" + DIR_TRICKY_STORE + "\"; fi\n"
-                        + "TMPF=/data/local/tmp/nezha_keybox_new.xml\n"
-                        + "printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > \"$TMPF\"\n"
-                        + "for dir in $TARGETS; do\n"
-                        + "  [ -f \"$dir/keybox.xml\" ] && cp -f \"$dir/keybox.xml\" \"$dir/keybox.xml.bak\"\n"
-                        + "  cp -f \"$TMPF\" \"$dir/keybox.xml\"\n"
-                        + "  chmod 0644 \"$dir/keybox.xml\"\n"
-                        + "done\n"
-                        + "rm -f \"$TMPF\"\n"
-                        + "echo \"$TARGETS\"\n";
+                "mkdir -p /data/system\n"
+                        + "[ -f " + KEYBOX_PATH + " ] && cp -f " + KEYBOX_PATH + " " + KEYBOX_BAK_PATH + "\n"
+                        + "printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > " + KEYBOX_PATH + ".tmp\n"
+                        + "mv -f " + KEYBOX_PATH + ".tmp " + KEYBOX_PATH + "\n"
+                        + "chmod 0644 " + KEYBOX_PATH + "\n"
+                        + "setprop " + PROP_KEYBOX_ENABLE + " 1\n"
+                        + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
         if (!res.ok) {
-            return new OpResult(false, "寫入 keybox.xml 失敗：" + res.stderr);
+            return new OpResult(false, "寫入 " + KEYBOX_PATH + " 失敗：" + res.stderr);
         }
-        return new OpResult(true, "已驗證並匯入 keybox.xml（舊檔已備份為 keybox.xml.bak）至：" + res.stdout.trim());
+        return new OpResult(true, valid.message + "；已備份舊檔、啟用原生 Keybox 並重啟 gms.unstable！");
+    }
+
+    public static OpResult restoreKeyboxBackup() {
+        String script =
+                "if [ ! -s " + KEYBOX_BAK_PATH + " ]; then exit 2; fi\n"
+                        + "cp -f " + KEYBOX_BAK_PATH + " " + KEYBOX_PATH + "\n"
+                        + "chmod 0644 " + KEYBOX_PATH + "\n"
+                        + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
+        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
+        if (res.exitCode == 2) {
+            return new OpResult(false, "找不到上次備份檔 (" + KEYBOX_BAK_PATH + ")");
+        }
+        return new OpResult(res.ok, res.ok ? "已還原上次 Keybox 備份並重啟 gms.unstable" : ("還原失敗：" + res.stderr));
+    }
+
+    public static OpResult clearKeybox() {
+        String script =
+                "setprop " + PROP_KEYBOX_ENABLE + " 0\n"
+                        + "rm -f " + KEYBOX_PATH + "\n"
+                        + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
+        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
+        return new OpResult(res.ok, res.ok ? "已關閉並清除 Keybox，立即恢復原廠硬體證書鏈" : ("清除失敗：" + res.stderr));
     }
 
     public static Set<String> readTargetPackages() {
         Set<String> pkgs = new LinkedHashSet<>();
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
-                "if [ -f " + DIR_TRICKY_STORE + "/target.txt ]; then cat " + DIR_TRICKY_STORE + "/target.txt; "
-                        + "elif [ -f " + DIR_BOX_BRAIN + "/target.txt ]; then cat " + DIR_BOX_BRAIN + "/target.txt; fi"
+                "[ -f " + TARGETS_PATH + " ] && cat " + TARGETS_PATH
         );
         if (res.ok && res.stdout != null) {
             for (String line : res.stdout.split("\n")) {
                 String t = line.trim();
                 if (t.isEmpty() || t.startsWith("#")) continue;
-                // Strip optional TrickyStore leaf/gen suffix (! or ?)
                 if (t.endsWith("!") || t.endsWith("?")) {
                     t = t.substring(0, t.length() - 1).trim();
                 }
@@ -320,55 +379,17 @@ public final class IntegrityHelper {
                 sb.append(clean).append('\n');
             }
         }
-        String b64 = android.util.Base64.encodeToString(
-                sb.toString().getBytes(StandardCharsets.UTF_8),
-                android.util.Base64.NO_WRAP
-        );
+        String b64 = Base64.encodeToString(sb.toString().getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
         String script =
-                "TARGETS=\"\"\n"
-                        + "[ -d " + DIR_TRICKY_STORE + " ] && TARGETS=\"$TARGETS " + DIR_TRICKY_STORE + "\"\n"
-                        + "[ -d " + DIR_BOX_BRAIN + " ] && TARGETS=\"$TARGETS " + DIR_BOX_BRAIN + "\"\n"
-                        + "if [ -z \"$TARGETS\" ]; then mkdir -p " + DIR_TRICKY_STORE + "; TARGETS=\"" + DIR_TRICKY_STORE + "\"; fi\n"
-                        + "TMPF=/data/local/tmp/nezha_target_new.txt\n"
-                        + "printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > \"$TMPF\"\n"
-                        + "for dir in $TARGETS; do\n"
-                        + "  cp -f \"$TMPF\" \"$dir/target.txt\"\n"
-                        + "  chmod 0644 \"$dir/target.txt\"\n"
-                        + "done\n"
-                        + "rm -f \"$TMPF\"\n"
-                        + "echo \"$TARGETS\"\n";
+                "mkdir -p /data/system\n"
+                        + "printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > " + TARGETS_PATH + ".tmp\n"
+                        + "mv -f " + TARGETS_PATH + ".tmp " + TARGETS_PATH + "\n"
+                        + "chmod 0644 " + TARGETS_PATH + "\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
         if (!res.ok) {
-            return new OpResult(false, "寫入 target.txt 失敗：" + res.stderr);
+            return new OpResult(false, "寫入 " + TARGETS_PATH + " 失敗：" + res.stderr);
         }
-        return new OpResult(true, "已更新 " + packages.size() + " 個套件至 target.txt (" + res.stdout.trim() + ")");
-    }
-
-    public static OpResult alignSecurityPatch() {
-        String patch = Build.VERSION.SECURITY_PATCH;
-        if (patch == null || patch.trim().isEmpty()) {
-            patch = "2026-12-05";
-        }
-        String content = "all=" + patch.trim() + "\n";
-        String b64 = android.util.Base64.encodeToString(
-                content.getBytes(StandardCharsets.UTF_8),
-                android.util.Base64.NO_WRAP
-        );
-        String script =
-                "TARGETS=\"\"\n"
-                        + "[ -d " + DIR_TRICKY_STORE + " ] && TARGETS=\"$TARGETS " + DIR_TRICKY_STORE + "\"\n"
-                        + "[ -d " + DIR_BOX_BRAIN + " ] && TARGETS=\"$TARGETS " + DIR_BOX_BRAIN + "\"\n"
-                        + "if [ -z \"$TARGETS\" ]; then mkdir -p " + DIR_TRICKY_STORE + "; TARGETS=\"" + DIR_TRICKY_STORE + "\"; fi\n"
-                        + "for dir in $TARGETS; do\n"
-                        + "  printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > \"$dir/security_patch.txt\"\n"
-                        + "  chmod 0644 \"$dir/security_patch.txt\"\n"
-                        + "done\n"
-                        + "echo \"$TARGETS\"\n";
-        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
-        if (!res.ok) {
-            return new OpResult(false, "對齊 security_patch.txt 失敗：" + res.stderr);
-        }
-        return new OpResult(true, "已對齊 security_patch.txt = " + patch.trim() + " (" + res.stdout.trim() + ")");
+        return new OpResult(true, "已儲存 " + packages.size() + " 個目標套件至 " + TARGETS_PATH);
     }
 
     public static OpResult fixPlayAndWalletCache() {

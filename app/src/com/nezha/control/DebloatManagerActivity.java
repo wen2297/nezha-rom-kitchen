@@ -1,9 +1,11 @@
 package com.nezha.control;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -21,35 +23,76 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Runtime system bloatware disable/restore management page.
- * Allows safe one-tap `pm disable-user --user 0` and `pm enable` without removing APKs.
+ * 100% ROM-Native System App Safe Manager (Anti-Bootloop Edition).
+ * Never deletes physical EROFS /system files.
+ *
+ * Modes (via KernelSU su):
+ *   - Safe Freeze (recommended): pm disable-user --user 0 <pkg>  /  pm enable <pkg>
+ *   - Uninstall for user 0     : pm uninstall -k --user 0 <pkg>  /  cmd package install-existing <pkg>
+ *
+ * Hardcoded 17-package anti-bootloop core protection list is locked in BOTH UI and command execution.
  */
 public class DebloatManagerActivity extends Activity {
 
     private static final int FILTER_ALL = 0;
-    private static final int FILTER_DISABLED = 1;
-    private static final int FILTER_ENABLED = 2;
+    private static final int FILTER_ENABLED = 1;
+    private static final int FILTER_FROZEN = 2;
+    private static final int FILTER_REMOVED = 3;
+
+    private static final int STATE_ENABLED = 0;
+    private static final int STATE_FROZEN = 1;
+    private static final int STATE_REMOVED = 2;
+
+    // Hardcoded anti-bootloop core protection list (NEVER allowed to freeze or uninstall)
+    public static final Set<String> CORE_PROTECTED_PACKAGES = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "android",
+                    "com.android.systemui",
+                    "com.android.settings",
+                    "com.android.phone",
+                    "com.android.providers.settings",
+                    "com.xiaomi.finddevice",
+                    "com.xiaomi.powerkeeper",
+                    "com.miui.securitycenter",
+                    "com.xiaomi.xmsf",
+                    "com.xiaomi.account",
+                    "com.miui.global.packageinstaller",
+                    "com.android.packageinstaller",
+                    "com.google.android.packageinstaller",
+                    "com.google.android.gms",
+                    "com.google.android.gsf",
+                    "com.android.vending",
+                    "com.miui.home"
+            ))
+    );
+
+    public static boolean isCoreProtected(String pkg) {
+        return pkg == null || pkg.trim().isEmpty() || CORE_PROTECTED_PACKAGES.contains(pkg.trim());
+    }
 
     private static final class PkgItem {
         final String packageName;
         final String displayName;
-        final boolean recommended;
-        boolean enabled;
+        final boolean coreProtected;
+        int state; // STATE_ENABLED, STATE_FROZEN, STATE_REMOVED
 
-        PkgItem(String packageName, String displayName, boolean recommended, boolean enabled) {
+        PkgItem(String packageName, String displayName, boolean coreProtected, int state) {
             this.packageName = packageName;
             this.displayName = displayName;
-            this.recommended = recommended;
-            this.enabled = enabled;
+            this.coreProtected = coreProtected;
+            this.state = state;
         }
     }
 
@@ -61,9 +104,9 @@ public class DebloatManagerActivity extends Activity {
     private int mFilterMode = FILTER_ALL;
     private String mQuery = "";
 
-    private Button mBtnAll, mBtnDisabled, mBtnEnabled;
+    private Button mBtnAll, mBtnEnabled, mBtnFrozen, mBtnRemoved;
     private TextView mSummaryTv;
-    private DebloatAdapter mAdapter;
+    private AppAdapter mAdapter;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -74,63 +117,56 @@ public class DebloatManagerActivity extends Activity {
         root.setBackgroundColor(UiKit.COLOR_BG_PAGE);
         root.setFitsSystemWindows(true);
 
-        root.addView(UiKit.makeTopBar(this, "系統精簡停用 / 還原管理", this::finish));
+        root.addView(UiKit.makeTopBar(this, "系統應用管理（凍結箱／安全移除）", this::finish));
 
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
         controls.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 8));
 
         EditText search = new EditText(this);
-        search.setHint("搜尋系統 App 或 Package Name...");
+        search.setHint("搜尋系統 App 名稱或套件名...");
         search.setHintTextColor(UiKit.COLOR_TEXT_SECONDARY);
         search.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
         search.setSingleLine(true);
         search.setBackground(UiKit.roundedRect(this, UiKit.COLOR_BG_CARD, 12, UiKit.COLOR_BORDER));
         search.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
         search.addTextChangedListener(new TextWatcher() {
-            @Override
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
-            }
-
-            @Override
-            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
                 mQuery = s != null ? s.toString().trim().toLowerCase(Locale.ROOT) : "";
                 applyFilter();
             }
-
-            @Override
-            public void afterTextChanged(Editable s) {
-            }
+            @Override public void afterTextChanged(Editable s) {}
         });
         controls.addView(search);
 
-        // Filter pills
         LinearLayout filterRow = new LinearLayout(this);
         filterRow.setOrientation(LinearLayout.HORIZONTAL);
         filterRow.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 6));
 
         mBtnAll = makeFilterBtn("全部", FILTER_ALL);
-        mBtnDisabled = makeFilterBtn("已停用", FILTER_DISABLED);
         mBtnEnabled = makeFilterBtn("啟用中", FILTER_ENABLED);
+        mBtnFrozen = makeFilterBtn("已凍結", FILTER_FROZEN);
+        mBtnRemoved = makeFilterBtn("已移除", FILTER_REMOVED);
         filterRow.addView(mBtnAll);
-        filterRow.addView(mBtnDisabled);
         filterRow.addView(mBtnEnabled);
+        filterRow.addView(mBtnFrozen);
+        filterRow.addView(mBtnRemoved);
         controls.addView(filterRow);
 
-        // Summary + Restore All button
         LinearLayout summaryRow = new LinearLayout(this);
         summaryRow.setOrientation(LinearLayout.HORIZONTAL);
         summaryRow.setGravity(Gravity.CENTER_VERTICAL);
 
         mSummaryTv = new TextView(this);
-        mSummaryTv.setText("掃描系統元件中...");
+        mSummaryTv.setText("掃描系統預載 App 中...");
         mSummaryTv.setTextColor(UiKit.COLOR_CYAN);
         mSummaryTv.setTextSize(12f);
         mSummaryTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         summaryRow.addView(mSummaryTv);
 
-        Button restoreAllBtn = UiKit.makePillButton(this, "一鍵全部還原", UiKit.COLOR_GREEN, Color.WHITE);
-        restoreAllBtn.setOnClickListener(v -> restoreAllDisabledAsync());
+        Button restoreAllBtn = UiKit.makePillButton(this, "全部還原", UiKit.COLOR_GREEN, Color.WHITE);
+        restoreAllBtn.setOnClickListener(v -> restoreAllAsync());
         summaryRow.addView(restoreAllBtn);
 
         controls.addView(summaryRow);
@@ -139,7 +175,7 @@ public class DebloatManagerActivity extends Activity {
         ListView lv = new ListView(this);
         lv.setDividerHeight(UiKit.dp(this, 1));
         lv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        mAdapter = new DebloatAdapter();
+        mAdapter = new AppAdapter();
         lv.setAdapter(mAdapter);
         root.addView(lv);
 
@@ -156,8 +192,10 @@ public class DebloatManagerActivity extends Activity {
 
     private Button makeFilterBtn(String label, int mode) {
         Button b = UiKit.makePillButton(this, label, UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        b.setTextSize(12f);
+        b.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.rightMargin = UiKit.dp(this, 6);
+        lp.rightMargin = UiKit.dp(this, 5);
         b.setLayoutParams(lp);
         b.setOnClickListener(v -> {
             mFilterMode = mode;
@@ -169,8 +207,9 @@ public class DebloatManagerActivity extends Activity {
 
     private void updateFilterButtons() {
         styleFilter(mBtnAll, mFilterMode == FILTER_ALL);
-        styleFilter(mBtnDisabled, mFilterMode == FILTER_DISABLED);
         styleFilter(mBtnEnabled, mFilterMode == FILTER_ENABLED);
+        styleFilter(mBtnFrozen, mFilterMode == FILTER_FROZEN);
+        styleFilter(mBtnRemoved, mFilterMode == FILTER_REMOVED);
     }
 
     private void styleFilter(Button b, boolean active) {
@@ -181,27 +220,39 @@ public class DebloatManagerActivity extends Activity {
     private void loadPackagesAsync() {
         mExecutor.execute(() -> {
             PackageManager pm = getPackageManager();
-            List<ApplicationInfo> apps = pm.getInstalledApplications(
+            List<ApplicationInfo> allWithUninstalled = pm.getInstalledApplications(
                     PackageManager.MATCH_DISABLED_COMPONENTS | PackageManager.MATCH_UNINSTALLED_PACKAGES
             );
+            Set<String> installedForUser0 = new HashSet<>();
+            for (ApplicationInfo ai : pm.getInstalledApplications(PackageManager.MATCH_DISABLED_COMPONENTS)) {
+                installedForUser0.add(ai.packageName);
+            }
+
             List<PkgItem> result = new ArrayList<>();
             Map<String, String> catalog = DebloatCatalog.PACKAGES;
 
-            for (ApplicationInfo ai : apps) {
-                boolean inCatalog = catalog.containsKey(ai.packageName);
-                boolean isDisabled = !ai.enabled;
+            for (ApplicationInfo ai : allWithUninstalled) {
                 boolean isSystem = (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
-                if (!inCatalog && !(isSystem && isDisabled)) {
-                    continue;
-                }
-                String label = inCatalog
+                if (!isSystem && !catalog.containsKey(ai.packageName)) continue;
+
+                String label = catalog.containsKey(ai.packageName)
                         ? catalog.get(ai.packageName)
                         : (ai.loadLabel(pm) != null ? ai.loadLabel(pm).toString() : ai.packageName);
-                result.add(new PkgItem(ai.packageName, label, inCatalog, ai.enabled));
+
+                int st;
+                if (!installedForUser0.contains(ai.packageName)) {
+                    st = STATE_REMOVED;
+                } else if (!ai.enabled) {
+                    st = STATE_FROZEN;
+                } else {
+                    st = STATE_ENABLED;
+                }
+                result.add(new PkgItem(ai.packageName, label, isCoreProtected(ai.packageName), st));
             }
+
             Collections.sort(result, Comparator
-                    .comparing((PkgItem p) -> p.enabled)
-                    .thenComparing(p -> p.displayName));
+                    .comparingInt((PkgItem p) -> p.state == STATE_REMOVED ? 0 : (p.state == STATE_FROZEN ? 1 : (p.coreProtected ? 3 : 2)))
+                    .thenComparing(p -> p.displayName, String.CASE_INSENSITIVE_ORDER));
 
             mMainHandler.post(() -> {
                 mAllItems.clear();
@@ -213,11 +264,16 @@ public class DebloatManagerActivity extends Activity {
 
     private void applyFilter() {
         mFiltered.clear();
-        int disabledCnt = 0;
+        int frozenCnt = 0;
+        int removedCnt = 0;
         for (PkgItem item : mAllItems) {
-            if (!item.enabled) disabledCnt++;
-            if (mFilterMode == FILTER_DISABLED && item.enabled) continue;
-            if (mFilterMode == FILTER_ENABLED && !item.enabled) continue;
+            if (item.state == STATE_FROZEN) frozenCnt++;
+            if (item.state == STATE_REMOVED) removedCnt++;
+
+            if (mFilterMode == FILTER_ENABLED && item.state != STATE_ENABLED) continue;
+            if (mFilterMode == FILTER_FROZEN && item.state != STATE_FROZEN) continue;
+            if (mFilterMode == FILTER_REMOVED && item.state != STATE_REMOVED) continue;
+
             if (!mQuery.isEmpty()) {
                 boolean m1 = item.displayName.toLowerCase(Locale.ROOT).contains(mQuery);
                 boolean m2 = item.packageName.toLowerCase(Locale.ROOT).contains(mQuery);
@@ -225,123 +281,178 @@ public class DebloatManagerActivity extends Activity {
             }
             mFiltered.add(item);
         }
-        mSummaryTv.setText("共 " + mAllItems.size() + " 項（已停用 " + disabledCnt + " 項）");
+        mSummaryTv.setText("系統應用 " + mAllItems.size() + " 項（已凍結 " + frozenCnt + " · 已移除 " + removedCnt + "）");
         mAdapter.notifyDataSetChanged();
     }
 
-    private void togglePackageAsync(PkgItem item) {
-        boolean targetEnable = !item.enabled;
-        mExecutor.execute(() -> {
-            String cmd = targetEnable
-                    ? ("pm enable " + PrivilegedHelper.shellQuote(item.packageName))
-                    : ("pm disable-user --user 0 " + PrivilegedHelper.shellQuote(item.packageName));
-            PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(cmd);
-            mMainHandler.post(() -> {
-                if (res.ok) {
-                    item.enabled = targetEnable;
-                    applyFilter();
-                    Toast.makeText(this,
-                            (targetEnable ? "已還原啟用: " : "已安全停用: ") + item.displayName,
-                            Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(this, "操作失敗: " + res.stderr, Toast.LENGTH_LONG).show();
-                }
-            });
-        });
-    }
-
-    private void restoreAllDisabledAsync() {
-        List<PkgItem> disabled = new ArrayList<>();
-        for (PkgItem item : mAllItems) {
-            if (!item.enabled) disabled.add(item);
-        }
-        if (disabled.isEmpty()) {
-            Toast.makeText(this, "目前沒有已停用的系統元件", Toast.LENGTH_SHORT).show();
+    private void execPkgActionAsync(PkgItem item, int targetState) {
+        // Hard anti-bootloop guard in command layer too
+        if (isCoreProtected(item.packageName) && targetState != STATE_ENABLED) {
+            Toast.makeText(this, "安全攔截：核心系統套件禁止凍結或移除！", Toast.LENGTH_LONG).show();
             return;
         }
         mExecutor.execute(() -> {
-            int restored = 0;
-            for (PkgItem item : disabled) {
-                if (PrivilegedHelper.execRoot("pm enable " + PrivilegedHelper.shellQuote(item.packageName)).ok) {
-                    item.enabled = true;
-                    restored++;
-                }
+            String qPkg = PrivilegedHelper.shellQuote(item.packageName);
+            String cmd;
+            String msg;
+            if (targetState == STATE_FROZEN) {
+                cmd = "pm disable-user --user 0 " + qPkg;
+                msg = "已安全凍結：" + item.displayName;
+            } else if (targetState == STATE_REMOVED) {
+                cmd = "pm uninstall -k --user 0 " + qPkg;
+                msg = "已為目前使用者移除（可隨時一鍵還原）：" + item.displayName;
+            } else if (item.state == STATE_REMOVED) {
+                cmd = "cmd package install-existing " + qPkg + " && pm enable " + qPkg;
+                msg = "已還原安裝並啟用：" + item.displayName;
+            } else {
+                cmd = "pm enable " + qPkg;
+                msg = "已解凍啟用：" + item.displayName;
             }
-            int finalRestored = restored;
+            PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(cmd);
             mMainHandler.post(() -> {
-                applyFilter();
-                Toast.makeText(this, "已還原 " + finalRestored + " 個系統元件", Toast.LENGTH_SHORT).show();
+                if (res.ok) {
+                    item.state = targetState;
+                    applyFilter();
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                } else {
+                    Toast.makeText(this, "操作失敗：" + res.stderr, Toast.LENGTH_LONG).show();
+                }
             });
         });
     }
 
-    private final class DebloatAdapter extends BaseAdapter {
-        @Override
-        public int getCount() {
-            return mFiltered.size();
-        }
+    private void restoreAllAsync() {
+        mExecutor.execute(() -> {
+            StringBuilder script = new StringBuilder();
+            int cnt = 0;
+            for (PkgItem item : mAllItems) {
+                if (item.state == STATE_FROZEN) {
+                    script.append("pm enable ").append(PrivilegedHelper.shellQuote(item.packageName)).append('\n');
+                    cnt++;
+                } else if (item.state == STATE_REMOVED) {
+                    script.append("cmd package install-existing ").append(PrivilegedHelper.shellQuote(item.packageName)).append('\n');
+                    script.append("pm enable ").append(PrivilegedHelper.shellQuote(item.packageName)).append('\n');
+                    cnt++;
+                }
+            }
+            if (cnt == 0) {
+                mMainHandler.post(() -> Toast.makeText(this, "目前沒有任何已凍結或已移除的系統 App", Toast.LENGTH_SHORT).show());
+                return;
+            }
+            final int total = cnt;
+            boolean ok = PrivilegedHelper.execRoot(script.toString()).ok;
+            mMainHandler.post(() -> {
+                Toast.makeText(this, ok ? ("已還原 " + total + " 個系統 App") : "部分還原失敗", Toast.LENGTH_LONG).show();
+                loadPackagesAsync();
+            });
+        });
+    }
 
-        @Override
-        public Object getItem(int position) {
-            return mFiltered.get(position);
-        }
-
-        @Override
-        public long getItemId(int position) {
-            return position;
-        }
+    private final class AppAdapter extends BaseAdapter {
+        @Override public int getCount() { return mFiltered.size(); }
+        @Override public Object getItem(int position) { return mFiltered.get(position); }
+        @Override public long getItemId(int position) { return position; }
 
         @Override
         public View getView(int position, View convertView, ViewGroup parent) {
-            LinearLayout row;
-            TextView titleTv, pkgTv;
-            Button actionBtn;
-
-            if (convertView == null) {
-                row = new LinearLayout(DebloatManagerActivity.this);
-                row.setOrientation(LinearLayout.HORIZONTAL);
-                row.setGravity(Gravity.CENTER_VERTICAL);
-                row.setPadding(UiKit.dp(DebloatManagerActivity.this, 14), UiKit.dp(DebloatManagerActivity.this, 10),
-                        UiKit.dp(DebloatManagerActivity.this, 14), UiKit.dp(DebloatManagerActivity.this, 10));
-
-                LinearLayout col = new LinearLayout(DebloatManagerActivity.this);
-                col.setOrientation(LinearLayout.VERTICAL);
-                col.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                titleTv = new TextView(DebloatManagerActivity.this);
-                titleTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
-                titleTv.setTextSize(14f);
-                col.addView(titleTv);
-
-                pkgTv = new TextView(DebloatManagerActivity.this);
-                pkgTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
-                pkgTv.setTextSize(11f);
-                col.addView(pkgTv);
-
-                actionBtn = UiKit.makePillButton(DebloatManagerActivity.this, "停用", UiKit.COLOR_RED, Color.WHITE);
-                row.addView(col);
-                row.addView(actionBtn);
-                row.setTag(new Object[]{titleTv, pkgTv, actionBtn});
-            } else {
-                row = (LinearLayout) convertView;
-                Object[] h = (Object[]) row.getTag();
-                titleTv = (TextView) h[0];
-                pkgTv = (TextView) h[1];
-                actionBtn = (Button) h[2];
-            }
-
             PkgItem item = mFiltered.get(position);
-            titleTv.setText(item.displayName);
-            pkgTv.setText(item.packageName + (item.enabled ? " · 啟用中" : " · 已停用"));
-            if (item.enabled) {
-                actionBtn.setText("停用");
-                actionBtn.setBackground(UiKit.roundedRect(DebloatManagerActivity.this, UiKit.COLOR_RED, 8, 0));
+
+            LinearLayout row = new LinearLayout(DebloatManagerActivity.this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setBackgroundColor(UiKit.COLOR_BG_CARD);
+            int p = UiKit.dp(DebloatManagerActivity.this, 12);
+            row.setPadding(p, UiKit.dp(DebloatManagerActivity.this, 10), p, UiKit.dp(DebloatManagerActivity.this, 10));
+
+            String badge;
+            int badgeColor;
+            if (item.coreProtected) {
+                badge = "🔒 核心保護";
+                badgeColor = UiKit.COLOR_AMBER;
+            } else if (item.state == STATE_REMOVED) {
+                badge = "已移除";
+                badgeColor = UiKit.COLOR_RED;
+            } else if (item.state == STATE_FROZEN) {
+                badge = "已凍結";
+                badgeColor = UiKit.COLOR_CYAN;
             } else {
-                actionBtn.setText("還原");
-                actionBtn.setBackground(UiKit.roundedRect(DebloatManagerActivity.this, UiKit.COLOR_GREEN, 8, 0));
+                badge = "啟用中";
+                badgeColor = UiKit.COLOR_GREEN;
             }
-            actionBtn.setOnClickListener(v -> togglePackageAsync(item));
+
+            LinearLayout header = new LinearLayout(DebloatManagerActivity.this);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+
+            TextView nameTv = new TextView(DebloatManagerActivity.this);
+            nameTv.setText(item.displayName);
+            nameTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+            nameTv.setTextSize(14f);
+            nameTv.setTypeface(Typeface.DEFAULT_BOLD);
+            nameTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            header.addView(nameTv);
+
+            TextView badgeTv = new TextView(DebloatManagerActivity.this);
+            badgeTv.setText(badge);
+            badgeTv.setTextColor(badgeColor);
+            badgeTv.setTextSize(11.5f);
+            badgeTv.setTypeface(Typeface.DEFAULT_BOLD);
+            header.addView(badgeTv);
+            row.addView(header);
+
+            TextView pkgTv = new TextView(DebloatManagerActivity.this);
+            pkgTv.setText(item.packageName);
+            pkgTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+            pkgTv.setTextSize(11.5f);
+            pkgTv.setPadding(0, UiKit.dp(DebloatManagerActivity.this, 2), 0, UiKit.dp(DebloatManagerActivity.this, 8));
+            row.addView(pkgTv);
+
+            LinearLayout btnRow = new LinearLayout(DebloatManagerActivity.this);
+            btnRow.setOrientation(LinearLayout.HORIZONTAL);
+            btnRow.setGravity(Gravity.END);
+
+            if (item.coreProtected) {
+                Button lockBtn = UiKit.makePillButton(DebloatManagerActivity.this, "核心保護（已鎖定）", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_SECONDARY);
+                lockBtn.setEnabled(false);
+                btnRow.addView(lockBtn);
+            } else if (item.state == STATE_REMOVED) {
+                Button restoreBtn = UiKit.makePillButton(DebloatManagerActivity.this, "一鍵還原 (install-existing)", UiKit.COLOR_GREEN, Color.WHITE);
+                restoreBtn.setOnClickListener(v -> execPkgActionAsync(item, STATE_ENABLED));
+                btnRow.addView(restoreBtn);
+            } else if (item.state == STATE_FROZEN) {
+                Button unfreezeBtn = UiKit.makePillButton(DebloatManagerActivity.this, "解凍恢復", UiKit.COLOR_GREEN, Color.WHITE);
+                unfreezeBtn.setOnClickListener(v -> execPkgActionAsync(item, STATE_ENABLED));
+                btnRow.addView(unfreezeBtn);
+
+                Button rmBtn = UiKit.makePillButton(DebloatManagerActivity.this, "為使用者移除", UiKit.COLOR_RED, Color.WHITE);
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rLp.leftMargin = UiKit.dp(DebloatManagerActivity.this, 8);
+                rmBtn.setLayoutParams(rLp);
+                rmBtn.setOnClickListener(v -> confirmUninstall(item));
+                btnRow.addView(rmBtn);
+            } else {
+                Button freezeBtn = UiKit.makePillButton(DebloatManagerActivity.this, "安全凍結（推薦）", UiKit.COLOR_BLUE, Color.WHITE);
+                freezeBtn.setOnClickListener(v -> execPkgActionAsync(item, STATE_FROZEN));
+                btnRow.addView(freezeBtn);
+
+                Button rmBtn = UiKit.makePillButton(DebloatManagerActivity.this, "移除(用戶0)", UiKit.COLOR_RED, Color.WHITE);
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                rLp.leftMargin = UiKit.dp(DebloatManagerActivity.this, 8);
+                rmBtn.setLayoutParams(rLp);
+                rmBtn.setOnClickListener(v -> confirmUninstall(item));
+                btnRow.addView(rmBtn);
+            }
+
+            row.addView(btnRow);
             return row;
         }
+    }
+
+    private void confirmUninstall(PkgItem item) {
+        new AlertDialog.Builder(this)
+                .setTitle("為目前使用者移除：" + item.displayName)
+                .setMessage("將執行 pm uninstall -k --user 0 " + item.packageName + "（不動系統分區實體檔，隨時可在「已移除」分頁一鍵還原）。確定繼續？")
+                .setPositiveButton("確定移除", (d, w) -> execPkgActionAsync(item, STATE_REMOVED))
+                .setNegativeButton("取消", null)
+                .show();
     }
 }

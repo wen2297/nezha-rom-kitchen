@@ -5,11 +5,12 @@ import android.content.Context;
 import android.content.Intent;
 
 /**
- * Boot-completed receiver (exempt system broadcast on Android 14-17):
+ * Boot-completed receiver (exempt system broadcast on Android 14-17, zero background polling):
  *   1. Immediately releases any stale Surge MCA ("bypass all 1") / smart_night ("0")
  *      charge-stop lock left over from an abnormal shutdown or crash.
  *   2. If the user has enabled a persistent charge limit (80/85/90%), re-arms the
  *      daemon and starts BatteryWatchdogService to monitor USB unplug & 2% hysteresis.
+ *   3. One-shot applies native APK install scan bypass settings if enabled.
  */
 public class BatteryWatchdogReceiver extends BroadcastReceiver {
 
@@ -22,13 +23,19 @@ public class BatteryWatchdogReceiver extends BroadcastReceiver {
         final PendingResult pr = goAsync();
         new Thread(() -> {
             try {
-                // Always restore normal charging on boot to clear any stale bypass lock
+                // 1. Always restore normal charging on boot to clear any stale bypass lock
                 BatteryChargeHelper.releaseChargingVoteOnUnplug();
 
+                // 2. Re-arm charge limit watchdog only if user enabled a charge limit
                 int lim = PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0);
                 if (lim >= 60) {
                     BatteryChargeHelper.setChargeLimit(lim);
                     BatteryWatchdogService.syncServiceState(appCtx);
+                }
+
+                // 3. One-shot apply native APK install scan bypass settings (no resident service)
+                if (InstallerHelper.isSkipInstallScanEnabled()) {
+                    InstallerHelper.applySkipInstallScan(true);
                 }
             } finally {
                 pr.finish();

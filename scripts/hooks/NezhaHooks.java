@@ -21,6 +21,7 @@ public final class NezhaHooks {
     public static final String PROP_SS_LIST_PREFIX = "persist.sys.nezha.ss_list_";
     public static final String PROP_FREEFORM_UNLIMITED = "persist.sys.nezha.freeform_unlimited";
     public static final String PROP_FORCE_HIGH_BLUR = "persist.sys.nezha.force_high_blur";
+    public static final String PROP_SKIP_INSTALL_SCAN = "persist.sys.nezha.skip_install_scan";
 
     public static final int SCREENSHOT_MODE_OFF = 0;
     public static final int SCREENSHOT_MODE_GLOBAL = 1;
@@ -82,6 +83,17 @@ public final class NezhaHooks {
     public static boolean isForceHighBlur() {
         try {
             return "1".equals(SystemProperties.get(PROP_FORCE_HIGH_BLUR, "0"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Native APK Install Security Scan Bypass (default ON = "1").
+     */
+    public static boolean isSkipInstallScan() {
+        try {
+            return !"0".equals(SystemProperties.get(PROP_SKIP_INSTALL_SCAN, "1"));
         } catch (Throwable ignored) {
             return false;
         }

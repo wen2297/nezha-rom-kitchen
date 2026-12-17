@@ -51,7 +51,7 @@ ANDROID_JAR="$(find_android_jar)"
 rm -rf "${BUILD_DIR}"
 mkdir -p "$(dirname "${STUB_SRC}")" "${CLASSES_DIR}" "${STUB_CLASSES_DIR}"
 
-# Generate compile-time only stub for hidden android.os.SystemProperties API
+# Generate compile-time only stubs for hidden framework APIs (never bundled into DEX)
 cat > "${STUB_SRC}" << 'EOF'
 package android.os;
 
@@ -64,23 +64,40 @@ public final class SystemProperties {
 }
 EOF
 
-echo "[build_hooks] Compiling compile-only android.os.SystemProperties stub..."
-javac --release 11 -d "${STUB_CLASSES_DIR}" "${STUB_SRC}"
+AT_STUB="${BUILD_DIR}/stubs/android/app/ActivityThread.java"
+mkdir -p "$(dirname "${AT_STUB}")"
+cat > "${AT_STUB}" << 'EOF'
+package android.app;
 
-echo "[build_hooks] Compiling NezhaHooks.java..."
+public final class ActivityThread {
+    public static String currentPackageName() { return null; }
+}
+EOF
+
+echo "[build_hooks] Compiling compile-only framework stubs..."
+javac --release 11 -d "${STUB_CLASSES_DIR}" "${STUB_SRC}" "${AT_STUB}"
+
+echo "[build_hooks] Compiling NezhaHooks, NezhaPropsUtils, NezhaKeybox*..."
 CP="${STUB_CLASSES_DIR}"
 if [[ -n "${ANDROID_JAR}" ]]; then
     CP="${CP}:${ANDROID_JAR}"
 fi
-javac --release 11 -cp "${CP}" -d "${CLASSES_DIR}" "${SCRIPT_DIR}/NezhaHooks.java"
+javac --release 11 -cp "${CP}" -d "${CLASSES_DIR}" \
+    "${SCRIPT_DIR}/NezhaHooks.java" \
+    "${SCRIPT_DIR}/NezhaPropsUtils.java" \
+    "${SCRIPT_DIR}/NezhaKeyboxChainGenerator.java" \
+    "${SCRIPT_DIR}/NezhaKeyboxProvider.java"
 
-echo "[build_hooks] Converting com.nezha.hooks.* classes to DEX using ${D8}..."
+echo "[build_hooks] Converting com.nezha.{hooks,util,attest}.* classes to DEX v040 (--min-api 34) using ${D8}..."
 D8_ARGS=(--min-api 34 --output "${BUILD_DIR}")
 if [[ -n "${ANDROID_JAR}" ]]; then
     D8_ARGS+=(--lib "${ANDROID_JAR}")
 fi
-# Explicitly pass ONLY com/nezha/hooks/*.class so stub is NEVER bundled into DEX
-"${D8}" "${D8_ARGS[@]}" "${CLASSES_DIR}"/com/nezha/hooks/*.class
+# Explicitly pass ONLY com/nezha/{hooks,util,attest}/*.class so stubs are NEVER bundled into DEX
+"${D8}" "${D8_ARGS[@]}" \
+    "${CLASSES_DIR}"/com/nezha/hooks/*.class \
+    "${CLASSES_DIR}"/com/nezha/util/*.class \
+    "${CLASSES_DIR}"/com/nezha/attest/*.class
 
 mv -f "${BUILD_DIR}/classes.dex" "${OUT_DEX}"
 rm -rf "${BUILD_DIR}"
