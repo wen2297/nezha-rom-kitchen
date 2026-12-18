@@ -11,6 +11,7 @@ import android.content.Intent;
  *   2. If the user has enabled a persistent charge limit (80/85/90%), re-arms the
  *      daemon and starts BatteryWatchdogService to monitor USB unplug & 2% hysteresis.
  *   3. One-shot applies native APK install scan bypass settings if enabled.
+ *   4. One-shot applies saved native-like animation feel if user enabled boot auto-apply.
  */
 public class BatteryWatchdogReceiver extends BroadcastReceiver {
 
@@ -36,6 +37,11 @@ public class BatteryWatchdogReceiver extends BroadcastReceiver {
                 // 3. One-shot apply native APK install scan bypass settings (no resident service)
                 if (InstallerHelper.isSkipInstallScanEnabled()) {
                     InstallerHelper.applySkipInstallScan(true);
+                }
+
+                // 4. One-shot apply saved native-like animation feel if user enabled boot auto-apply
+                if (AnimationHelper.isBootApplyEnabled()) {
+                    AnimationHelper.applySavedConfigOnBoot(appCtx);
                 }
             } finally {
                 pr.finish();

@@ -37,3 +37,18 @@ ro.config.vc_call_vol_steps=15
 # --- 系統診斷減負（保留 logcat 即時除錯日誌）---
 profiler.force_disable_err_rpt=1
 profiler.force_disable_ulog=1
+
+# --- Android 17 ART Service 與多核資源配置（針對 SM8850 八核最佳化；可由 --skip-art-tweaks 跳過）---
+# 注意：嚴禁將 pm.dexopt.first-boot / boot-after-ota / boot-after-mainline-update
+# 設為 speed 或 everything，必須維持系統預設 verify 以避免首次開機過久被誤判卡米！
+pm.dexopt.bg-dexopt=speed-profile
+pm.dexopt.shared=speed
+dalvik.vm.dex2oat-threads=6
+dalvik.vm.background-dex2oat-threads=4
+pm.dexopt.bg-dexopt.concurrency=2
+
+# --- USAP 預建立行程池（加速 App 冷啟動跟手感；可由 --skip-art-tweaks 跳過）---
+dalvik.vm.usap_pool_enabled=true
+dalvik.vm.usap_pool_size_max=3
+dalvik.vm.usap_pool_size_min=1
+dalvik.vm.usap_refill_threshold=1

@@ -28,6 +28,7 @@ public final class NezhaProps {
     public static final String PROP_OVERLAY_DETAIL = "persist.sys.nezha.overlay_detail";
     public static final String PROP_BYPASS_CHARGE = "persist.sys.nezha.bypass_charge";
     public static final String PROP_CHARGE_LIMIT = "persist.sys.nezha.charge_limit";
+    public static final String PROP_ANIM_BOOT_APPLY = "persist.sys.nezha.anim_boot_apply";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;

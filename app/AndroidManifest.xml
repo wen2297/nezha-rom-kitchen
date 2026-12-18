@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nezha.control"
-    android:versionCode="210"
-    android:versionName="2.1.0">
+    android:versionCode="220"
+    android:versionName="2.2.0">
 
     <uses-sdk
         android:minSdkVersion="34"
@@ -54,6 +54,11 @@
             android:name=".DebloatManagerActivity"
             android:exported="false"
             android:label="系統應用管理（凍結箱／移除）" />
+
+        <activity
+            android:name=".ArtOptimizerActivity"
+            android:exported="false"
+            android:label="ART 效能整理" />
 
         <activity
             android:name=".KsuModulesActivity"

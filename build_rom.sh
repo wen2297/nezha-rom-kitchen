@@ -43,6 +43,7 @@ SKIP_FRAMEWORK=0
 SKIP_SPOOF=0
 SKIP_KEYBOX=0
 SKIP_INSTALL_BYPASS=0
+SKIP_ART_TWEAKS=0
 SKIP_KSU=0
 SKIP_APP=0
 SKIP_VENDOR_BOOT=0
@@ -92,6 +93,7 @@ Options:
   --skip-spoof              Skip Per-App Device Spoofing hooks in framework.jar
   --skip-keybox             Skip ROM-native Keybox attestation hook in framework.jar
   --skip-install-bypass     Skip APK install security scan bypass hooks in services/miui-services
+  --skip-art-tweaks         Skip Android 17 ART Service & USAP properties from build_tweaks.prop
   --skip-ksu                Skip KernelSU init_boot.img patching
   --skip-vendor-boot        Skip vendor_boot.img fstab AVB stripping (for synthetic tests only)
   --skip-app                Skip injecting NezhaControl.apk
@@ -119,6 +121,7 @@ while [[ $# -gt 0 ]]; do
         --skip-spoof)         SKIP_SPOOF=1; shift ;;
         --skip-keybox)        SKIP_KEYBOX=1; shift ;;
         --skip-install-bypass) SKIP_INSTALL_BYPASS=1; shift ;;
+        --skip-art-tweaks)    SKIP_ART_TWEAKS=1; shift ;;
         --skip-ksu)           SKIP_KSU=1; shift ;;
         --skip-vendor-boot)   SKIP_VENDOR_BOOT=1; shift ;;
         --skip-app)           SKIP_APP=1; shift ;;
@@ -178,6 +181,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "Debloat         : $([[ ${SKIP_DEBLOAT} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "Framework Patch : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "NezhaControl    : $([[ ${SKIP_APP} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    log_info "ART/USAP Tweaks : $([[ ${SKIP_ART_TWEAKS} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "KernelSU LKM    : $([[ ${SKIP_KSU} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "Vendor Boot AVB : $([[ ${SKIP_VENDOR_BOOT} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     exit 0
@@ -807,21 +811,48 @@ if [[ -f "${TWEAKS_PROP}" ]]; then
     done
 
     if [[ -n "${TARGET_PROP}" ]]; then
-        "${PYTHON3_BIN}" - "${TWEAKS_PROP}" "${TARGET_PROP}" << 'PYEOF'
+        "${PYTHON3_BIN}" - "${TWEAKS_PROP}" "${TARGET_PROP}" "${SKIP_ART_TWEAKS}" << 'PYEOF'
 import sys
 from pathlib import Path
 
 tweaks_path = Path(sys.argv[1])
 target_path = Path(sys.argv[2])
+skip_art = len(sys.argv) > 3 and sys.argv[3] == "1"
 
 FORBIDDEN = (
     "ro.build.fingerprint",
     "ro.product.fingerprint",
+    "ro.system.build.fingerprint",
+    "ro.vendor.build.fingerprint",
     "ro.boot.verifiedbootstate",
     "ro.boot.vbmeta.device_state",
+    "ro.boot.flash.locked",
     "ro.build.tags",
+    "ro.build.type",
     "ro.debuggable",
+    "ro.secure",
+    "persist.sys.pihooks",
 )
+
+SLOW_BOOT_DEXOPT_KEYS = {
+    "pm.dexopt.first-boot",
+    "pm.dexopt.boot-after-ota",
+    "pm.dexopt.boot-after-mainline-update",
+}
+
+ART_USAP_KEYS = {
+    "pm.dexopt.bg-dexopt",
+    "pm.dexopt.shared",
+    "dalvik.vm.dex2oat-threads",
+    "dalvik.vm.background-dex2oat-threads",
+    "pm.dexopt.bg-dexopt.concurrency",
+    "dalvik.vm.usap_pool_enabled",
+    "dalvik.vm.usap_pool_size_max",
+    "dalvik.vm.usap_pool_size_min",
+    "dalvik.vm.usap_refill_threshold",
+}
+
+MARKER = "# --- Nezha ROM Kitchen Safe Tweaks ---"
 
 tweaks = {}
 for raw in tweaks_path.read_text(encoding="utf-8").splitlines():
@@ -833,6 +864,10 @@ for raw in tweaks_path.read_text(encoding="utf-8").splitlines():
     for bad in FORBIDDEN:
         if k.startswith(bad):
             raise SystemExit(f"ERROR: Forbidden GMS spoof prop '{k}' in build_tweaks.prop!")
+    if k in SLOW_BOOT_DEXOPT_KEYS and v.lower() in ("speed", "everything"):
+        raise SystemExit(f"ERROR: Forbidden slow first-boot dexopt prop '{k}={v}' in build_tweaks.prop!")
+    if skip_art and k in ART_USAP_KEYS:
+        continue
     tweaks[k] = v
 
 existing_lines = target_path.read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -840,22 +875,32 @@ updated_lines = []
 seen = set()
 for line in existing_lines:
     stripped = line.strip()
+    if stripped == MARKER:
+        continue
     if stripped and not stripped.startswith("#") and "=" in stripped:
-        k = stripped.split("=", 1)[0].strip()
+        k, v = stripped.split("=", 1)
+        k, v = k.strip(), v.strip()
+        if k in SLOW_BOOT_DEXOPT_KEYS and v.lower() in ("speed", "everything"):
+            raise SystemExit(f"ERROR: Existing target prop '{k}={v}' slows first boot!")
         if k in tweaks:
-            updated_lines.append(f"{k}={tweaks[k]}")
-            seen.add(k)
+            if k not in seen:
+                updated_lines.append(f"{k}={tweaks[k]}")
+                seen.add(k)
             continue
     updated_lines.append(line)
 
+while updated_lines and updated_lines[-1] == "":
+    updated_lines.pop()
+
 updated_lines.append("")
-updated_lines.append("# --- Nezha ROM Kitchen Safe Tweaks ---")
+updated_lines.append(MARKER)
 for k, v in tweaks.items():
     if k not in seen:
         updated_lines.append(f"{k}={v}")
+        seen.add(k)
 
 target_path.write_text("\n".join(updated_lines) + "\n", encoding="utf-8")
-print(f"Applied {len(tweaks)} safe properties to {target_path}")
+print(f"Applied {len(tweaks)} safe properties to {target_path} (skip_art={skip_art})")
 PYEOF
     else
         log_warn "No target build.prop found; skipping build_tweaks.prop."
@@ -1112,6 +1157,7 @@ EROFS Comp       : ${EROFS_COMP}
 Debloated APKs   : ${DEBLOAT_COUNT} (freed ${DEBLOAT_FREED_MB} MB)
 Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (services.jar + framework.jar + nezha_hooks.dex)" || echo "Skipped")
 NezhaControl APK : $([[ ${SKIP_APP} -eq 0 ]] && echo "Preinstalled (system app)" || echo "Skipped")
+ART/USAP Tweaks  : $([[ ${SKIP_ART_TWEAKS} -eq 0 ]] && echo "Enabled (bg-dexopt=speed-profile, USAP pool)" || echo "Skipped (--skip-art-tweaks)")
 KernelSU (LKM)   : $([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped")
 Vendor Boot AVB  : $([[ ${SKIP_VENDOR_BOOT} -eq 0 && -f "${OUT_DIR}/images/vendor_boot_stock.img" ]] && echo "Enabled (fstab avb stripped; vendor_boot_stock.img preserved; vbmeta Flags=0)" || echo "Skipped/Not present")
 EOF

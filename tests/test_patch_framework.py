@@ -505,13 +505,15 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "BatteryWatchdogReceiver" in manifest_txt
     assert "TargetListActivity" in manifest_txt
     assert "SpoofManagerActivity" in manifest_txt
+    assert "ArtOptimizerActivity" in manifest_txt
+    assert manifest_txt.count("<service") == 6, "Must not add any extra resident <service> for ART/Animation"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
-        assert "versionName='2.1.0'" in badging
+        assert "versionName='2.2.0'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -2187,6 +2189,191 @@ def test_miui_services_conditional_art_cache_cleanup(tmp_path: Path):
     pf.clean_art_caches(sys_root, clean_miui_services=True)
     assert not miui_odex.exists()
     assert not miui_fsv.exists()
+
+
+def test_build_tweaks_art_usap_props_and_no_slow_first_boot():
+    prop_text = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    kv = {}
+    for raw in prop_text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        kv[k.strip()] = v.strip()
+
+    expected_art_usap = {
+        "pm.dexopt.bg-dexopt": "speed-profile",
+        "pm.dexopt.shared": "speed",
+        "dalvik.vm.dex2oat-threads": "6",
+        "dalvik.vm.background-dex2oat-threads": "4",
+        "pm.dexopt.bg-dexopt.concurrency": "2",
+        "dalvik.vm.usap_pool_enabled": "true",
+        "dalvik.vm.usap_pool_size_max": "3",
+        "dalvik.vm.usap_pool_size_min": "1",
+        "dalvik.vm.usap_refill_threshold": "1",
+    }
+    for k, val in expected_art_usap.items():
+        assert kv.get(k) == val, f"Missing or mismatched ART/USAP property {k}: got {kv.get(k)!r}"
+
+    # Must NEVER set first-boot / boot-after-ota / boot-after-mainline-update to speed or everything
+    for slow_key in (
+        "pm.dexopt.first-boot",
+        "pm.dexopt.boot-after-ota",
+        "pm.dexopt.boot-after-mainline-update",
+    ):
+        assert kv.get(slow_key, "verify").lower() not in ("speed", "everything")
+
+    import verify_rom_package as vrp
+    violations = vrp.verify_build_prop_content(prop_text, "config/build_tweaks.prop", strict_tweaks_file=True)
+    assert violations == [], f"Unexpected violations in config/build_tweaks.prop: {violations}"
+
+
+def test_verify_build_prop_content_guards_iron_rule_5_and_first_boot():
+    import verify_rom_package as vrp
+
+    tweaks_text = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    stock_xiaomi_prop = (
+        "# Stock Xiaomi product build.prop\n"
+        "ro.product.build.fingerprint=Xiaomi/nezha_global/nezha:17/BP4A.250605.031.A3/OS4.0.3.0.XPAMIXM:user/release-keys\n"
+        "ro.build.tags=release-keys\n"
+        "ro.build.type=user\n"
+        "ro.debuggable=0\n"
+        "ro.secure=1\n"
+        "pm.dexopt.first-boot=verify\n"
+        "\n"
+        "# --- Nezha ROM Kitchen Safe Tweaks ---\n"
+        + "\n".join(
+            ln.strip()
+            for ln in tweaks_text.splitlines()
+            if ln.strip() and not ln.strip().startswith("#") and "=" in ln
+        )
+        + "\n"
+    )
+    assert vrp.verify_build_prop_content(stock_xiaomi_prop, "product_a/etc/build.prop") == []
+
+    # Reject first-boot / boot-after-ota / boot-after-mainline-update set to speed or everything
+    for bad_key, bad_val in (
+        ("pm.dexopt.first-boot", "speed"),
+        ("pm.dexopt.boot-after-ota", "everything"),
+        ("pm.dexopt.boot-after-mainline-update", "speed"),
+    ):
+        bad = stock_xiaomi_prop + f"{bad_key}={bad_val}\n"
+        v = vrp.verify_build_prop_content(bad, "product_a/etc/build.prop")
+        assert v, f"Expected failure for {bad_key}={bad_val}"
+
+    # Reject Iron Rule 5 violations in Nezha Tweaks block or global spoofed flags
+    for bad_line in (
+        "ro.build.fingerprint=google/marlin/marlin:10/QP1A:user/release-keys",
+        "ro.boot.verifiedbootstate=green",
+        "ro.debuggable=1",
+    ):
+        bad = stock_xiaomi_prop + bad_line + "\n"
+        v = vrp.verify_build_prop_content(bad, "product_a/etc/build.prop")
+        assert v, f"Expected Iron Rule 5 rejection for {bad_line}"
+
+
+def test_build_rom_skip_art_tweaks_flag_and_dedup(tmp_path: Path):
+    import re
+    dummy_in = tmp_path / "stock_rom"
+    dummy_in.mkdir()
+    res = subprocess.run(
+        [
+            "bash",
+            str(REPO_ROOT / "build_rom.sh"),
+            "--input",
+            str(dummy_in),
+            "--skip-art-tweaks",
+            "--dry-run",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "ART/USAP Tweaks : SKIPPED" in res.stdout
+
+    # Verify Step 6 embedded Python handles SKIP_ART_TWEAKS and strict deduplication
+    build_sh_txt = (REPO_ROOT / "build_rom.sh").read_text(encoding="utf-8")
+    assert '--skip-art-tweaks' in build_sh_txt
+    m = re.search(
+        r'"\$\{PYTHON3_BIN\}" - "\$\{TWEAKS_PROP\}" "\$\{TARGET_PROP\}" "\$\{SKIP_ART_TWEAKS\}" << \'PYEOF\'\n(.*?)\nPYEOF',
+        build_sh_txt,
+        re.DOTALL,
+    )
+    assert m is not None, "Could not locate Step 6 Python script in build_rom.sh"
+    step6_py = tmp_path / "step6.py"
+    step6_py.write_text(m.group(1), encoding="utf-8")
+
+    # 1. With skip_art=1: ART/USAP keys omitted, duplicates still collapsed
+    target1 = tmp_path / "build1.prop"
+    target1.write_text(
+        "ro.config.media_vol_steps=15\nro.config.media_vol_steps=20\npm.dexopt.shared=verify\n",
+        encoding="utf-8",
+    )
+    subprocess.check_call([sys.executable, str(step6_py), str(REPO_ROOT / "config" / "build_tweaks.prop"), str(target1), "1"])
+    out1 = target1.read_text(encoding="utf-8")
+    assert out1.count("ro.config.media_vol_steps=") == 1
+    assert "ro.config.media_vol_steps=30" in out1
+    assert "pm.dexopt.bg-dexopt=" not in out1
+    assert "dalvik.vm.usap_pool_enabled=" not in out1
+
+    # 2. With skip_art=0: all 9 ART/USAP keys written and duplicates collapsed
+    target2 = tmp_path / "build2.prop"
+    target2.write_text(
+        "pm.dexopt.shared=verify\npm.dexopt.shared=quicken\ndalvik.vm.dex2oat-threads=4\n",
+        encoding="utf-8",
+    )
+    subprocess.check_call([sys.executable, str(step6_py), str(REPO_ROOT / "config" / "build_tweaks.prop"), str(target2), "0"])
+    out2 = target2.read_text(encoding="utf-8")
+    assert out2.count("pm.dexopt.shared=") == 1
+    assert "pm.dexopt.shared=speed" in out2
+    assert "pm.dexopt.bg-dexopt=speed-profile" in out2
+    assert "dalvik.vm.usap_pool_enabled=true" in out2
+
+
+def test_art_optimizer_and_animation_native_implementation():
+    art_helper = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ArtOptimizerHelper.java").read_text(encoding="utf-8")
+    for required in (
+        "pm art dump ",
+        "dumpsys package dexopt",
+        "pm art dexopt-packages -r bg-dexopt",
+        "cmd package bg-dexopt-job",
+        "pm art cleanup",
+        "pm bg-dexopt-job --cancel",
+        "com.miui.home",
+        "com.android.systemui",
+        "com.android.settings",
+        '"pm compile -m "',
+        "'[d]exopt-packages'",
+    ):
+        assert required in art_helper, f"ArtOptimizerHelper.java missing required token: {required}"
+    assert "pkill -f dexopt-packages" not in art_helper, "Must avoid bare pkill -f self-kill bug"
+
+    anim_helper = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "AnimationHelper.java").read_text(encoding="utf-8")
+    for required in (
+        "window_animation_scale",
+        "transition_animation_scale",
+        "animator_duration_scale",
+        "miui_home_animation_rate",
+        "PRESET_AOSP_CRISP",
+        "PRESET_FAST",
+        "PRESET_STOCK",
+        '"0.75"',
+        '"0.5"',
+        '"1.0"',
+        "am force-stop ",
+        "nezha_anim_config",
+    ):
+        assert required in anim_helper, f"AnimationHelper.java missing required token: {required}"
+    assert "pm disable" not in anim_helper and "pm uninstall" not in anim_helper
+
+    receiver = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "BatteryWatchdogReceiver.java").read_text(encoding="utf-8")
+    assert "AnimationHelper.applySavedConfigOnBoot" in receiver
+
+    main_act = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "ArtOptimizerActivity.class" in main_act
+    assert "NezhaProps.PROP_FORCE_HIGH_BLUR" in main_act
+    assert "NezhaControl v2.2" in main_act
+
 
 
 

@@ -177,6 +177,107 @@ def verify_flash_scripts_safety(release_dir: Path, report: CheckReport) -> None:
         )
 
 
+IRON_RULE_5_STRICT_PREFIXES = (
+    "ro.build.fingerprint",
+    "ro.product.fingerprint",
+    "ro.system.build.fingerprint",
+    "ro.vendor.build.fingerprint",
+    "ro.boot.verifiedbootstate",
+    "ro.boot.vbmeta.device_state",
+    "ro.boot.flash.locked",
+    "ro.build.tags",
+    "ro.build.type",
+    "ro.debuggable",
+    "ro.secure",
+    "persist.sys.pihooks",
+)
+IRON_RULE_5_ALWAYS_FORBIDDEN_PREFIXES = (
+    "ro.boot.verifiedbootstate",
+    "ro.boot.vbmeta.device_state",
+    "ro.boot.flash.locked",
+    "persist.sys.pihooks",
+)
+SLOW_FIRST_BOOT_DEXOPT_KEYS = (
+    "pm.dexopt.first-boot",
+    "pm.dexopt.boot-after-ota",
+    "pm.dexopt.boot-after-mainline-update",
+)
+NEZHA_TWEAKS_MARKER = "# --- Nezha ROM Kitchen Safe Tweaks ---"
+
+
+def verify_build_prop_content(text: str, label: str, strict_tweaks_file: bool = False) -> List[str]:
+    """
+    Validate build.prop / build_tweaks.prop against:
+      1. Iron Rule 5 (zero GMS / Play Integrity / Bootloader / Fingerprint spoofing props)
+      2. First-boot safety (never set pm.dexopt.first-boot / boot-after-ota /
+         boot-after-mainline-update to `speed` or `everything`).
+    Stock Xiaomi build.prop legitimately has stock ro.build.tags=release-keys,
+    ro.build.type=user, ro.debuggable=0, ro.secure=1, so strict prefix bans
+    apply to config/build_tweaks.prop and the Nezha Tweaks block while spoofed
+    or unsafe values anywhere in build.prop are also caught.
+    """
+    violations: List[str] = []
+    in_nezha_block = strict_tweaks_file
+    for lineno, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        if line == NEZHA_TWEAKS_MARKER:
+            in_nezha_block = True
+            continue
+        if line.startswith("#"):
+            continue
+        if "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        k, v = k.strip(), v.strip()
+
+        if strict_tweaks_file or in_nezha_block:
+            if any(k.startswith(pref) for pref in IRON_RULE_5_STRICT_PREFIXES):
+                violations.append(f"{label}:{lineno} 違反鐵律 5 禁止屬性: {k}={v}")
+                continue
+
+        if any(k.startswith(pref) for pref in IRON_RULE_5_ALWAYS_FORBIDDEN_PREFIXES):
+            violations.append(f"{label}:{lineno} 違反鐵律 5 禁止偽裝屬性: {k}={v}")
+        elif k == "ro.debuggable" and v != "0":
+            violations.append(f"{label}:{lineno} 違反鐵律 5 不安全屬性: {k}={v}")
+        elif k == "ro.secure" and v != "1":
+            violations.append(f"{label}:{lineno} 違反鐵律 5 不安全屬性: {k}={v}")
+        elif k == "ro.build.tags" and v != "release-keys":
+            violations.append(f"{label}:{lineno} 違反鐵律 5 異常標籤: {k}={v}")
+        elif k == "ro.build.type" and v != "user":
+            violations.append(f"{label}:{lineno} 違反鐵律 5 異常編譯類型: {k}={v}")
+
+        if k in SLOW_FIRST_BOOT_DEXOPT_KEYS and v.lower() in ("speed", "everything"):
+            violations.append(
+                f"{label}:{lineno} 禁止拖慢首次開機 ({k}={v}，必須維持系統預設 verify 防誤判卡米)"
+            )
+    return violations
+
+
+def verify_build_props_safety(prop_files: List[Tuple[str, Path]], report: CheckReport) -> None:
+    if not prop_files:
+        report.warn("build.prop 鐵律 5 與 ART 首次開機安全檢查", "未發現可檢查的 build.prop")
+        return
+
+    all_violations: List[str] = []
+    has_art_tweaks = False
+    for label, ppath in prop_files:
+        text = ppath.read_text(encoding="utf-8", errors="ignore")
+        all_violations.extend(verify_build_prop_content(text, label, strict_tweaks_file=False))
+        if "pm.dexopt.bg-dexopt=" in text or "dalvik.vm.usap_pool_enabled=" in text:
+            has_art_tweaks = True
+
+    if all_violations:
+        report.fail("build.prop 鐵律 5 與 ART 首次開機安全檢查", "; ".join(all_violations[:5]))
+    else:
+        art_note = "（已啟用 ART bg-dexopt/USAP 安全調校，zero slow first-boot）" if has_art_tweaks else "（zero slow first-boot）"
+        report.ok(
+            "build.prop 鐵律 5 與 ART 首次開機安全檢查",
+            f"共掃描 {len(prop_files)} 份 build.prop，零 GMS 偽裝屬性且無首次開機 full speed 卡米風險 {art_note}",
+        )
+
+
 def parse_android_sparse_header(img_path: Path) -> Dict[str, Any]:
     """
     Native Python Android Sparse binary header parser (first 28 bytes).
@@ -535,6 +636,50 @@ def inspect_super_and_erofs(
             )
         else:
             report.warn("NezhaControl 系統 App 檢查", "未在映像內找到 NezhaControl.apk（若使用 --skip-app 屬正常）")
+
+        # 5. Extract product_a/etc/build.prop (single-file) & verify Iron Rule 5 + ART first-boot safety
+        prop_candidates: List[Tuple[str, Path]] = []
+        prod_img = parts_dir / "product_a.img"
+        if prod_img.is_file() and prod_img.stat().st_size > 0:
+            prod_bp_file = ext_dir / "product_a_etc_build.prop"
+            extracted_prod = False
+            if fsck_erofs is not None:
+                for p_arg in ("/etc/build.prop", "etc/build.prop"):
+                    prod_bp_file.unlink(missing_ok=True)
+                    r = subprocess.run(
+                        [str(fsck_erofs), f"--path={p_arg}", f"--extract={prod_bp_file}", str(prod_img)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if r.returncode == 0 and prod_bp_file.is_file() and prod_bp_file.stat().st_size > 0:
+                        extracted_prod = True
+                        break
+            if not extracted_prod and extract_erofs is not None:
+                prod_dir = ext_dir / "product_a_prop"
+                (prod_dir / "product_a" / "etc").mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    [str(extract_erofs), "-i", str(prod_img), "-x", "-X", "/etc/build.prop", "-o", str(prod_dir)],
+                    capture_output=True,
+                    text=True,
+                )
+                for found_bp in prod_dir.rglob("build.prop"):
+                    if found_bp.is_file() and found_bp.stat().st_size > 0:
+                        prod_bp_file = found_bp
+                        extracted_prod = True
+                        break
+            prod_img.unlink(missing_ok=True)
+            if extracted_prod and prod_bp_file.is_file():
+                prop_candidates.append(("product_a/etc/build.prop", prod_bp_file))
+
+        for label, p_cand in (
+            ("system_a/system/build.prop", sys_root / "system" / "build.prop"),
+            ("system_a/build.prop", sys_root / "build.prop"),
+            ("system_ext_a/etc/build.prop", ext_dir / "system_ext_a" / "etc" / "build.prop"),
+        ):
+            if p_cand.is_file():
+                prop_candidates.append((label, p_cand))
+
+        verify_build_props_safety(prop_candidates, report)
 
 
 def _detect_framework_skipped(release_dir: Path) -> bool:

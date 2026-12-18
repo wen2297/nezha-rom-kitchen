@@ -29,7 +29,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * NezhaControl v2.1 - 100% ROM-Native 4-Tab Control Center for Xiaomi 17 Ultra (nezha).
+ * NezhaControl v2.2 - 100% ROM-Native 4-Tab Control Center for Xiaomi 17 Ultra (nezha).
  *
  * Zero LSPosed, zero Zygisk, zero TrickyStore/PIF modules, zero third-party installer app,
  * zero background polling. Installed as a normal system app at
@@ -77,7 +77,7 @@ public class MainActivity extends Activity {
     private Switch mSwKeyboxEnable;
     private Button mRestoreKbBtn;
 
-    // Tab 3: Battery, Display & System App Manager
+    // Tab 3: Battery, Display, ART Optimizer, Native Animation & System App Manager
     private TextView mBatteryStatsTv;
     private LinearLayout mHardwareChargeCard;
     private TextView mChargeNodeTv;
@@ -85,6 +85,13 @@ public class MainActivity extends Activity {
     private final Button[] mChargeLimitButtons = new Button[4];
     private Button mBtnLtpo, mBtnLock120;
     private Switch mSwHzOverlay;
+
+    private AnimationHelper.AnimConfig mAnimConfig = AnimationHelper.PRESET_STOCK;
+    private Button mAnimPresetCrispBtn, mAnimPresetFastBtn, mAnimPresetStockBtn;
+    private Button mBtnWindowScale, mBtnTransitionScale, mBtnAnimatorScale;
+    private final Button[] mMiuiRateBtns = new Button[3];
+    private Switch mSwAnimBootApply;
+    private TextView mBlurPerfNoticeTv;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -154,7 +161,7 @@ public class MainActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NezhaControl v2.1");
+        title.setText("NezhaControl v2.2");
         title.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
         title.setTextSize(19f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -653,6 +660,158 @@ public class MainActivity extends Activity {
         });
         page.addView(dispCard);
 
+        // Card 5: ROM-Native ART Optimizer (Android 17, Zero Background Service)
+        LinearLayout artCard = UiKit.makeCard(this);
+        artCard.addView(UiKit.makeSectionHeader(this, "ART 效能整理（Android 17 原生 · 零常駐）"));
+
+        TextView artDesc = new TextView(this);
+        artDesc.setText(
+                "補回刷寫修補框架後清除舊 ART 快取的啟動與滑動流暢度，支援檢視核心介面編譯狀態、"
+                        + "一鍵全機增量 bg-dexopt（支援隨時中止）及單一 App 編譯，執行完立即釋放資源。"
+        );
+        artDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        artDesc.setTextSize(12f);
+        artDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        artCard.addView(artDesc);
+
+        Button artBtn = UiKit.makePillButton(this, "開啟 ART 效能整理頁面", UiKit.COLOR_BLUE, Color.WHITE);
+        artBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        artBtn.setOnClickListener(v -> startActivity(new Intent(this, ArtOptimizerActivity.class)));
+        artCard.addView(artBtn);
+        page.addView(artCard);
+
+        // Card 6: Native-Like Animation Feel (Zero Resident Service, Gesture Preserved)
+        LinearLayout animCard = UiKit.makeCard(this);
+        animCard.addView(UiKit.makeSectionHeader(this, "類原生動畫手感調校（零常駐 · 保留全面屏手勢）"));
+
+        LinearLayout presetRow = new LinearLayout(this);
+        presetRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        mAnimPresetCrispBtn = UiKit.makePillButton(this, "類原生乾脆\n(推薦 0.75/快)", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mAnimPresetCrispBtn.setTextSize(11.5f);
+        LinearLayout.LayoutParams p1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        p1Lp.rightMargin = UiKit.dp(this, 6);
+        mAnimPresetCrispBtn.setLayoutParams(p1Lp);
+        mAnimPresetCrispBtn.setOnClickListener(v -> applyAnimationPresetAsync(AnimationHelper.PRESET_AOSP_CRISP, "類原生乾脆"));
+        presetRow.addView(mAnimPresetCrispBtn);
+
+        mAnimPresetFastBtn = UiKit.makePillButton(this, "極速跟手\n(0.5/快)", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mAnimPresetFastBtn.setTextSize(11.5f);
+        LinearLayout.LayoutParams p2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        p2Lp.rightMargin = UiKit.dp(this, 6);
+        mAnimPresetFastBtn.setLayoutParams(p2Lp);
+        mAnimPresetFastBtn.setOnClickListener(v -> applyAnimationPresetAsync(AnimationHelper.PRESET_FAST, "極速跟手"));
+        presetRow.addView(mAnimPresetFastBtn);
+
+        mAnimPresetStockBtn = UiKit.makePillButton(this, "原廠均衡\n(還原 1.0/均)", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mAnimPresetStockBtn.setTextSize(11.5f);
+        mAnimPresetStockBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mAnimPresetStockBtn.setOnClickListener(v -> applyAnimationPresetAsync(AnimationHelper.PRESET_STOCK, "原廠均衡"));
+        presetRow.addView(mAnimPresetStockBtn);
+        animCard.addView(presetRow);
+
+        animCard.addView(UiKit.makeDivider(this));
+
+        TextView scaleTitle = new TextView(this);
+        scaleTitle.setText("獨立微調系統動畫縮放（點擊自訂 0.0 / 0.5 / 0.75 / 0.85 / 1.0 / 1.25）：");
+        scaleTitle.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        scaleTitle.setTextSize(11.5f);
+        scaleTitle.setPadding(0, 0, 0, UiKit.dp(this, 6));
+        animCard.addView(scaleTitle);
+
+        LinearLayout scaleRow = new LinearLayout(this);
+        scaleRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        mBtnWindowScale = UiKit.makePillButton(this, "視窗: 1.0", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mBtnWindowScale.setTextSize(11.5f);
+        LinearLayout.LayoutParams s1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        s1Lp.rightMargin = UiKit.dp(this, 6);
+        mBtnWindowScale.setLayoutParams(s1Lp);
+        mBtnWindowScale.setOnClickListener(v -> showScalePickerDialog(0, "視窗動畫縮放 (window_animation_scale)"));
+        scaleRow.addView(mBtnWindowScale);
+
+        mBtnTransitionScale = UiKit.makePillButton(this, "轉場: 1.0", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mBtnTransitionScale.setTextSize(11.5f);
+        LinearLayout.LayoutParams s2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        s2Lp.rightMargin = UiKit.dp(this, 6);
+        mBtnTransitionScale.setLayoutParams(s2Lp);
+        mBtnTransitionScale.setOnClickListener(v -> showScalePickerDialog(1, "轉場動畫縮放 (transition_animation_scale)"));
+        scaleRow.addView(mBtnTransitionScale);
+
+        mBtnAnimatorScale = UiKit.makePillButton(this, "長度: 1.0", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mBtnAnimatorScale.setTextSize(11.5f);
+        mBtnAnimatorScale.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        mBtnAnimatorScale.setOnClickListener(v -> showScalePickerDialog(2, "動畫程式長度 (animator_duration_scale)"));
+        scaleRow.addView(mBtnAnimatorScale);
+        animCard.addView(scaleRow);
+
+        TextView rateTitle = new TextView(this);
+        rateTitle.setText("HyperOS 桌面動畫速率（miui_home_animation_rate）：");
+        rateTitle.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        rateTitle.setTextSize(11.5f);
+        rateTitle.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 6));
+        animCard.addView(rateTitle);
+
+        LinearLayout rateRow = new LinearLayout(this);
+        rateRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < 3; i++) {
+            final int rateVal = AnimationHelper.MIUI_RATE_VALUES[i];
+            Button rBtn = UiKit.makePillButton(this, AnimationHelper.MIUI_RATE_LABELS[i], UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+            rBtn.setTextSize(12f);
+            LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) rLp.leftMargin = UiKit.dp(this, 6);
+            rBtn.setLayoutParams(rLp);
+            rBtn.setOnClickListener(v -> {
+                AnimationHelper.AnimConfig next = new AnimationHelper.AnimConfig(
+                        mAnimConfig.windowScale,
+                        mAnimConfig.transitionScale,
+                        mAnimConfig.animatorScale,
+                        rateVal
+                );
+                applyAnimationPresetAsync(next, "桌面速率 " + AnimationHelper.MIUI_RATE_LABELS[rateVal]);
+            });
+            mMiuiRateBtns[i] = rBtn;
+            rateRow.addView(rBtn);
+        }
+        animCard.addView(rateRow);
+
+        animCard.addView(UiKit.makeDivider(this));
+
+        mSwAnimBootApply = UiKit.addSwitchRow(
+                this, animCard,
+                "開機自動套用動畫設定",
+                "僅於開機完成後一次性套用目前偏好（zero background service）",
+                false
+        );
+        mSwAnimBootApply.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) toggleAnimBootApplyAsync(checked);
+        });
+
+        Button refreshLauncherBtn = UiKit.makePillButton(
+                this,
+                "套用並重整桌面 (am force-stop com.miui.home)",
+                UiKit.COLOR_PILL_OFF,
+                UiKit.COLOR_CYAN
+        );
+        LinearLayout.LayoutParams rlLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        rlLp.topMargin = UiKit.dp(this, 8);
+        refreshLauncherBtn.setLayoutParams(rlLp);
+        refreshLauncherBtn.setOnClickListener(v -> applyAndRefreshLauncherAsync());
+        animCard.addView(refreshLauncherBtn);
+
+        mBlurPerfNoticeTv = new TextView(this);
+        mBlurPerfNoticeTv.setText("正在讀取高階毛玻璃狀態...");
+        mBlurPerfNoticeTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mBlurPerfNoticeTv.setTextSize(11.5f);
+        mBlurPerfNoticeTv.setPadding(0, UiKit.dp(this, 10), 0, 0);
+        animCard.addView(mBlurPerfNoticeTv);
+
+        page.addView(animCard);
+
         return page;
     }
 
@@ -752,6 +911,8 @@ public class MainActivity extends Activity {
             final boolean bypassOn = PrivilegedHelper.getPropBool(NezhaProps.PROP_BYPASS_CHARGE, false);
             final int chargeLim = PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0);
             final boolean lock120 = PrivilegedHelper.getPropBool(NezhaProps.PROP_LOCK_120HZ, false);
+            final AnimationHelper.AnimConfig animCfg = AnimationHelper.readCurrentConfig(this);
+            final boolean animBootApply = AnimationHelper.isBootApplyEnabled();
 
             mMainHandler.post(() -> {
                 mSyncingUi = true;
@@ -825,6 +986,7 @@ public class MainActivity extends Activity {
 
                     updateRefreshRateButtons(lock120);
                     mSwHzOverlay.setChecked(RefreshRateOverlayService.isRunning());
+                    updateAnimationUi(animCfg, animBootApply, highBlur);
                 } finally {
                     mSyncingUi = false;
                 }
@@ -853,6 +1015,55 @@ public class MainActivity extends Activity {
         mBtnLtpo.setTextColor(!lock120 ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
         mBtnLock120.setBackground(UiKit.roundedRect(this, lock120 ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
         mBtnLock120.setTextColor(lock120 ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
+    }
+
+    private static boolean sameAnimPreset(AnimationHelper.AnimConfig a, AnimationHelper.AnimConfig b) {
+        return a.windowScale.equals(b.windowScale)
+                && a.transitionScale.equals(b.transitionScale)
+                && a.animatorScale.equals(b.animatorScale)
+                && a.miuiHomeRate == b.miuiHomeRate;
+    }
+
+    private void updateAnimationUi(AnimationHelper.AnimConfig cfg, boolean bootApply, boolean highBlur) {
+        mAnimConfig = cfg;
+        boolean isCrisp = sameAnimPreset(cfg, AnimationHelper.PRESET_AOSP_CRISP);
+        boolean isFast = sameAnimPreset(cfg, AnimationHelper.PRESET_FAST);
+        boolean isStock = sameAnimPreset(cfg, AnimationHelper.PRESET_STOCK);
+
+        mAnimPresetCrispBtn.setBackground(UiKit.roundedRect(this, isCrisp ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
+        mAnimPresetCrispBtn.setTextColor(isCrisp ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
+
+        mAnimPresetFastBtn.setBackground(UiKit.roundedRect(this, isFast ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
+        mAnimPresetFastBtn.setTextColor(isFast ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
+
+        mAnimPresetStockBtn.setBackground(UiKit.roundedRect(this, isStock ? UiKit.COLOR_GREEN : UiKit.COLOR_PILL_OFF, 10, 0));
+        mAnimPresetStockBtn.setTextColor(isStock ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
+
+        mBtnWindowScale.setText("視窗: " + cfg.windowScale);
+        mBtnTransitionScale.setText("轉場: " + cfg.transitionScale);
+        mBtnAnimatorScale.setText("長度: " + cfg.animatorScale);
+
+        for (int i = 0; i < 3; i++) {
+            boolean sel = (AnimationHelper.MIUI_RATE_VALUES[i] == cfg.miuiHomeRate);
+            mMiuiRateBtns[i].setBackground(UiKit.roundedRect(this, sel ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
+            mMiuiRateBtns[i].setTextColor(sel ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
+        }
+
+        mSwAnimBootApply.setChecked(bootApply);
+
+        if (highBlur) {
+            mBlurPerfNoticeTv.setText(
+                    "目前高階毛玻璃 (persist.sys.nezha.force_high_blur)：已開啟 — "
+                            + "重度多工切換時可能增加 GPU 負載與耗電；若追求極致穩定幀率建議於「系統框架」分頁關閉。"
+            );
+            mBlurPerfNoticeTv.setTextColor(UiKit.COLOR_AMBER);
+        } else {
+            mBlurPerfNoticeTv.setText(
+                    "目前高階毛玻璃 (persist.sys.nezha.force_high_blur)：已關閉（省電優先）— "
+                            + "可降低多工與動畫合成 GPU 負載；維持 com.miui.home 原生啟用，全面屏手勢 100% 正常。"
+            );
+            mBlurPerfNoticeTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        }
     }
 
     // =========================================================================
@@ -918,7 +1129,9 @@ public class MainActivity extends Activity {
             boolean ok = PrivilegedHelper.setProp(key, value);
             mMainHandler.post(() -> {
                 Toast.makeText(this, ok ? (label + " 已套用") : (label + " 套用失敗"), Toast.LENGTH_SHORT).show();
-                if (!ok) refreshAllStatesAsync();
+                if (!ok || NezhaProps.PROP_FORCE_HIGH_BLUR.equals(key)) {
+                    refreshAllStatesAsync();
+                }
             });
         });
     }
@@ -1118,6 +1331,73 @@ public class MainActivity extends Activity {
         Intent svc = new Intent(this, RefreshRateOverlayService.class);
         if (enable) startForegroundService(svc);
         else stopService(svc);
+    }
+
+    private void applyAnimationPresetAsync(AnimationHelper.AnimConfig cfg, String label) {
+        if (!requireRootOrWarn()) return;
+        mExecutor.execute(() -> {
+            boolean ok = AnimationHelper.applyConfig(this, cfg);
+            boolean bootApply = AnimationHelper.isBootApplyEnabled();
+            boolean highBlur = PrivilegedHelper.getPropBool(NezhaProps.PROP_FORCE_HIGH_BLUR, false);
+            mMainHandler.post(() -> {
+                if (ok) {
+                    mSyncingUi = true;
+                    try {
+                        updateAnimationUi(cfg, bootApply, highBlur);
+                    } finally {
+                        mSyncingUi = false;
+                    }
+                }
+                Toast.makeText(this,
+                        ok ? ("已套用「" + label + "」(" + cfg.windowScale + " / 速率 " + cfg.miuiHomeRate + ")") : "動畫設定套用失敗",
+                        Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
+    private void showScalePickerDialog(int which, String title) {
+        if (!requireRootOrWarn()) return;
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(AnimationHelper.SCALE_OPTIONS, (d, idx) -> {
+                    String val = AnimationHelper.SCALE_OPTIONS[idx];
+                    String w = (which == 0) ? val : mAnimConfig.windowScale;
+                    String t = (which == 1) ? val : mAnimConfig.transitionScale;
+                    String a = (which == 2) ? val : mAnimConfig.animatorScale;
+                    AnimationHelper.AnimConfig next = new AnimationHelper.AnimConfig(w, t, a, mAnimConfig.miuiHomeRate);
+                    applyAnimationPresetAsync(next, "自訂動畫縮放 " + val);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void toggleAnimBootApplyAsync(boolean enable) {
+        if (!requireRootOrWarn()) {
+            refreshAllStatesAsync();
+            return;
+        }
+        final AnimationHelper.AnimConfig snapshot = mAnimConfig;
+        mExecutor.execute(() -> {
+            boolean ok = AnimationHelper.setBootApplyEnabled(this, enable, snapshot);
+            mMainHandler.post(() -> {
+                Toast.makeText(this,
+                        ok ? (enable ? "已開啟開機一次套用動畫設定" : "已關閉開機自動套用動畫") : "設定失敗",
+                        Toast.LENGTH_SHORT).show();
+                if (!ok) refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private void applyAndRefreshLauncherAsync() {
+        if (!requireRootOrWarn()) return;
+        final AnimationHelper.AnimConfig snapshot = mAnimConfig;
+        mExecutor.execute(() -> {
+            boolean cfgOk = AnimationHelper.applyConfig(this, snapshot);
+            boolean refOk = AnimationHelper.refreshLauncher();
+            mMainHandler.post(() -> Toast.makeText(this,
+                    (cfgOk && refOk) ? "已寫入動畫設定並重整 HyperOS 桌面" : "桌面重整指令回傳異常",
+                    Toast.LENGTH_SHORT).show());
+        });
     }
 
     // =========================================================================
