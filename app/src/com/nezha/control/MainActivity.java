@@ -29,7 +29,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * NezhaControl v2.2 - 100% ROM-Native 4-Tab Control Center for Xiaomi 17 Ultra (nezha).
+ * NezhaControl v2.3 - 100% ROM-Native 4-Tab Control Center for Xiaomi 17 Ultra (nezha).
  *
  * Zero LSPosed, zero Zygisk, zero TrickyStore/PIF modules, zero third-party installer app,
  * zero background polling. Installed as a normal system app at
@@ -62,11 +62,12 @@ public class MainActivity extends Activity {
     private final Button[] mTabButtons = new Button[4];
     private final ScrollView[] mTabPages = new ScrollView[4];
 
-    // Tab 1: System, Framework, Per-App Spoof, Native Install Bypass
+    // Tab 1: System, Framework, Hidden Space, Per-App Spoof, Native Install Bypass
     private Switch mSwDowngrade, mSwDisableSig, mSwSigMismatch;
     private final Button[] mSsModeButtons = new Button[4];
     private Button mManageSsAppsBtn;
     private Switch mSwFreeformLimit, mSwForceHighBlur;
+    private Button mHiddenAppsBtn;
     private Switch mSwPhotosPixelXl;
     private Button mManageSpoofBtn;
     private Switch mSwSkipInstallScan, mSwUseNativeInstaller;
@@ -77,7 +78,7 @@ public class MainActivity extends Activity {
     private Switch mSwKeyboxEnable;
     private Button mRestoreKbBtn;
 
-    // Tab 3: Battery, Display, ART Optimizer, Native Animation & System App Manager
+    // Tab 3: Battery, Display, Fast Launch, ART Optimizer, Optional Animation & System App Manager
     private TextView mBatteryStatsTv;
     private LinearLayout mHardwareChargeCard;
     private TextView mChargeNodeTv;
@@ -86,6 +87,10 @@ public class MainActivity extends Activity {
     private Button mBtnLtpo, mBtnLock120;
     private Switch mSwHzOverlay;
 
+    private Button mFastLaunchBtn;
+    private boolean mAnimExpanded = false;
+    private Button mAnimCollapseBtn;
+    private LinearLayout mAnimCollapseBody;
     private AnimationHelper.AnimConfig mAnimConfig = AnimationHelper.PRESET_STOCK;
     private Button mAnimPresetCrispBtn, mAnimPresetFastBtn, mAnimPresetStockBtn;
     private Button mBtnWindowScale, mBtnTransitionScale, mBtnAnimatorScale;
@@ -161,7 +166,7 @@ public class MainActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NezhaControl v2.2");
+        title.setText("NezhaControl v2.3");
         title.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
         title.setTextSize(19f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -256,6 +261,31 @@ public class MainActivity extends Activity {
     private LinearLayout buildTab1Framework() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
+
+        // Card 0: ROM-Native Hidden App Space (Zero LSPosed)
+        LinearLayout hideCard = UiKit.makeCard(this);
+        hideCard.addView(UiKit.makeSectionHeader(this, "ROM 原生隱藏應用空間（防 Play 商店與系統偵測 · 零外掛）"));
+
+        TextView hideDesc = new TextView(this);
+        hideDesc.setText(
+                "於 services.jar 原生過濾套件可見性（核心系統與自查永不攔截）：可自由隱藏已下載的第三方 App，"
+                        + "令桌面／Play 商店／系統掃描與其他第三方 App 均偵測不到，並支援從空間內直接啟動。"
+        );
+        hideDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        hideDesc.setTextSize(12f);
+        hideDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        hideCard.addView(hideDesc);
+
+        mHiddenAppsBtn = UiKit.makePillButton(this, "開啟隱藏應用空間", UiKit.COLOR_BLUE, Color.WHITE);
+        mHiddenAppsBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        mHiddenAppsBtn.setOnClickListener(v -> {
+            if (!requireRootOrWarn()) return;
+            startActivity(new Intent(this, HiddenAppsActivity.class));
+        });
+        hideCard.addView(mHiddenAppsBtn);
+        page.addView(hideCard);
 
         // Card 1: Per-App Device Spoofing (ROM-Native, zero LSPosed)
         LinearLayout spoofCard = UiKit.makeCard(this);
@@ -660,7 +690,32 @@ public class MainActivity extends Activity {
         });
         page.addView(dispCard);
 
-        // Card 5: ROM-Native ART Optimizer (Android 17, Zero Background Service)
+        // Card 5: Genuine App Fast-Launch & Game Loading Accelerator (Zero Animation Trickery)
+        LinearLayout fastCard = UiKit.makeCard(this);
+        fastCard.addView(UiKit.makeSectionHeader(this, "真快開 App 與遊戲讀取優化（降低冷啟動 · 零常駐）"));
+
+        TextView fastDesc = new TextView(this);
+        fastDesc.setText(
+                "透過提高系統背景熱啟動留存上限 (max_cached_processes)、對指定日常 App／遊戲執行 "
+                        + "pm compile + deviceidle/appops 保活，以及 UFS read_ahead_kb 調校（自動偵測並避讓 NezhaTuner）。"
+        );
+        fastDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        fastDesc.setTextSize(12f);
+        fastDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        fastCard.addView(fastDesc);
+
+        mFastLaunchBtn = UiKit.makePillButton(this, "開啟真快開與遊戲加速頁面", UiKit.COLOR_GREEN, Color.WHITE);
+        mFastLaunchBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        mFastLaunchBtn.setOnClickListener(v -> {
+            if (!requireRootOrWarn()) return;
+            startActivity(new Intent(this, FastLaunchActivity.class));
+        });
+        fastCard.addView(mFastLaunchBtn);
+        page.addView(fastCard);
+
+        // Card 6: ROM-Native ART Optimizer (Android 17, Zero Background Service)
         LinearLayout artCard = UiKit.makeCard(this);
         artCard.addView(UiKit.makeSectionHeader(this, "ART 效能整理（Android 17 原生 · 零常駐）"));
 
@@ -682,44 +737,67 @@ public class MainActivity extends Activity {
         artCard.addView(artBtn);
         page.addView(artCard);
 
-        // Card 6: Native-Like Animation Feel (Zero Resident Service, Gesture Preserved)
+        // Card 7: Optional Collapsed Animation Scale Tweaker (Defaults to 1.0x Stock)
         LinearLayout animCard = UiKit.makeCard(this);
-        animCard.addView(UiKit.makeSectionHeader(this, "類原生動畫手感調校（零常駐 · 保留全面屏手勢）"));
+        animCard.addView(UiKit.makeSectionHeader(this, "進階選配：動畫縮放微調（預設維持原廠 1.0x）"));
+
+        mAnimCollapseBtn = UiKit.makePillButton(
+                this,
+                "展開進階動畫微調（預設不改動畫倍速） ▼",
+                UiKit.COLOR_PILL_OFF,
+                UiKit.COLOR_TEXT_SECONDARY
+        );
+        mAnimCollapseBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        mAnimCollapseBtn.setOnClickListener(v -> {
+            mAnimExpanded = !mAnimExpanded;
+            mAnimCollapseBody.setVisibility(mAnimExpanded ? View.VISIBLE : View.GONE);
+            mAnimCollapseBtn.setText(mAnimExpanded
+                    ? "收合進階動畫微調 ▲"
+                    : "展開進階動畫微調（預設不改動畫倍速） ▼");
+        });
+        animCard.addView(mAnimCollapseBtn);
+
+        mAnimCollapseBody = new LinearLayout(this);
+        mAnimCollapseBody.setOrientation(LinearLayout.VERTICAL);
+        mAnimCollapseBody.setPadding(0, UiKit.dp(this, 10), 0, 0);
+        mAnimCollapseBody.setVisibility(View.GONE);
 
         LinearLayout presetRow = new LinearLayout(this);
         presetRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        mAnimPresetCrispBtn = UiKit.makePillButton(this, "類原生乾脆\n(推薦 0.75/快)", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mAnimPresetCrispBtn = UiKit.makePillButton(this, "類原生微調\n(0.75 / 快)", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
         mAnimPresetCrispBtn.setTextSize(11.5f);
         LinearLayout.LayoutParams p1Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         p1Lp.rightMargin = UiKit.dp(this, 6);
         mAnimPresetCrispBtn.setLayoutParams(p1Lp);
-        mAnimPresetCrispBtn.setOnClickListener(v -> applyAnimationPresetAsync(AnimationHelper.PRESET_AOSP_CRISP, "類原生乾脆"));
+        mAnimPresetCrispBtn.setOnClickListener(v -> applyAnimationPresetAsync(AnimationHelper.PRESET_AOSP_CRISP, "類原生微調 0.75x"));
         presetRow.addView(mAnimPresetCrispBtn);
 
-        mAnimPresetFastBtn = UiKit.makePillButton(this, "極速跟手\n(0.5/快)", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mAnimPresetFastBtn = UiKit.makePillButton(this, "極速微調\n(0.5 / 快)", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
         mAnimPresetFastBtn.setTextSize(11.5f);
         LinearLayout.LayoutParams p2Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         p2Lp.rightMargin = UiKit.dp(this, 6);
         mAnimPresetFastBtn.setLayoutParams(p2Lp);
-        mAnimPresetFastBtn.setOnClickListener(v -> applyAnimationPresetAsync(AnimationHelper.PRESET_FAST, "極速跟手"));
+        mAnimPresetFastBtn.setOnClickListener(v -> applyAnimationPresetAsync(AnimationHelper.PRESET_FAST, "極速微調 0.5x"));
         presetRow.addView(mAnimPresetFastBtn);
 
-        mAnimPresetStockBtn = UiKit.makePillButton(this, "原廠均衡\n(還原 1.0/均)", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mAnimPresetStockBtn = UiKit.makePillButton(this, "原廠均衡 1.0x\n(預設推薦)", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
         mAnimPresetStockBtn.setTextSize(11.5f);
         mAnimPresetStockBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        mAnimPresetStockBtn.setOnClickListener(v -> applyAnimationPresetAsync(AnimationHelper.PRESET_STOCK, "原廠均衡"));
+        mAnimPresetStockBtn.setOnClickListener(v -> applyAnimationPresetAsync(AnimationHelper.PRESET_STOCK, "原廠均衡 1.0x"));
         presetRow.addView(mAnimPresetStockBtn);
-        animCard.addView(presetRow);
+        mAnimCollapseBody.addView(presetRow);
 
-        animCard.addView(UiKit.makeDivider(this));
+        mAnimCollapseBody.addView(UiKit.makeDivider(this));
 
         TextView scaleTitle = new TextView(this);
         scaleTitle.setText("獨立微調系統動畫縮放（點擊自訂 0.0 / 0.5 / 0.75 / 0.85 / 1.0 / 1.25）：");
         scaleTitle.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         scaleTitle.setTextSize(11.5f);
         scaleTitle.setPadding(0, 0, 0, UiKit.dp(this, 6));
-        animCard.addView(scaleTitle);
+        mAnimCollapseBody.addView(scaleTitle);
 
         LinearLayout scaleRow = new LinearLayout(this);
         scaleRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -745,14 +823,14 @@ public class MainActivity extends Activity {
         mBtnAnimatorScale.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         mBtnAnimatorScale.setOnClickListener(v -> showScalePickerDialog(2, "動畫程式長度 (animator_duration_scale)"));
         scaleRow.addView(mBtnAnimatorScale);
-        animCard.addView(scaleRow);
+        mAnimCollapseBody.addView(scaleRow);
 
         TextView rateTitle = new TextView(this);
         rateTitle.setText("HyperOS 桌面動畫速率（miui_home_animation_rate）：");
         rateTitle.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         rateTitle.setTextSize(11.5f);
         rateTitle.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 6));
-        animCard.addView(rateTitle);
+        mAnimCollapseBody.addView(rateTitle);
 
         LinearLayout rateRow = new LinearLayout(this);
         rateRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -775,12 +853,12 @@ public class MainActivity extends Activity {
             mMiuiRateBtns[i] = rBtn;
             rateRow.addView(rBtn);
         }
-        animCard.addView(rateRow);
+        mAnimCollapseBody.addView(rateRow);
 
-        animCard.addView(UiKit.makeDivider(this));
+        mAnimCollapseBody.addView(UiKit.makeDivider(this));
 
         mSwAnimBootApply = UiKit.addSwitchRow(
-                this, animCard,
+                this, mAnimCollapseBody,
                 "開機自動套用動畫設定",
                 "僅於開機完成後一次性套用目前偏好（zero background service）",
                 false
@@ -801,15 +879,16 @@ public class MainActivity extends Activity {
         rlLp.topMargin = UiKit.dp(this, 8);
         refreshLauncherBtn.setLayoutParams(rlLp);
         refreshLauncherBtn.setOnClickListener(v -> applyAndRefreshLauncherAsync());
-        animCard.addView(refreshLauncherBtn);
+        mAnimCollapseBody.addView(refreshLauncherBtn);
 
         mBlurPerfNoticeTv = new TextView(this);
         mBlurPerfNoticeTv.setText("正在讀取高階毛玻璃狀態...");
         mBlurPerfNoticeTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         mBlurPerfNoticeTv.setTextSize(11.5f);
         mBlurPerfNoticeTv.setPadding(0, UiKit.dp(this, 10), 0, 0);
-        animCard.addView(mBlurPerfNoticeTv);
+        mAnimCollapseBody.addView(mBlurPerfNoticeTv);
 
+        animCard.addView(mAnimCollapseBody);
         page.addView(animCard);
 
         return page;
@@ -899,6 +978,8 @@ public class MainActivity extends Activity {
             final boolean photosPixelXl = rootOk && SpoofHelper.isGooglePhotosPixelXlEnabled();
             final int spoofCnt = rootOk ? SpoofHelper.getActiveSpoofCount() : 0;
             final InstallerHelper.NativeInstallerStatus instStatus = InstallerHelper.inspectStatus(this);
+            final boolean hideEnabled = HiddenAppsHelper.isHideEnabled();
+            final int hiddenCnt = rootOk ? HiddenAppsHelper.readConfig(this).hiddenPkgs.size() : 0;
 
             // Tab 2 state
             final IntegrityHelper.IntegrityStatus integrity = IntegrityHelper.inspectStatus();
@@ -911,6 +992,8 @@ public class MainActivity extends Activity {
             final boolean bypassOn = PrivilegedHelper.getPropBool(NezhaProps.PROP_BYPASS_CHARGE, false);
             final int chargeLim = PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0);
             final boolean lock120 = PrivilegedHelper.getPropBool(NezhaProps.PROP_LOCK_120HZ, false);
+            final int cachedProcs = rootOk ? FastLaunchHelper.readCurrentMaxCachedProcesses() : 0;
+            final int boostCnt = rootOk ? FastLaunchHelper.readBoostList(this).size() : 0;
             final AnimationHelper.AnimConfig animCfg = AnimationHelper.readCurrentConfig(this);
             final boolean animBootApply = AnimationHelper.isBootApplyEnabled();
 
@@ -929,6 +1012,7 @@ public class MainActivity extends Activity {
                     }
 
                     // Tab 1 UI
+                    mHiddenAppsBtn.setText("開啟隱藏應用空間（已隱藏 " + hiddenCnt + " 個 · 引擎：" + (hideEnabled ? "啟用" : "暫停") + "）");
                     mSwPhotosPixelXl.setChecked(photosPixelXl);
                     mManageSpoofBtn.setText("自訂 App 模擬清單 (" + spoofCnt + ")");
                     mSwSkipInstallScan.setChecked(instStatus.skipScanEnabled);
@@ -984,6 +1068,8 @@ public class MainActivity extends Activity {
                         updateChargeLimitButtons(chargeLim);
                     }
 
+                    String cachedStr = cachedProcs > 0 ? String.valueOf(cachedProcs) : "預設";
+                    mFastLaunchBtn.setText("開啟真快開與遊戲加速（快取上限：" + cachedStr + " · 滿血清單：" + boostCnt + " 個）");
                     updateRefreshRateButtons(lock120);
                     mSwHzOverlay.setChecked(RefreshRateOverlayService.isRunning());
                     updateAnimationUi(animCfg, animBootApply, highBlur);

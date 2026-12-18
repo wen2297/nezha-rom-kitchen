@@ -44,6 +44,7 @@ LOG = logging.getLogger("nezha.patch_framework")
 HOOK_CLASS = "Lcom/nezha/hooks/NezhaHooks;"
 SPOOF_CLASS = "Lcom/nezha/util/NezhaPropsUtils;"
 KEYBOX_CLASS = "Lcom/nezha/attest/NezhaKeyboxProvider;"
+HIDE_CLASS = "Lcom/nezha/util/NezhaHideUtils;"
 MARKER_PREFIX = "# NEZHA_HOOK:"
 
 
@@ -896,12 +897,90 @@ def patch_miui_pm_stub_smali(smali_text: str) -> Tuple[str, List[str], List[str]
     return _patch_smali_methods(smali_text, transform), applied, skipped
 
 
+def patch_apps_filter_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Patch com.android.server.pm.AppsFilterBase.shouldFilterApplication(...)Z so that
+    NezhaHideUtils.shouldFilterApplication(callingUid, callingSetting, targetPkgSetting, userId)
+    can filter hidden third-party packages cleanly while preserving system core & self visibility.
+
+    Supports both:
+      - 5-arg AOSP 13-17 signature: (PackageDataSnapshot, int callingUid, Object callingSetting, PackageStateInternal, int userId)Z
+      - 4-arg variant:               (int callingUid, Object callingSetting, PackageStateInternal, int userId)Z
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaHideUtils.shouldFilterApplication"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        if m.group("name") != "shouldFilterApplication" or m.group("ret") != "Z":
+            return method_lines
+
+        flags = set(m.group("access").split())
+        if "static" in flags or "abstract" in flags or "native" in flags:
+            return method_lines
+
+        params_desc = m.group("params")
+        sig = f"shouldFilterApplication({params_desc})Z"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+
+        param_types = parse_param_types(params_desc)
+        if (
+            len(param_types) == 5
+            and param_types[0].startswith("L")
+            and param_types[1] == "I"
+            and param_types[2].startswith("L")
+            and param_types[3].startswith("L")
+            and param_types[4] == "I"
+        ):
+            r_uid, r_caller, r_target, r_user = "p2", "p3", "p4", "p5"
+        elif (
+            len(param_types) == 4
+            and param_types[0] == "I"
+            and param_types[1].startswith("L")
+            and param_types[2].startswith("L")
+            and param_types[3] == "I"
+        ):
+            r_uid, r_caller, r_target, r_user = "p1", "p2", "p3", "p4"
+        else:
+            return method_lines
+
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params_desc, 4)
+        inj_idx += delta
+
+        snippet = [
+            f"    {marker}",
+            f"    move/from16 v0, {r_uid}",
+            f"    move-object/from16 v1, {r_caller}",
+            f"    move-object/from16 v2, {r_target}",
+            f"    move/from16 v3, {r_user}",
+            f"    invoke-static {{v0, v1, v2, v3}}, {HIDE_CLASS}->shouldFilterApplication(ILjava/lang/Object;Ljava/lang/Object;I)Z",
+            "    move-result v0",
+            "    if-eqz v0, :nezha_hide_orig",
+            "    const/4 v0, 0x1",
+            "    return v0",
+            "    :nezha_hide_orig",
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
 def _dex_may_contain_targets(
     dex_bytes: bytes,
     target_kind: str,
     skip_spoof: bool = False,
     skip_keybox: bool = False,
     skip_install_bypass: bool = False,
+    skip_app_hide: bool = False,
 ) -> bool:
     """Fast raw-byte pre-filter so untouched DEXes in framework/services are skipped cleanly."""
     if target_kind == "framework":
@@ -927,6 +1006,12 @@ def _dex_may_contain_targets(
         )
         if not skip_install_bypass:
             matched = matched or b"VerifyingSession" in dex_bytes
+        if not skip_app_hide:
+            matched = (
+                matched
+                or b"Lcom/android/server/pm/AppsFilterBase;" in dex_bytes
+                or b"shouldFilterApplication" in dex_bytes
+            )
         return matched
     if target_kind == "miui-services":
         return (not skip_install_bypass) and (b"PackageManagerServiceStubImpl" in dex_bytes)
@@ -939,6 +1024,7 @@ def _apply_smali_dir_patches(
     skip_spoof: bool = False,
     skip_keybox: bool = False,
     skip_install_bypass: bool = False,
+    skip_app_hide: bool = False,
 ) -> List[PatchResult]:
     """Apply all relevant patches for target_kind ('services', 'miui-services', or 'framework') inside smali_dir."""
     results: List[PatchResult] = []
@@ -967,7 +1053,7 @@ def _apply_smali_dir_patches(
                 if applied or skipped:
                     results.append(PatchResult(str(ff_smali), applied, skipped))
 
-        # 3. PackageManagerServiceUtils / InstallPackageHelper / PreparePackageHelper
+        # 3. PackageManagerServiceUtils / InstallPackageHelper / PreparePackageHelper / VerifyingSession / AppsFilter
         pm_dir = smali_dir / "com/android/server/pm"
         if pm_dir.is_dir():
             for pm_smali in sorted(pm_dir.rglob("*.smali")):
@@ -984,8 +1070,34 @@ def _apply_smali_dir_patches(
                     patched, applied, skipped = patch_verifying_session_smali(text)
                     if applied:
                         pm_smali.write_text(patched, encoding="utf-8")
+                        text = patched
                     if applied or skipped:
                         results.append(PatchResult(str(pm_smali), applied, skipped))
+
+            if not skip_app_hide:
+                apps_filter_hit = False
+                af_base = pm_dir / "AppsFilterBase.smali"
+                af_candidates: List[Path] = []
+                if af_base.is_file():
+                    af_candidates.append(af_base)
+                for cand in sorted(pm_dir.rglob("*AppsFilter*.smali")):
+                    if cand != af_base:
+                        af_candidates.append(cand)
+                for af_smali in af_candidates:
+                    text = af_smali.read_text(encoding="utf-8")
+                    if "shouldFilterApplication" not in text:
+                        continue
+                    patched, applied, skipped = patch_apps_filter_smali(text)
+                    if applied:
+                        af_smali.write_text(patched, encoding="utf-8")
+                    if applied or skipped:
+                        results.append(PatchResult(str(af_smali), applied, skipped))
+                        apps_filter_hit = True
+                        break
+                if not apps_filter_hit and (pm_dir / "AppsFilterBase.smali").is_file():
+                    LOG.warning(
+                        "services.jar: AppsFilterBase.smali found without matching shouldFilterApplication signature; safely skipped."
+                    )
 
     elif target_kind == "miui-services":
         if not skip_install_bypass:
@@ -1111,6 +1223,7 @@ def patch_jar(
     skip_spoof: bool = False,
     skip_keybox: bool = False,
     skip_install_bypass: bool = False,
+    skip_app_hide: bool = False,
 ) -> Dict[str, object]:
     """
     Unpack multi-dex JAR, patch target smali files, optionally inject nezha_hooks.dex,
@@ -1164,6 +1277,7 @@ def patch_jar(
                     skip_spoof=skip_spoof,
                     skip_keybox=skip_keybox,
                     skip_install_bypass=skip_install_bypass,
+                    skip_app_hide=skip_app_hide,
                 ):
                     LOG.debug("Skipping unrelated %s in %s", dex_name, jar_path.name)
                     continue
@@ -1193,6 +1307,7 @@ def patch_jar(
                     skip_spoof=skip_spoof,
                     skip_keybox=skip_keybox,
                     skip_install_bypass=skip_install_bypass,
+                    skip_app_hide=skip_app_hide,
                 )
                 if results:
                     summary["results"].extend(results)
@@ -1271,6 +1386,12 @@ def patch_jar(
 
             dest_jar.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(staged_jar), str(dest_jar))
+
+    if target_kind == "services" and not skip_app_hide:
+        if not any("AppsFilter" in str(r.file_path) for r in summary["results"]):
+            LOG.warning(
+                "services.jar: no matching AppsFilterBase.shouldFilterApplication signature found; app-hide hook safely skipped."
+            )
 
     return summary
 
@@ -1398,6 +1519,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Skip APK install security scan bypass hooks in services.jar and miui-services.jar.",
     )
     parser.add_argument(
+        "--skip-app-hide",
+        action="store_true",
+        help="Skip ROM-native hidden app visibility hook in services.jar (AppsFilterBase).",
+    )
+    parser.add_argument(
         "--report-out",
         type=Path,
         help="Optional output path to write the explicit per-target hook hit/skip report.",
@@ -1465,6 +1591,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             skip_spoof=args.skip_spoof,
             skip_keybox=args.skip_keybox,
             skip_install_bypass=args.skip_install_bypass,
+            skip_app_hide=args.skip_app_hide,
         )
         summaries.append(fw_summary)
         LOG.info(
@@ -1487,6 +1614,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             skip_spoof=args.skip_spoof,
             skip_keybox=args.skip_keybox,
             skip_install_bypass=args.skip_install_bypass,
+            skip_app_hide=args.skip_app_hide,
         )
         summaries.append(svc_summary)
         LOG.info(

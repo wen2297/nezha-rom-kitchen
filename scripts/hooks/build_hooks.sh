@@ -69,9 +69,13 @@ mkdir -p "$(dirname "${AT_STUB}")"
 cat > "${AT_STUB}" << 'EOF'
 package android.app;
 
+import android.content.Context;
+
 public final class ActivityThread {
     public static String currentPackageName() { return null; }
     public static Application currentApplication() { return null; }
+    public static ActivityThread currentActivityThread() { return null; }
+    public Context getSystemContext() { return null; }
 }
 EOF
 
@@ -83,7 +87,7 @@ else
     javac --release 11 -d "${STUB_CLASSES_DIR}" "${STUB_SRC}" "${AT_STUB}"
 fi
 
-echo "[build_hooks] Compiling NezhaHooks, NezhaPropsUtils, NezhaKeybox*..."
+echo "[build_hooks] Compiling NezhaHooks, NezhaPropsUtils, NezhaHideUtils, NezhaKeybox*..."
 CP="${STUB_CLASSES_DIR}"
 if [[ -n "${ANDROID_JAR}" ]]; then
     CP="${CP}:${ANDROID_JAR}"
@@ -91,6 +95,7 @@ fi
 javac --release 11 -cp "${CP}" -d "${CLASSES_DIR}" \
     "${SCRIPT_DIR}/NezhaHooks.java" \
     "${SCRIPT_DIR}/NezhaPropsUtils.java" \
+    "${SCRIPT_DIR}/NezhaHideUtils.java" \
     "${SCRIPT_DIR}/NezhaKeyboxChainGenerator.java" \
     "${SCRIPT_DIR}/NezhaKeyboxProvider.java"
 

@@ -352,6 +352,9 @@ def test_compiled_nezha_hooks_dex_is_valid():
         b"persist.sys.nezha.screenshot_mode",
         b"persist.sys.nezha.freeform_unlimited",
         b"persist.sys.nezha.force_high_blur",
+        b"Lcom/nezha/util/NezhaHideUtils;",
+        b"shouldFilterApplication",
+        b"persist.sys.nezha.hide_apps_enable",
     ):
         assert symbol in raw, f"Missing expected symbol in nezha_hooks.dex: {symbol!r}"
 
@@ -359,7 +362,7 @@ def test_compiled_nezha_hooks_dex_is_valid():
     dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
     if dexdump.is_file():
         out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
-        assert "class_defs_size     : 5" in out
+        assert "class_defs_size     : 7" in out
         full = subprocess.check_output([str(dexdump), str(dex_path)], text=True)
         assert "Class descriptor  : 'Landroid/os/SystemProperties;'" not in full
         assert "Class descriptor  : 'Landroid/app/ActivityThread;'" not in full
@@ -506,14 +509,16 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "TargetListActivity" in manifest_txt
     assert "SpoofManagerActivity" in manifest_txt
     assert "ArtOptimizerActivity" in manifest_txt
-    assert manifest_txt.count("<service") == 6, "Must not add any extra resident <service> for ART/Animation"
+    assert "FastLaunchActivity" in manifest_txt
+    assert "HiddenAppsActivity" in manifest_txt
+    assert manifest_txt.count("<service") == 6, "Must not add any extra resident <service> for ART/Animation/FastLaunch/Hide"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
-        assert "versionName='2.2.0'" in badging
+        assert "versionName='2.3.0'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -2371,8 +2376,456 @@ def test_art_optimizer_and_animation_native_implementation():
 
     main_act = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
     assert "ArtOptimizerActivity.class" in main_act
+    assert "FastLaunchActivity.class" in main_act
+    assert "HiddenAppsActivity.class" in main_act
     assert "NezhaProps.PROP_FORCE_HIGH_BLUR" in main_act
-    assert "NezhaControl v2.2" in main_act
+    assert "NezhaControl v2.3" in main_act
+
+
+def test_manifest_covers_all_activities_and_intent_targets():
+    import re
+
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    app_src_dir = REPO_ROOT / "app" / "src"
+
+    # 1. Every *Activity.java class under app/src must be declared in AndroidManifest.xml
+    activity_classes = sorted(p.stem for p in app_src_dir.rglob("*Activity.java"))
+    assert len(activity_classes) >= 9, f"Expected all Control activities, got: {activity_classes}"
+
+    # 2. Every Intent(..., XxxActivity.class) target referenced anywhere in app/src must be declared
+    referenced_targets = set(activity_classes)
+    for java_file in app_src_dir.rglob("*.java"):
+        txt = java_file.read_text(encoding="utf-8")
+        for m in re.finditer(r"\b([A-Za-z0-9_]+Activity)\.class\b", txt):
+            referenced_targets.add(m.group(1))
+
+    for act in sorted(referenced_targets):
+        assert f'android:name=".{act}"' in manifest_txt or f'android:name="com.nezha.control.{act}"' in manifest_txt, (
+            f"Activity '{act}' missing from app/AndroidManifest.xml (causes ActivityNotFoundException!)"
+        )
+
+    # 3. Verify compiled NezhaControl.apk binary AndroidManifest also declares every single Activity
+    aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
+    apk_path = REPO_ROOT / "extras" / "apks" / "NezhaControl.apk"
+    if aapt2.is_file() and apk_path.is_file():
+        xmltree = subprocess.check_output(
+            [str(aapt2), "dump", "xmltree", str(apk_path), "--file", "AndroidManifest.xml"],
+            text=True,
+        )
+        for act in sorted(referenced_targets):
+            assert f'"{act}"' in xmltree or f'".{act}"' in xmltree, (
+                f"Activity '{act}' missing inside compiled NezhaControl.apk AndroidManifest.xml!"
+            )
+
+
+def test_art_optimizer_dumpsys_empty_section_boundary(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    # Lightweight pure-Java Android SDK stubs so javac+java run on desktop JVM without android.jar Stub! traps
+    for rel, code in (
+        ("android/content/ContentResolver.java", "package android.content; public class ContentResolver {}"),
+        ("android/content/Context.java", "package android.content; public class Context { public ContentResolver getContentResolver() { return null; } public android.content.pm.PackageManager getPackageManager() { return null; } }"),
+        ("android/content/pm/ApplicationInfo.java", "package android.content.pm; public class ApplicationInfo { public static final int FLAG_SYSTEM = 1; public String packageName; public int flags; }"),
+        ("android/content/pm/PackageManager.java", "package android.content.pm; import java.util.*; public class PackageManager { public static final int GET_META_DATA = 128; public List<ApplicationInfo> getInstalledApplications(int f) { return Collections.emptyList(); } public CharSequence getApplicationLabel(ApplicationInfo ai) { return ai.packageName; } }"),
+        ("android/provider/Settings.java", "package android.provider; import android.content.ContentResolver; public final class Settings { public static final class System { public static String getString(ContentResolver c, String k) { return null; } } public static final class Secure { public static String getString(ContentResolver c, String k) { return null; } } public static final class Global { public static String getString(ContentResolver c, String k) { return null; } } }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestArtParser.java"
+    harness.write_text(
+        """
+import com.nezha.control.ArtOptimizerHelper;
+
+public class TestArtParser {
+    public static void main(String[] args) {
+        String dumpsys = String.join("\\n",
+            "Dexopt state:",
+            "  [com.miui.home]",
+            "  [com.miui.mediaeditor]",
+            "    path: /product/priv-app/MiuiMediaEditor/MiuiMediaEditor.apk",
+            "      arm64: [status=speed-profile] [reason=bg-dexopt] [primary-abi]",
+            "        [location is /data/dalvik-cache/arm64/MiuiMediaEditor.odex]",
+            "  [com.android.systemui]",
+            "    path: /system_ext/priv-app/MiuiSystemUI/MiuiSystemUI.apk",
+            "      arm64: [status=speed] [reason=install]",
+            "  [com.android.settings]",
+            "    path: /system_ext/priv-app/Settings/Settings.apk",
+            "      [location is /system_ext/priv-app/Settings/oat/arm64/Settings.odex]"
+        );
+
+        ArtOptimizerHelper.CoreArtStatus home =
+            ArtOptimizerHelper.parseDumpsysDexoptForPackage(dumpsys, "com.miui.home", "HyperOS 桌面");
+        if (!ArtOptimizerHelper.STATUS_NO_RECORD.equals(home.compilerFilter)) {
+            throw new AssertionError("Empty [com.miui.home] leaked into next pkg! got=" + home.compilerFilter);
+        }
+
+        ArtOptimizerHelper.CoreArtStatus media =
+            ArtOptimizerHelper.parseDumpsysDexoptForPackage(dumpsys, "com.miui.mediaeditor", "相簿編輯");
+        if (!"speed-profile".equals(media.compilerFilter) || !"bg-dexopt".equals(media.reason)) {
+            throw new AssertionError("Unexpected mediaeditor status=" + media.compilerFilter + " reason=" + media.reason);
+        }
+
+        ArtOptimizerHelper.CoreArtStatus sysui =
+            ArtOptimizerHelper.parseDumpsysDexoptForPackage(dumpsys, "com.android.systemui", "系統介面");
+        if (!"speed".equals(sysui.compilerFilter)) {
+            throw new AssertionError("Unexpected systemui status=" + sysui.compilerFilter);
+        }
+
+        ArtOptimizerHelper.CoreArtStatus settings =
+            ArtOptimizerHelper.parseDumpsysDexoptForPackage(dumpsys, "com.android.settings", "系統設定");
+        if (!ArtOptimizerHelper.STATUS_NO_RECORD.equals(settings.compilerFilter)) {
+            throw new AssertionError("Settings with only [location is ...] must show NO_RECORD, got=" + settings.compilerFilter);
+        }
+
+        System.out.println("ART_PARSER_BOUNDARY_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    subprocess.check_call([
+        "javac", "--release", "11",
+        "-d", str(cls_dir),
+        str(src_dir / "android" / "content" / "ContentResolver.java"),
+        str(src_dir / "android" / "content" / "Context.java"),
+        str(src_dir / "android" / "content" / "pm" / "ApplicationInfo.java"),
+        str(src_dir / "android" / "content" / "pm" / "PackageManager.java"),
+        str(src_dir / "android" / "provider" / "Settings.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "NezhaProps.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "PrivilegedHelper.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ArtOptimizerHelper.java"),
+        str(harness),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestArtParser"], text=True)
+    assert "ART_PARSER_BOUNDARY_OK" in out
+
+    # Confirm ArtOptimizerActivity & FastLaunchActivity & HiddenAppsActivity route UI updates via runOnUiThread
+    for act_name in ("ArtOptimizerActivity.java", "FastLaunchActivity.java", "HiddenAppsActivity.java"):
+        act_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / act_name).read_text(encoding="utf-8")
+        assert "runOnUiThread(" in act_txt, f"{act_name} must enforce runOnUiThread for background callbacks"
+
+
+def test_nezha_hide_utils_filtering_and_safety_rules(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/os/SystemProperties.java", """package android.os;
+import java.util.*;
+public final class SystemProperties {
+    public static final Map<String, String> MAP = new HashMap<>();
+    public static String get(String k, String def) { return MAP.getOrDefault(k, def); }
+    public static String get(String k) { return MAP.getOrDefault(k, ""); }
+}"""),
+        ("android/content/ContentResolver.java", "package android.content; public class ContentResolver {}"),
+        ("android/content/Context.java", """package android.content;
+public class Context {
+    private final ContentResolver cr = new ContentResolver();
+    public ContentResolver getContentResolver() { return cr; }
+}"""),
+        ("android/app/Application.java", "package android.app; public class Application extends android.content.Context {}"),
+        ("android/app/ActivityThread.java", """package android.app;
+public final class ActivityThread {
+    public static final Application APP = new Application();
+    public static Application currentApplication() { return APP; }
+    public static ActivityThread currentActivityThread() { return new ActivityThread(); }
+    public android.content.Context getSystemContext() { return APP; }
+}"""),
+        ("android/provider/Settings.java", """package android.provider;
+import android.content.ContentResolver;
+import java.util.*;
+public final class Settings {
+    public static final class Secure {
+        public static final Map<String, String> DATA = new HashMap<>();
+        public static String getString(ContentResolver cr, String k) { return DATA.get(k); }
+    }
+}"""),
+        ("org/json/JSONArray.java", """package org.json;
+import java.util.*;
+public class JSONArray {
+    final List<String> items = new ArrayList<>();
+    public JSONArray(List<String> list) { items.addAll(list); }
+    public int length() { return items.size(); }
+    public String optString(int idx, String def) { return (idx >= 0 && idx < items.size()) ? items.get(idx) : def; }
+}"""),
+        ("org/json/JSONObject.java", r"""package org.json;
+import java.util.*;
+import java.util.regex.*;
+public class JSONObject {
+    private final List<String> hidden = new ArrayList<>();
+    private final Map<String, Boolean> bools = new HashMap<>();
+    public JSONObject(String raw) {
+        Matcher mArr = Pattern.compile("\"hidden_pkgs\"\\s*:\\s*\\[(.*?)\\]").matcher(raw);
+        if (mArr.find()) {
+            Matcher ms = Pattern.compile("\"([^\"]+)\"").matcher(mArr.group(1));
+            while (ms.find()) hidden.add(ms.group(1));
+        }
+        Matcher mb = Pattern.compile("\"([a-z_]+)\"\\s*:\\s*(true|false)").matcher(raw);
+        while (mb.find()) bools.put(mb.group(1), Boolean.parseBoolean(mb.group(2)));
+    }
+    public JSONArray optJSONArray(String k) { return "hidden_pkgs".equals(k) ? new JSONArray(hidden) : null; }
+    public boolean optBoolean(String k, boolean def) { return bools.containsKey(k) ? bools.get(k) : def; }
+}"""),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestNezhaHide.java"
+    harness.write_text(
+        """
+import android.os.SystemProperties;
+import android.provider.Settings;
+import com.nezha.util.NezhaHideUtils;
+import java.nio.charset.StandardCharsets;
+import java.util.*;
+
+public class TestNezhaHide {
+    public static final class FakePkgSetting {
+        private final String pkg;
+        private final int appId;
+        private final boolean sys;
+        public FakePkgSetting(String pkg, int appId, boolean sys) {
+            this.pkg = pkg; this.appId = appId; this.sys = sys;
+        }
+        public String getPackageName() { return pkg; }
+        public int getAppId() { return appId; }
+        public boolean isSystem() { return sys; }
+    }
+
+    public static final class FakeSharedUser {
+        private final List<FakePkgSetting> states;
+        public FakeSharedUser(FakePkgSetting... items) { this.states = Arrays.asList(items); }
+        public List<FakePkgSetting> getPackageStates() { return states; }
+    }
+
+    private static void mustEq(String name, boolean actual, boolean expected) {
+        if (actual != expected) {
+            throw new AssertionError("Scenario failed [" + name + "]: expected=" + expected + " actual=" + actual);
+        }
+    }
+
+    public static void main(String[] args) {
+        String rawJson = "{"
+            + "\\"hidden_pkgs\\":[\\"com.secret.wallet\\",\\"com.android.settings\\",\\"com.android.vending\\",\\"com.nezha.control\\"],"
+            + "\\"hide_from_play_store\\":true,"
+            + "\\"hide_from_launcher\\":true,"
+            + "\\"hide_from_system_apps\\":true,"
+            + "\\"hide_from_third_party\\":true,"
+            + "\\"hide_from_gms\\":false"
+            + "}";
+        String b64 = Base64.getEncoder().encodeToString(rawJson.getBytes(StandardCharsets.UTF_8));
+        Settings.Secure.DATA.put(NezhaHideUtils.SECURE_KEY_HIDE_CONFIG, b64);
+        SystemProperties.MAP.put(NezhaHideUtils.PROP_HIDE_APPS_ENABLE, "1");
+        SystemProperties.MAP.put(NezhaHideUtils.PROP_HIDE_APPS_VER, "101");
+
+        FakePkgSetting secretTarget = new FakePkgSetting("com.secret.wallet", 10250, false);
+        FakePkgSetting coreSettings = new FakePkgSetting("com.android.settings", 1000, true);
+        FakePkgSetting normalOther = new FakePkgSetting("com.normal.calc", 10251, false);
+
+        // 1. Root (UID 0) ALWAYS allowed
+        mustEq("root", NezhaHideUtils.shouldFilterApplication(0, null, secretTarget, 0), false);
+
+        // 2. System UID 1000 + null ALWAYS allowed
+        mustEq("sys1000_null", NezhaHideUtils.shouldFilterApplication(1000, null, secretTarget, 0), false);
+
+        // 3. System UID 1000 + android / SharedUserSetting containing settings ALWAYS allowed
+        FakeSharedUser sysShared = new FakeSharedUser(
+            new FakePkgSetting("android", 1000, true),
+            new FakePkgSetting("com.android.settings", 1000, true)
+        );
+        mustEq("sys1000_shared", NezhaHideUtils.shouldFilterApplication(1000, sysShared, secretTarget, 0), false);
+        mustEq("systemui", NezhaHideUtils.shouldFilterApplication(10045, new FakePkgSetting("com.android.systemui", 10045, true), secretTarget, 0), false);
+        mustEq("perm_ctrl", NezhaHideUtils.shouldFilterApplication(10046, new FakePkgSetting("com.google.android.permissioncontroller", 10046, true), secretTarget, 0), false);
+        mustEq("pkg_inst", NezhaHideUtils.shouldFilterApplication(10047, new FakePkgSetting("com.google.android.packageinstaller", 10047, true), secretTarget, 0), false);
+
+        // 4. Self-query ALWAYS allowed (same appId or multi-user 10_10250)
+        mustEq("self", NezhaHideUtils.shouldFilterApplication(1010250, secretTarget, secretTarget, 10), false);
+
+        // 5. NezhaControl ALWAYS allowed (direct launch inside hidden space)
+        mustEq("nezha_control", NezhaHideUtils.shouldFilterApplication(10120, new FakePkgSetting("com.nezha.control", 10120, true), secretTarget, 0), false);
+
+        // 6. Play Store filtered when hide_from_play_store=true
+        mustEq("play_store", NezhaHideUtils.shouldFilterApplication(10130, new FakePkgSetting("com.android.vending", 10130, true), secretTarget, 0), true);
+
+        // 7. Launchers filtered when hide_from_launcher=true
+        mustEq("miui_home", NezhaHideUtils.shouldFilterApplication(10131, new FakePkgSetting("com.miui.home", 10131, true), secretTarget, 0), true);
+        mustEq("global_launcher", NezhaHideUtils.shouldFilterApplication(10132, new FakePkgSetting("com.mi.android.globallauncher", 10132, true), secretTarget, 0), true);
+
+        // 8. System scanner & Xiaomi preinstalled system apps filtered when hide_from_system_apps=true
+        mustEq("mipicks", NezhaHideUtils.shouldFilterApplication(10140, new FakePkgSetting("com.xiaomi.mipicks", 10140, true), secretTarget, 0), true);
+        mustEq("sec_center_sysuid", NezhaHideUtils.shouldFilterApplication(1000, new FakePkgSetting("com.miui.securitycenter", 1000, true), secretTarget, 0), true);
+
+        // 9. Third-party app filtered when hide_from_third_party=true
+        mustEq("third_party", NezhaHideUtils.shouldFilterApplication(10299, new FakePkgSetting("com.bank.detector", 10299, false), secretTarget, 0), true);
+
+        // 10. GMS default false (allowed), then true when hide_from_gms enabled
+        FakePkgSetting gmsCaller = new FakePkgSetting("com.google.android.gms", 10150, true);
+        mustEq("gms_default_off", NezhaHideUtils.shouldFilterApplication(10150, gmsCaller, secretTarget, 0), false);
+
+        // 11. isolatedProcess null callingSetting -> NEVER NPE, NEVER filtered
+        mustEq("isolated_null", NezhaHideUtils.shouldFilterApplication(99015, null, secretTarget, 0), false);
+
+        // 12. Protected targets (com.android.settings even if forcibly put into JSON) NEVER hidden; unrelated apps NEVER hidden
+        mustEq("protected_target", NezhaHideUtils.shouldFilterApplication(10299, new FakePkgSetting("com.bank.detector", 10299, false), coreSettings, 0), false);
+        mustEq("non_hidden_target", NezhaHideUtils.shouldFilterApplication(10299, new FakePkgSetting("com.bank.detector", 10299, false), normalOther, 0), false);
+
+        // 13. Toggle hide_from_gms=true & update hide_apps_ver cache invalidation without reboot
+        String gmsOnJson = "{"
+            + "\\"hidden_pkgs\\":[\\"com.secret.wallet\\"],"
+            + "\\"hide_from_play_store\\":true,"
+            + "\\"hide_from_launcher\\":true,"
+            + "\\"hide_from_system_apps\\":true,"
+            + "\\"hide_from_third_party\\":true,"
+            + "\\"hide_from_gms\\":true"
+            + "}";
+        Settings.Secure.DATA.put(NezhaHideUtils.SECURE_KEY_HIDE_CONFIG, Base64.getEncoder().encodeToString(gmsOnJson.getBytes(StandardCharsets.UTF_8)));
+        SystemProperties.MAP.put(NezhaHideUtils.PROP_HIDE_APPS_VER, "102");
+        mustEq("gms_enabled", NezhaHideUtils.shouldFilterApplication(10150, gmsCaller, secretTarget, 0), true);
+
+        // 14. Master disable persist.sys.nezha.hide_apps_enable=0 -> passes everything through
+        SystemProperties.MAP.put(NezhaHideUtils.PROP_HIDE_APPS_ENABLE, "0");
+        mustEq("master_off", NezhaHideUtils.shouldFilterApplication(10130, new FakePkgSetting("com.android.vending", 10130, true), secretTarget, 0), false);
+
+        System.out.println("NEZHA_HIDE_UTILS_ALL_14_CASES_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11",
+        "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaHideUtils.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestNezhaHide"], text=True)
+    assert "NEZHA_HIDE_UTILS_ALL_14_CASES_OK" in out
+
+
+def test_apps_filter_base_smali_hook_and_skip_flag(tmp_path: Path):
+    # Test both 5-arg high-.locals (14 -> uses move/from16 to avoid 4-bit register limit) and 4-arg variant
+    af_5arg = """\
+.class public abstract Lcom/android/server/pm/AppsFilterBase;
+.super Ljava/lang/Object;
+
+.method public shouldFilterApplication(Lcom/android/server/pm/snapshot/PackageDataSnapshot;ILjava/lang/Object;Lcom/android/server/pm/pkg/PackageStateInternal;I)Z
+    .locals 14
+    .param p1, "snapshot"    # Lcom/android/server/pm/snapshot/PackageDataSnapshot;
+    .param p2, "callingUid"    # I
+    .param p3, "callingSetting"    # Ljava/lang/Object;
+    .param p4, "targetPkgSetting"    # Lcom/android/server/pm/pkg/PackageStateInternal;
+    .param p5, "userId"    # I
+
+    const/4 v0, 0x0
+    return v0
+.end method
+"""
+    patched, applied, skipped = pf.patch_apps_filter_smali(af_5arg)
+    assert len(applied) == 1
+    assert skipped == []
+    assert "move/from16 v0, p2" in patched
+    assert "move-object/from16 v1, p3" in patched
+    assert "move-object/from16 v2, p4" in patched
+    assert "move/from16 v3, p5" in patched
+    assert "Lcom/nezha/util/NezhaHideUtils;->shouldFilterApplication(ILjava/lang/Object;Ljava/lang/Object;I)Z" in patched
+
+    # Idempotency check
+    patched2, applied2, skipped2 = pf.patch_apps_filter_smali(patched)
+    assert patched2 == patched
+    assert applied2 == []
+    assert len(skipped2) == 1
+
+    # Assemble real smali using smali-3.0.10.jar (clamped -a 34 -> valid DEX v040) when jar exists
+    smali_jar = REPO_ROOT / "tools" / "smali.jar"
+    if smali_jar.is_file():
+        s_dir = tmp_path / "smali" / "com" / "android" / "server" / "pm"
+        s_dir.mkdir(parents=True)
+        (s_dir / "AppsFilterBase.smali").write_text(patched, encoding="utf-8")
+        out_dex = tmp_path / "apps_filter_test.dex"
+        subprocess.check_call([
+            "java", "-jar", str(smali_jar), "a", "-a", "34", "-o", str(out_dex), str(tmp_path / "smali")
+        ])
+        pf.verify_dex_header(out_dex.read_bytes(), "apps_filter_test.dex")
+
+    # 4-arg variant
+    af_4arg = """\
+.class public Lcom/android/server/pm/AppsFilterCustom;
+.super Ljava/lang/Object;
+
+.method public shouldFilterApplication(ILjava/lang/Object;Lcom/android/server/pm/pkg/PackageStateInternal;I)Z
+    .locals 2
+    const/4 v0, 0x0
+    return v0
+.end method
+"""
+    p4, a4, _ = pf.patch_apps_filter_smali(af_4arg)
+    assert len(a4) == 1
+    assert "move/from16 v0, p1" in p4 and "move/from16 v3, p4" in p4
+
+    # Verify --skip-app-hide on _apply_smali_dir_patches & build_rom.sh --dry-run
+    s_root = tmp_path / "af_skip"
+    pm_dir = s_root / "com" / "android" / "server" / "pm"
+    pm_dir.mkdir(parents=True)
+    (pm_dir / "AppsFilterBase.smali").write_text(af_5arg, encoding="utf-8")
+    res_skip = pf._apply_smali_dir_patches(s_root, "services", skip_app_hide=True)
+    assert res_skip == []
+    assert "NezhaHideUtils" not in (pm_dir / "AppsFilterBase.smali").read_text(encoding="utf-8")
+
+    dummy_rom = tmp_path / "dummy_rom"
+    dummy_rom.mkdir()
+    dry = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_rom), "--skip-app-hide", "--dry-run"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "App Hide Hook   : SKIPPED" in dry.stdout
+
+    help_out = subprocess.check_output([sys.executable, str(REPO_ROOT / "scripts" / "patch_framework.py"), "--help"], text=True)
+    assert "--skip-app-hide" in help_out
+
+
+def test_fast_launch_game_boost_and_bg_apps_limit():
+    import verify_rom_package as vrp
+
+    prop_text = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    assert "ro.sys.fw.bg_apps_limit=60" in prop_text
+    assert "persist.sys.nezha.hide_apps_enable=1" in prop_text
+    assert prop_text.count("ro.sys.fw.bg_apps_limit=") == 1
+    assert vrp.verify_build_prop_content(prop_text, "config/build_tweaks.prop", strict_tweaks_file=True) == []
+
+    fast_helper = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "FastLaunchHelper.java").read_text(encoding="utf-8")
+    for tok in (
+        "max_cached_processes",
+        "dumpsys deviceidle whitelist +",
+        "RUN_IN_BACKGROUND",
+        "RUN_ANY_IN_BACKGROUND",
+        "read_ahead_kb",
+        "/data/adb/modules/nezha_tuner",
+        "pm compile -m ",
+    ):
+        assert tok in fast_helper, f"FastLaunchHelper.java missing {tok}"
+
+    hide_helper = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "HiddenAppsHelper.java").read_text(encoding="utf-8")
+    assert "FLAG_SYSTEM" in hide_helper
+    assert "FLAG_UPDATED_SYSTEM_APP" in hide_helper
+    assert "isProtectedTarget" in hide_helper
+    assert "Settings.Secure" in hide_helper or "putSetting(ctx, \"secure\"" in hide_helper
+
+    receiver = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "BatteryWatchdogReceiver.java").read_text(encoding="utf-8")
+    assert "FastLaunchHelper.applySavedConfigOnBoot" in receiver
+
+    main_act = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "mAnimCollapseBody.setVisibility(View.GONE)" in main_act
+    assert "原廠均衡 1.0x" in main_act
+
 
 
 

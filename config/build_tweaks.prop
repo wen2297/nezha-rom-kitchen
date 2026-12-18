@@ -24,6 +24,7 @@ persist.sys.nezha.ss_list_cnt=0
 persist.sys.nezha.freeform_unlimited=0
 persist.sys.nezha.force_high_blur=0
 persist.sys.nezha.charge_limit=0
+persist.sys.nezha.hide_apps_enable=1
 
 # --- HyperOS 顯示微調 ---
 ro.surface_flinger.use_content_detection_for_refresh_rate=true
@@ -52,3 +53,6 @@ dalvik.vm.usap_pool_enabled=true
 dalvik.vm.usap_pool_size_max=3
 dalvik.vm.usap_pool_size_min=1
 dalvik.vm.usap_refill_threshold=1
+
+# --- 旗艦記憶體背景熱啟動留存（減少日常 App 反覆冷啟動）---
+ro.sys.fw.bg_apps_limit=60

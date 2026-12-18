@@ -29,6 +29,12 @@ public final class NezhaProps {
     public static final String PROP_BYPASS_CHARGE = "persist.sys.nezha.bypass_charge";
     public static final String PROP_CHARGE_LIMIT = "persist.sys.nezha.charge_limit";
     public static final String PROP_ANIM_BOOT_APPLY = "persist.sys.nezha.anim_boot_apply";
+    public static final String PROP_HIDE_APPS_ENABLE = "persist.sys.nezha.hide_apps_enable";
+    public static final String PROP_HIDE_APPS_VER = "persist.sys.nezha.hide_apps_ver";
+    public static final String PROP_HIDE_SPACE_LOCK = "persist.sys.nezha.hide_space_lock";
+    public static final String PROP_MAX_CACHED_PROCS = "persist.sys.nezha.max_cached_procs";
+    public static final String PROP_UFS_READ_AHEAD = "persist.sys.nezha.ufs_read_ahead";
+    public static final String PROP_FAST_BOOT_APPLY = "persist.sys.nezha.fast_boot_apply";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;

@@ -249,8 +249,16 @@ public class ArtOptimizerActivity extends Activity {
         mAbortBtn.setEnabled(busy);
     }
 
+    private void runUi(Runnable action) {
+        runOnUiThread(() -> {
+            if (!isFinishing() && !isDestroyed()) {
+                action.run();
+            }
+        });
+    }
+
     private void appendLogLine(String line) {
-        mMainHandler.post(() -> {
+        runUi(() -> {
             mLogTv.append(line + "\n");
             mLogScroll.post(() -> mLogScroll.fullScroll(ScrollView.FOCUS_DOWN));
         });
@@ -262,7 +270,7 @@ public class ArtOptimizerActivity extends Activity {
         mExecutor.execute(() -> {
             boolean rootOk = PrivilegedHelper.isRootAvailable();
             if (!rootOk) {
-                mMainHandler.post(() -> mCoreStatusTv.setText("⚠ 尚未取得 KernelSU Root 授權，無法讀取 pm art dump。"));
+                runUi(() -> mCoreStatusTv.setText("⚠ 尚未取得 KernelSU Root 授權，無法讀取 dumpsys package dexopt。"));
                 return;
             }
             List<ArtOptimizerHelper.CoreArtStatus> statuses = ArtOptimizerHelper.inspectCoreArtStatus();
@@ -277,7 +285,7 @@ public class ArtOptimizerActivity extends Activity {
                 sb.append("  (").append(st.source).append(')');
                 if (i + 1 < statuses.size()) sb.append('\n');
             }
-            mMainHandler.post(() -> mCoreStatusTv.setText(sb.toString()));
+            runUi(() -> mCoreStatusTv.setText(sb.toString()));
         });
     }
 
@@ -288,7 +296,7 @@ public class ArtOptimizerActivity extends Activity {
         mProgressStepTv.setText("狀態：檢查 Root 權限並準備 ART 編譯...");
         mExecutor.execute(() -> {
             if (!PrivilegedHelper.isRootAvailable()) {
-                mMainHandler.post(() -> {
+                runUi(() -> {
                     mProgressStepTv.setText("狀態：失敗（需先授權 KernelSU Root）");
                     setBusyUi(false);
                     Toast.makeText(this, "請先授權 NezhaControl Root 權限", Toast.LENGTH_LONG).show();
@@ -300,7 +308,7 @@ public class ArtOptimizerActivity extends Activity {
                     new ArtOptimizerHelper.ProgressListener() {
                         @Override
                         public void onStep(String stageTitle) {
-                            mMainHandler.post(() -> mProgressStepTv.setText("進行中：" + stageTitle));
+                            runUi(() -> mProgressStepTv.setText("進行中：" + stageTitle));
                         }
 
                         @Override
@@ -309,7 +317,7 @@ public class ArtOptimizerActivity extends Activity {
                         }
                     }
             );
-            mMainHandler.post(() -> {
+            runUi(() -> {
                 setBusyUi(false);
                 mProgressStepTv.setText("狀態：" + res.summary);
                 Toast.makeText(this, res.summary, Toast.LENGTH_LONG).show();
@@ -331,7 +339,7 @@ public class ArtOptimizerActivity extends Activity {
         Toast.makeText(this, "正在載入已安裝 App 清單...", Toast.LENGTH_SHORT).show();
         mExecutor.execute(() -> {
             List<ArtOptimizerHelper.InstalledAppItem> all = ArtOptimizerHelper.listInstalledApps(this);
-            mMainHandler.post(() -> presentAppPickerDialog(all));
+            runUi(() -> presentAppPickerDialog(all));
         });
     }
 
@@ -417,7 +425,7 @@ public class ArtOptimizerActivity extends Activity {
         final String mode = mSelectedMode;
         mExecutor.execute(() -> {
             if (!PrivilegedHelper.isRootAvailable()) {
-                mMainHandler.post(() -> {
+                runUi(() -> {
                     mProgressStepTv.setText("狀態：失敗（需先授權 KernelSU Root）");
                     setBusyUi(false);
                     Toast.makeText(this, "請先授權 NezhaControl Root 權限", Toast.LENGTH_LONG).show();
@@ -431,7 +439,7 @@ public class ArtOptimizerActivity extends Activity {
                     new ArtOptimizerHelper.ProgressListener() {
                         @Override
                         public void onStep(String stageTitle) {
-                            mMainHandler.post(() -> mProgressStepTv.setText("進行中：" + stageTitle));
+                            runUi(() -> mProgressStepTv.setText("進行中：" + stageTitle));
                         }
 
                         @Override
@@ -440,7 +448,7 @@ public class ArtOptimizerActivity extends Activity {
                         }
                     }
             );
-            mMainHandler.post(() -> {
+            runUi(() -> {
                 setBusyUi(false);
                 mProgressStepTv.setText("狀態：" + res.summary);
                 Toast.makeText(this, res.summary, Toast.LENGTH_LONG).show();

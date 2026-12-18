@@ -43,6 +43,8 @@ public final class ArtOptimizerHelper {
             "系統設定"
     };
 
+    public static final String STATUS_NO_RECORD = "未編譯／原廠預載 (無快取紀錄)";
+
     private static final Pattern SAFE_PKG_PATTERN = Pattern.compile("^[a-zA-Z0-9._]+$");
     private static final Pattern STATUS_PATTERN = Pattern.compile("(?:\\[|\\b)(?:status|compiler-filter)=([a-zA-Z0-9_-]+)");
     private static final Pattern REASON_PATTERN = Pattern.compile("(?:\\[|\\b)reason=([a-zA-Z0-9_.-]+)");
@@ -151,37 +153,39 @@ public final class ArtOptimizerHelper {
 
     /**
      * Inspect current ART compilation filters for core UI packages on manual request.
-     * Uses `pm art dump <pkg>` first, falling back to `dumpsys package dexopt`.
+     * Android 17 HyperOS 4 fix: prioritize `dumpsys package dexopt` with strict
+     * package-header boundary slicing (never crosses into the next `[other.pkg]`),
+     * falling back to `pm art dump <pkg>` only when needed.
      */
     public static List<CoreArtStatus> inspectCoreArtStatus() {
         List<CoreArtStatus> list = new ArrayList<>();
-        String cachedDumpsys = null;
+        PrivilegedHelper.ExecResult dsRes = PrivilegedHelper.execRoot(
+                "dumpsys package dexopt 2>/dev/null"
+        );
+        String dumpsysOut = dsRes.stdout != null ? dsRes.stdout : "";
 
         for (int i = 0; i < CORE_PACKAGES.length; i++) {
             String pkg = CORE_PACKAGES[i];
             String label = CORE_LABELS[i];
-            String dumpText = "";
-            String source = "pm art dump";
+            CoreArtStatus parsed = parseDumpsysDexoptForPackage(dumpsysOut, pkg, label);
 
-            PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
-                    "pm art dump " + PrivilegedHelper.shellQuote(pkg) + " 2>/dev/null"
-            );
-            if (res.ok && !res.stdout.trim().isEmpty()) {
-                String section = extractPackageSection(res.stdout, pkg);
-                dumpText = section.isEmpty() ? res.stdout : section;
-            }
-
-            CoreArtStatus parsed = parseStatusBlock(pkg, label, dumpText, source);
-            if ("unknown".equals(parsed.compilerFilter)) {
-                if (cachedDumpsys == null) {
-                    PrivilegedHelper.ExecResult dsRes = PrivilegedHelper.execRoot(
-                            "dumpsys package dexopt 2>/dev/null"
-                    );
-                    cachedDumpsys = dsRes.stdout != null ? dsRes.stdout : "";
-                }
-                String section = extractPackageSection(cachedDumpsys, pkg);
-                if (!section.isEmpty()) {
-                    parsed = parseStatusBlock(pkg, label, section, "dumpsys package dexopt");
+            if (STATUS_NO_RECORD.equals(parsed.compilerFilter)) {
+                PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+                        "pm art dump " + PrivilegedHelper.shellQuote(pkg) + " 2>/dev/null"
+                );
+                if (res.ok && res.stdout != null && !res.stdout.trim().isEmpty()) {
+                    String section = extractPackageSection(res.stdout, pkg);
+                    if (!section.isEmpty()) {
+                        CoreArtStatus pmParsed = parseStatusBlock(pkg, label, section, "pm art dump");
+                        if (!"unknown".equals(pmParsed.compilerFilter) && !STATUS_NO_RECORD.equals(pmParsed.compilerFilter)) {
+                            parsed = pmParsed;
+                        }
+                    } else if (!containsAnyPackageHeader(res.stdout)) {
+                        CoreArtStatus pmParsed = parseStatusBlock(pkg, label, res.stdout, "pm art dump");
+                        if (!"unknown".equals(pmParsed.compilerFilter) && !STATUS_NO_RECORD.equals(pmParsed.compilerFilter)) {
+                            parsed = pmParsed;
+                        }
+                    }
                 }
             }
             list.add(parsed);
@@ -189,26 +193,77 @@ public final class ArtOptimizerHelper {
         return list;
     }
 
+    /**
+     * Pure JVM-testable parser for `dumpsys package dexopt` output.
+     */
+    public static CoreArtStatus parseDumpsysDexoptForPackage(String dumpsysText, String pkg, String label) {
+        String section = extractPackageSection(dumpsysText, pkg);
+        if (section.isEmpty()) {
+            return new CoreArtStatus(pkg, label, STATUS_NO_RECORD, "-", "dumpsys package dexopt");
+        }
+        CoreArtStatus parsed = parseStatusBlock(pkg, label, section, "dumpsys package dexopt");
+        if ("unknown".equals(parsed.compilerFilter)) {
+            return new CoreArtStatus(pkg, label, STATUS_NO_RECORD, "-", "dumpsys package dexopt");
+        }
+        return parsed;
+    }
+
+    static boolean isPackageHeaderLine(String trimmed) {
+        if (trimmed == null || trimmed.length() < 3) return false;
+        if (trimmed.charAt(0) != '[' || trimmed.charAt(trimmed.length() - 1) != ']') {
+            return false;
+        }
+        String inner = trimmed.substring(1, trimmed.length() - 1);
+        if (inner.isEmpty() || inner.indexOf(' ') >= 0 || inner.indexOf('=') >= 0 || inner.indexOf('/') >= 0) {
+            return false;
+        }
+        return "android".equals(inner) || inner.indexOf('.') > 0;
+    }
+
+    private static boolean containsAnyPackageHeader(String text) {
+        if (text == null || text.isEmpty()) return false;
+        for (String raw : text.split("\\R")) {
+            if (isPackageHeaderLine(raw.trim())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     static String extractPackageSection(String fullDumpsys, String pkg) {
-        if (fullDumpsys == null || fullDumpsys.isEmpty()) return "";
+        if (fullDumpsys == null || fullDumpsys.isEmpty() || pkg == null || pkg.isEmpty()) return "";
         String marker = "[" + pkg + "]";
-        int idx = fullDumpsys.indexOf(marker);
-        if (idx < 0) return "";
-        int nextIdx = fullDumpsys.indexOf("\n  [", idx + marker.length());
-        if (nextIdx < 0) {
-            nextIdx = fullDumpsys.indexOf("\n[", idx + marker.length());
+        String[] lines = fullDumpsys.split("\\R", -1);
+        int startIdx = -1;
+        for (int i = 0; i < lines.length; i++) {
+            if (lines[i].trim().equals(marker)) {
+                startIdx = i;
+                break;
+            }
         }
-        if (nextIdx < 0) {
-            return fullDumpsys.substring(idx);
+        if (startIdx < 0) return "";
+
+        StringBuilder sb = new StringBuilder();
+        sb.append(lines[startIdx]).append('\n');
+        for (int i = startIdx + 1; i < lines.length; i++) {
+            String rawLine = lines[i];
+            String trimmed = rawLine.trim();
+            if (isPackageHeaderLine(trimmed)) {
+                break;
+            }
+            if (!trimmed.isEmpty() && !Character.isWhitespace(rawLine.charAt(0))) {
+                break;
+            }
+            sb.append(rawLine).append('\n');
         }
-        return fullDumpsys.substring(idx, nextIdx);
+        return sb.toString();
     }
 
     static CoreArtStatus parseStatusBlock(String pkg, String label, String block, String source) {
         if (block == null || block.trim().isEmpty()) {
-            return new CoreArtStatus(pkg, label, "unknown", "-", source);
+            return new CoreArtStatus(pkg, label, STATUS_NO_RECORD, "-", source);
         }
-        String filter = "unknown";
+        String filter = STATUS_NO_RECORD;
         String reason = "-";
         for (String raw : block.split("\\R")) {
             String line = raw.trim();
@@ -362,7 +417,7 @@ public final class ArtOptimizerHelper {
         return items;
     }
 
-    private static int runLongRootCommand(
+    static int runLongRootCommand(
             String cmd,
             ArtTaskController ctrl,
             ProgressListener listener,

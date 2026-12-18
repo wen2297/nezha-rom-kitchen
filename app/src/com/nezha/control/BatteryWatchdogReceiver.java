@@ -12,6 +12,7 @@ import android.content.Intent;
  *      daemon and starts BatteryWatchdogService to monitor USB unplug & 2% hysteresis.
  *   3. One-shot applies native APK install scan bypass settings if enabled.
  *   4. One-shot applies saved native-like animation feel if user enabled boot auto-apply.
+ *   5. One-shot applies saved fast-launch cache / UFS read-ahead (yielding to nezha_tuner).
  */
 public class BatteryWatchdogReceiver extends BroadcastReceiver {
 
@@ -43,6 +44,9 @@ public class BatteryWatchdogReceiver extends BroadcastReceiver {
                 if (AnimationHelper.isBootApplyEnabled()) {
                     AnimationHelper.applySavedConfigOnBoot(appCtx);
                 }
+
+                // 5. One-shot apply fast-launch cache limit / UFS read-ahead (no resident service)
+                FastLaunchHelper.applySavedConfigOnBoot(appCtx);
             } finally {
                 pr.finish();
             }
