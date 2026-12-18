@@ -34,6 +34,7 @@ public final class NezhaProps {
     public static final String PROP_HIDE_SPACE_LOCK = "persist.sys.nezha.hide_space_lock";
     public static final String PROP_MAX_CACHED_PROCS = "persist.sys.nezha.max_cached_procs";
     public static final String PROP_UFS_READ_AHEAD = "persist.sys.nezha.ufs_read_ahead";
+    public static final String PROP_VFS_CACHE_PRESSURE = "persist.sys.nezha.vfs_cache_pressure";
     public static final String PROP_FAST_BOOT_APPLY = "persist.sys.nezha.fast_boot_apply";
 
     public static final int SCREENSHOT_OFF = 0;

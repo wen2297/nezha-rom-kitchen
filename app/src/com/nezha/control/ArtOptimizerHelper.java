@@ -43,7 +43,7 @@ public final class ArtOptimizerHelper {
             "系統設定"
     };
 
-    public static final String STATUS_NO_RECORD = "未編譯／原廠預載 (無快取紀錄)";
+    public static final String STATUS_NO_RECORD = "未編譯／原廠預載（尚無快取紀錄）";
 
     private static final Pattern SAFE_PKG_PATTERN = Pattern.compile("^[a-zA-Z0-9._]+$");
     private static final Pattern STATUS_PATTERN = Pattern.compile("(?:\\[|\\b)(?:status|compiler-filter)=([a-zA-Z0-9_-]+)");

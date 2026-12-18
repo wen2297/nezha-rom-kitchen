@@ -63,7 +63,7 @@
         <activity
             android:name=".FastLaunchActivity"
             android:exported="false"
-            android:label="真快開 App 與遊戲讀取優化" />
+            android:label="遊戲讀取與 Page Cache 加速" />
 
         <activity
             android:name=".HiddenAppsActivity"
@@ -102,10 +102,10 @@
         </service>
 
         <service
-            android:name=".TileLock120HzService"
+            android:name=".RefreshModeTileService"
             android:exported="true"
             android:icon="@drawable/ic_nezha_launcher"
-            android:label="鎖定 120Hz"
+            android:label="LTPO / 120Hz"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />

@@ -86,6 +86,7 @@ public class MainActivity extends Activity {
     private final Button[] mChargeLimitButtons = new Button[4];
     private Button mBtnLtpo, mBtnLock120;
     private Switch mSwHzOverlay;
+    private TextView mDisplayDiagTv;
 
     private Button mFastLaunchBtn;
     private boolean mAnimExpanded = false;
@@ -657,25 +658,47 @@ public class MainActivity extends Activity {
         mHardwareChargeCard.addView(limRow);
         page.addView(mHardwareChargeCard);
 
-        // Card 4: Display Refresh Rate Toggle
+        // Card 4: Display Refresh Rate Split (LTPO 1Hz Standby / Game 120Hz + Manual Diagnostics)
         LinearLayout dispCard = UiKit.makeCard(this);
-        dispCard.addView(UiKit.makeSectionHeader(this, "螢幕更新率快捷切換"));
+        dispCard.addView(UiKit.makeSectionHeader(this, "LTPO 1Hz 待機省電 ／ 遊戲高刷分流（零輪詢）"));
 
         LinearLayout hzRow = new LinearLayout(this);
         hzRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        mBtnLtpo = UiKit.makePillButton(this, "原廠 LTPO 動態省電", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mBtnLtpo = UiKit.makePillButton(this, "LTPO 1Hz 待機省電", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
         LinearLayout.LayoutParams ltpoLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         ltpoLp.rightMargin = UiKit.dp(this, 8);
         mBtnLtpo.setLayoutParams(ltpoLp);
         mBtnLtpo.setOnClickListener(v -> setRefreshRateModeAsync(false));
         hzRow.addView(mBtnLtpo);
 
-        mBtnLock120 = UiKit.makePillButton(this, "全域強制 120Hz", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mBtnLock120 = UiKit.makePillButton(this, "遊戲防降幀 120Hz", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
         mBtnLock120.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         mBtnLock120.setOnClickListener(v -> setRefreshRateModeAsync(true));
         hzRow.addView(mBtnLock120);
         dispCard.addView(hzRow);
+
+        mDisplayDiagTv = new TextView(this);
+        mDisplayDiagTv.setText("LTPO 診斷：點擊下方按鈕手動讀取（零背景輪詢）");
+        mDisplayDiagTv.setTextColor(UiKit.COLOR_CYAN);
+        mDisplayDiagTv.setTextSize(11.5f);
+        mDisplayDiagTv.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 8));
+        dispCard.addView(mDisplayDiagTv);
+
+        Button diagRefreshBtn = UiKit.makePillButton(this, "手動刷新 LTPO 診斷狀態", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        diagRefreshBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        diagRefreshBtn.setOnClickListener(v -> refreshDisplayDiagAsync());
+        dispCard.addView(diagRefreshBtn);
+
+        TextView dispNoticeTv = new TextView(this);
+        dispNoticeTv.setText(DisplayRefreshHelper.LOW_BRIGHTNESS_NOTICE
+                + "\n快速切換：於控制中心新增「LTPO / 120Hz」方塊，遊戲結束一點即切回 1Hz 待機省電。");
+        dispNoticeTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        dispNoticeTv.setTextSize(11.5f);
+        dispNoticeTv.setPadding(0, UiKit.dp(this, 8), 0, 0);
+        dispCard.addView(dispNoticeTv);
 
         dispCard.addView(UiKit.makeDivider(this));
 
@@ -690,21 +713,21 @@ public class MainActivity extends Activity {
         });
         page.addView(dispCard);
 
-        // Card 5: Genuine App Fast-Launch & Game Loading Accelerator (Zero Animation Trickery)
+        // Card 5: Zero-Standby-Drain Game Loading & Page Cache Accelerator
         LinearLayout fastCard = UiKit.makeCard(this);
-        fastCard.addView(UiKit.makeSectionHeader(this, "真快開 App 與遊戲讀取優化（降低冷啟動 · 零常駐）"));
+        fastCard.addView(UiKit.makeSectionHeader(this, "遊戲讀取與 Page Cache 加速（零待機耗電）"));
 
         TextView fastDesc = new TextView(this);
         fastDesc.setText(
-                "透過提高系統背景熱啟動留存上限 (max_cached_processes)、對指定日常 App／遊戲執行 "
-                        + "pm compile + deviceidle/appops 保活，以及 UFS read_ahead_kb 調校（自動偵測並避讓 NezhaTuner）。"
+                "提供系統熱啟動快取上限 (max_cached_processes)、Android 原生 cmd game mode performance"
+                        + "（退出即恢復、絕不加 deviceidle 白名單）、Page Cache / UFS 調校（自動避讓 NezhaTuner）與 120Hz 遊戲分流啟動。"
         );
         fastDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         fastDesc.setTextSize(12f);
         fastDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
         fastCard.addView(fastDesc);
 
-        mFastLaunchBtn = UiKit.makePillButton(this, "開啟真快開與遊戲加速頁面", UiKit.COLOR_GREEN, Color.WHITE);
+        mFastLaunchBtn = UiKit.makePillButton(this, "開啟遊戲讀取與 Page Cache 加速頁面", UiKit.COLOR_GREEN, Color.WHITE);
         mFastLaunchBtn.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -991,9 +1014,10 @@ public class MainActivity extends Activity {
                     : BatteryChargeHelper.ChargeNodeKind.NONE;
             final boolean bypassOn = PrivilegedHelper.getPropBool(NezhaProps.PROP_BYPASS_CHARGE, false);
             final int chargeLim = PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0);
-            final boolean lock120 = PrivilegedHelper.getPropBool(NezhaProps.PROP_LOCK_120HZ, false);
-            final int cachedProcs = rootOk ? FastLaunchHelper.readCurrentMaxCachedProcesses() : 0;
-            final int boostCnt = rootOk ? FastLaunchHelper.readBoostList(this).size() : 0;
+            final boolean lock120 = DisplayRefreshHelper.isGameHighRefreshEnabled();
+            final DisplayRefreshHelper.DisplayRefreshStatus dispStatus = DisplayRefreshHelper.inspectStatus(this);
+            final int cachedProcs = rootOk ? GameBoostHelper.readCurrentMaxCachedProcesses() : 0;
+            final int boostCnt = rootOk ? GameBoostHelper.readGameList(this).size() : 0;
             final AnimationHelper.AnimConfig animCfg = AnimationHelper.readCurrentConfig(this);
             final boolean animBootApply = AnimationHelper.isBootApplyEnabled();
 
@@ -1069,8 +1093,9 @@ public class MainActivity extends Activity {
                     }
 
                     String cachedStr = cachedProcs > 0 ? String.valueOf(cachedProcs) : "預設";
-                    mFastLaunchBtn.setText("開啟真快開與遊戲加速（快取上限：" + cachedStr + " · 滿血清單：" + boostCnt + " 個）");
+                    mFastLaunchBtn.setText("開啟遊戲讀取與 Page Cache 加速（快取：" + cachedStr + " · 遊戲清單：" + boostCnt + " 個）");
                     updateRefreshRateButtons(lock120);
+                    renderDisplayDiagUi(dispStatus);
                     mSwHzOverlay.setChecked(RefreshRateOverlayService.isRunning());
                     updateAnimationUi(animCfg, animBootApply, highBlur);
                 } finally {
@@ -1378,26 +1403,39 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void renderDisplayDiagUi(DisplayRefreshHelper.DisplayRefreshStatus st) {
+        if (mDisplayDiagTv == null || st == null) return;
+        String modeStr = st.lock120Hz ? "遊戲防降幀 120Hz (lock_120hz=1)" : "LTPO 1Hz 待機省電 (lock_120hz=0)";
+        mDisplayDiagTv.setText(
+                "• 目前分流模式：" + modeStr + "\n"
+                        + "• min_refresh_rate=" + st.minRefreshRate + " / peak_refresh_rate=" + st.peakRefreshRate + "\n"
+                        + "• 面板 dynamic_fps：" + st.dynamicFps
+        );
+    }
+
+    private void refreshDisplayDiagAsync() {
+        mExecutor.execute(() -> {
+            final DisplayRefreshHelper.DisplayRefreshStatus st = DisplayRefreshHelper.inspectStatus(this);
+            mMainHandler.post(() -> {
+                updateRefreshRateButtons(st.lock120Hz);
+                renderDisplayDiagUi(st);
+                Toast.makeText(this, "已手動刷新 LTPO 診斷狀態", Toast.LENGTH_SHORT).show();
+            });
+        });
+    }
+
     private void setRefreshRateModeAsync(boolean lock120) {
         if (!requireRootOrWarn()) return;
         mExecutor.execute(() -> {
-            String cmd;
-            if (lock120) {
-                cmd = "settings put system min_refresh_rate 120.0\n"
-                        + "settings put system peak_refresh_rate 120.0\n"
-                        + "settings put system user_refresh_rate 120\n"
-                        + "setprop " + NezhaProps.PROP_LOCK_120HZ + " 1\n";
-            } else {
-                cmd = "settings delete system min_refresh_rate\n"
-                        + "settings put system peak_refresh_rate 120.0\n"
-                        + "settings put system user_refresh_rate 120\n"
-                        + "setprop " + NezhaProps.PROP_LOCK_120HZ + " 0\n";
-            }
-            boolean ok = PrivilegedHelper.execRoot(cmd).ok;
+            boolean ok = DisplayRefreshHelper.setRefreshMode(this, lock120);
+            final DisplayRefreshHelper.DisplayRefreshStatus st = DisplayRefreshHelper.inspectStatus(this);
             mMainHandler.post(() -> {
-                if (ok) updateRefreshRateButtons(lock120);
+                if (ok) {
+                    updateRefreshRateButtons(lock120);
+                    renderDisplayDiagUi(st);
+                }
                 Toast.makeText(this,
-                        ok ? (lock120 ? "已切換為全域強制 120Hz" : "已恢復原廠 LTPO 動態省電") : "切換失敗",
+                        ok ? (lock120 ? "已切換為遊戲防降幀 120Hz" : "已恢復 LTPO 1Hz 待機省電") : "切換失敗",
                         Toast.LENGTH_SHORT).show();
             });
         });

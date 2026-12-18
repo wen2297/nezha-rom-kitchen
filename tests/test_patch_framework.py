@@ -511,6 +511,7 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "ArtOptimizerActivity" in manifest_txt
     assert "FastLaunchActivity" in manifest_txt
     assert "HiddenAppsActivity" in manifest_txt
+    assert "RefreshModeTileService" in manifest_txt
     assert manifest_txt.count("<service") == 6, "Must not add any extra resident <service> for ART/Animation/FastLaunch/Hide"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
@@ -2388,23 +2389,35 @@ def test_manifest_covers_all_activities_and_intent_targets():
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
     app_src_dir = REPO_ROOT / "app" / "src"
 
-    # 1. Every *Activity.java class under app/src must be declared in AndroidManifest.xml
+    # 1. Every *Activity.java and *Service.java (incl. *TileService.java) under app/src must be declared
     activity_classes = sorted(p.stem for p in app_src_dir.rglob("*Activity.java"))
+    service_classes = sorted(p.stem for p in app_src_dir.rglob("*Service.java"))
     assert len(activity_classes) >= 9, f"Expected all Control activities, got: {activity_classes}"
+    assert "RefreshModeTileService" in service_classes
+    assert len(service_classes) == 6, f"Expected strictly 6 services (no extra polling service), got: {service_classes}"
 
-    # 2. Every Intent(..., XxxActivity.class) target referenced anywhere in app/src must be declared
-    referenced_targets = set(activity_classes)
+    # 2. Every Intent(..., XxxActivity.class | XxxService.class) target referenced anywhere in app/src must be declared
+    referenced_targets = set(activity_classes) | set(service_classes)
     for java_file in app_src_dir.rglob("*.java"):
         txt = java_file.read_text(encoding="utf-8")
-        for m in re.finditer(r"\b([A-Za-z0-9_]+Activity)\.class\b", txt):
+        for m in re.finditer(r"\b([A-Za-z0-9_]+(?:Activity|Service))\.class\b", txt):
             referenced_targets.add(m.group(1))
 
-    for act in sorted(referenced_targets):
-        assert f'android:name=".{act}"' in manifest_txt or f'android:name="com.nezha.control.{act}"' in manifest_txt, (
-            f"Activity '{act}' missing from app/AndroidManifest.xml (causes ActivityNotFoundException!)"
+    for comp in sorted(referenced_targets):
+        assert f'android:name=".{comp}"' in manifest_txt or f'android:name="com.nezha.control.{comp}"' in manifest_txt, (
+            f"Component '{comp}' missing from app/AndroidManifest.xml!"
         )
 
-    # 3. Verify compiled NezhaControl.apk binary AndroidManifest also declares every single Activity
+    tile_block = re.search(
+        r'<service[^>]*android:name="\.RefreshModeTileService".*?</service>',
+        manifest_txt,
+        re.DOTALL,
+    )
+    assert tile_block is not None, "RefreshModeTileService <service> block missing"
+    assert "android.permission.BIND_QUICK_SETTINGS_TILE" in tile_block.group(0)
+    assert "android.service.quicksettings.action.QS_TILE" in tile_block.group(0)
+
+    # 3. Verify compiled NezhaControl.apk binary AndroidManifest also declares every Activity & Service
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apk_path = REPO_ROOT / "extras" / "apks" / "NezhaControl.apk"
     if aapt2.is_file() and apk_path.is_file():
@@ -2412,9 +2425,9 @@ def test_manifest_covers_all_activities_and_intent_targets():
             [str(aapt2), "dump", "xmltree", str(apk_path), "--file", "AndroidManifest.xml"],
             text=True,
         )
-        for act in sorted(referenced_targets):
-            assert f'"{act}"' in xmltree or f'".{act}"' in xmltree, (
-                f"Activity '{act}' missing inside compiled NezhaControl.apk AndroidManifest.xml!"
+        for comp in sorted(referenced_targets):
+            assert f'"{comp}"' in xmltree or f'".{comp}"' in xmltree or f'"com.nezha.control.{comp}"' in xmltree, (
+                f"Component '{comp}' missing inside compiled NezhaControl.apk AndroidManifest.xml!"
             )
 
 
@@ -2442,6 +2455,25 @@ import com.nezha.control.ArtOptimizerHelper;
 
 public class TestArtParser {
     public static void main(String[] args) {
+        String realDeviceSample = String.join("\\n",
+            "Dexopt state:",
+            "  [com.miui.home]",
+            "",
+            "  [com.miui.mediaeditor]",
+            "    path: /product/priv-app/MiuiMediaEditor/MiuiMediaEditor.apk",
+            "      arm64: [status=verify] [reason=vdex] [primary-abi]"
+        );
+        ArtOptimizerHelper.CoreArtStatus realHome =
+            ArtOptimizerHelper.parseDumpsysDexoptForPackage(realDeviceSample, "com.miui.home", "HyperOS 桌面");
+        if (!ArtOptimizerHelper.STATUS_NO_RECORD.equals(realHome.compilerFilter)) {
+            throw new AssertionError("Blank-line [com.miui.home] leaked into mediaeditor! got=" + realHome.compilerFilter);
+        }
+        ArtOptimizerHelper.CoreArtStatus realMedia =
+            ArtOptimizerHelper.parseDumpsysDexoptForPackage(realDeviceSample, "com.miui.mediaeditor", "相簿編輯");
+        if (!"verify".equals(realMedia.compilerFilter) || !"vdex".equals(realMedia.reason)) {
+            throw new AssertionError("Unexpected real mediaeditor status=" + realMedia.compilerFilter);
+        }
+
         String dumpsys = String.join("\\n",
             "Dexopt state:",
             "  [com.miui.home]",
@@ -2792,7 +2824,7 @@ def test_apps_filter_base_smali_hook_and_skip_flag(tmp_path: Path):
     assert "--skip-app-hide" in help_out
 
 
-def test_fast_launch_game_boost_and_bg_apps_limit():
+def test_game_boost_zero_deviceidle_and_bg_apps_limit():
     import verify_rom_package as vrp
 
     prop_text = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
@@ -2801,30 +2833,79 @@ def test_fast_launch_game_boost_and_bg_apps_limit():
     assert prop_text.count("ro.sys.fw.bg_apps_limit=") == 1
     assert vrp.verify_build_prop_content(prop_text, "config/build_tweaks.prop", strict_tweaks_file=True) == []
 
-    fast_helper = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "FastLaunchHelper.java").read_text(encoding="utf-8")
+    app_src_dir = REPO_ROOT / "app" / "src"
+    assert not (app_src_dir / "com" / "nezha" / "control" / "FastLaunchHelper.java").exists()
+    for java_file in app_src_dir.rglob("*.java"):
+        java_txt = java_file.read_text(encoding="utf-8")
+        assert "deviceidle whitelist" not in java_txt, (
+            f"Forbidden 'deviceidle whitelist' found in {java_file.name} (destroys Doze standby battery!)"
+        )
+
+    game_helper = (app_src_dir / "com" / "nezha" / "control" / "GameBoostHelper.java").read_text(encoding="utf-8")
     for tok in (
         "max_cached_processes",
-        "dumpsys deviceidle whitelist +",
-        "RUN_IN_BACKGROUND",
-        "RUN_ANY_IN_BACKGROUND",
+        "cmd game mode performance",
+        "cmd game mode standard",
+        "cmd game set --fps 120",
+        "pm compile -m speed-profile -f",
+        "vm.vfs_cache_pressure",
         "read_ahead_kb",
         "/data/adb/modules/nezha_tuner",
-        "pm compile -m ",
+        "persist.miui.extm.enable",
+        "ACTION_SETTINGS",
+        "launchGameWithHighRefresh",
     ):
-        assert tok in fast_helper, f"FastLaunchHelper.java missing {tok}"
+        assert tok in game_helper, f"GameBoostHelper.java missing {tok}"
+    for forbidden in ("deviceidle", "RUN_IN_BACKGROUND", "RUN_ANY_IN_BACKGROUND"):
+        assert forbidden not in game_helper, f"GameBoostHelper.java must not contain {forbidden}"
 
-    hide_helper = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "HiddenAppsHelper.java").read_text(encoding="utf-8")
+    hide_helper = (app_src_dir / "com" / "nezha" / "control" / "HiddenAppsHelper.java").read_text(encoding="utf-8")
     assert "FLAG_SYSTEM" in hide_helper
     assert "FLAG_UPDATED_SYSTEM_APP" in hide_helper
     assert "isProtectedTarget" in hide_helper
-    assert "Settings.Secure" in hide_helper or "putSetting(ctx, \"secure\"" in hide_helper
+    assert "Settings.Secure" in hide_helper or 'putSetting(ctx, "secure"' in hide_helper
 
-    receiver = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "BatteryWatchdogReceiver.java").read_text(encoding="utf-8")
-    assert "FastLaunchHelper.applySavedConfigOnBoot" in receiver
+    receiver = (app_src_dir / "com" / "nezha" / "control" / "BatteryWatchdogReceiver.java").read_text(encoding="utf-8")
+    assert "GameBoostHelper.applySavedConfigOnBoot" in receiver
 
-    main_act = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    main_act = (app_src_dir / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
     assert "mAnimCollapseBody.setVisibility(View.GONE)" in main_act
     assert "原廠均衡 1.0x" in main_act
+
+
+def test_display_refresh_helper_and_ltpo_tile():
+    app_ctrl_dir = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control"
+    assert not (app_ctrl_dir / "TileLock120HzService.java").exists()
+
+    disp_helper = (app_ctrl_dir / "DisplayRefreshHelper.java").read_text(encoding="utf-8")
+    for tok in (
+        "settings put system min_refresh_rate 1.0",
+        "settings put system peak_refresh_rate 120.0",
+        "settings put system min_refresh_rate 120.0",
+        "NezhaProps.PROP_LOCK_120HZ",
+        "/sys/class/mi_display/disp-DSI-0/dynamic_fps",
+        "低亮度防閃頻區間與狀態列即時網速可能使面板維持 60Hz",
+    ):
+        assert tok in disp_helper, f"DisplayRefreshHelper.java missing {tok}"
+    for forbidden in ("/vendor/", "mount -o rw"):
+        assert forbidden not in disp_helper, f"DisplayRefreshHelper.java must never touch {forbidden}"
+
+    tile_src = (app_ctrl_dir / "RefreshModeTileService.java").read_text(encoding="utf-8")
+    assert "extends TileService" in tile_src
+    assert "DisplayRefreshHelper.isGameHighRefreshEnabled()" in tile_src
+    assert "DisplayRefreshHelper.setRefreshMode(" in tile_src
+    for polling_tok in ("Timer", "ScheduledExecutorService", "AlarmManager", "while (true)"):
+        assert polling_tok not in tile_src, f"RefreshModeTileService.java must not poll ({polling_tok})"
+
+    main_act = (app_ctrl_dir / "MainActivity.java").read_text(encoding="utf-8")
+    assert "DisplayRefreshHelper.setRefreshMode" in main_act
+    assert "DisplayRefreshHelper.inspectStatus" in main_act
+    assert "DisplayRefreshHelper.LOW_BRIGHTNESS_NOTICE" in main_act
+
+    fast_act = (app_ctrl_dir / "FastLaunchActivity.java").read_text(encoding="utf-8")
+    assert "GameBoostHelper.launchGameWithHighRefresh" in fast_act
+    assert "GameBoostHelper.applyVfsCachePressure" in fast_act
+    assert "GameBoostHelper.openMemoryExtensionSettings" in fast_act
 
 
 
