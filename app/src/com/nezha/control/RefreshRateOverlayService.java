@@ -4,8 +4,10 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
@@ -30,6 +32,8 @@ import java.util.Locale;
  * Floating real-time performance monitor pill:
  *   - Panel refresh rate (Hz) + rendered FPS
  *   - Optional battery temperature (°C) + live charging/discharging power (W)
+ * Automatically pauses Choreographer callbacks on ACTION_SCREEN_OFF so standby
+ * power stays untouched.
  */
 public class RefreshRateOverlayService extends Service {
 
@@ -44,6 +48,8 @@ public class RefreshRateOverlayService extends Service {
     private TextView mBadgeView;
     private WindowManager.LayoutParams mParams;
     private Handler mHandler;
+    private boolean mScreenOn = true;
+    private boolean mScreenReceiverRegistered = false;
 
     private float mPanelHz = 120f;
     private int mFrameCount = 0;
@@ -56,6 +62,26 @@ public class RefreshRateOverlayService extends Service {
     public static boolean isRunning() {
         return sRunning;
     }
+
+    private final BroadcastReceiver mScreenReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent == null || intent.getAction() == null) return;
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                mScreenOn = false;
+                Choreographer.getInstance().removeFrameCallback(mFrameCallback);
+            } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                mScreenOn = true;
+                mLastWindowNs = 0L;
+                mFrameCount = 0;
+                if (sRunning) {
+                    Choreographer.getInstance().removeFrameCallback(mFrameCallback);
+                    Choreographer.getInstance().postFrameCallback(mFrameCallback);
+                }
+            }
+        }
+    };
 
     private final DisplayManager.DisplayListener mDisplayListener = new DisplayManager.DisplayListener() {
         @Override
@@ -78,7 +104,7 @@ public class RefreshRateOverlayService extends Service {
     private final Choreographer.FrameCallback mFrameCallback = new Choreographer.FrameCallback() {
         @Override
         public void doFrame(long frameTimeNanos) {
-            if (!sRunning) return;
+            if (!sRunning || !mScreenOn) return;
             if (mLastWindowNs == 0L) {
                 mLastWindowNs = frameTimeNanos;
             }
@@ -104,6 +130,7 @@ public class RefreshRateOverlayService extends Service {
     public void onCreate() {
         super.onCreate();
         sRunning = true;
+        mScreenOn = true;
         mHandler = new Handler(Looper.getMainLooper());
         mWindowManager = (WindowManager) getSystemService(Context.WINDOW_SERVICE);
         mDisplayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
@@ -117,6 +144,12 @@ public class RefreshRateOverlayService extends Service {
         if (mDisplayManager != null) {
             mDisplayManager.registerDisplayListener(mDisplayListener, mHandler);
         }
+        IntentFilter sf = new IntentFilter();
+        sf.addAction(Intent.ACTION_SCREEN_OFF);
+        sf.addAction(Intent.ACTION_SCREEN_ON);
+        registerReceiver(mScreenReceiver, sf, Context.RECEIVER_NOT_EXPORTED);
+        mScreenReceiverRegistered = true;
+
         Choreographer.getInstance().postFrameCallback(mFrameCallback);
     }
 
@@ -132,7 +165,15 @@ public class RefreshRateOverlayService extends Service {
     @Override
     public void onDestroy() {
         sRunning = false;
+        mScreenOn = false;
         Choreographer.getInstance().removeFrameCallback(mFrameCallback);
+        if (mScreenReceiverRegistered) {
+            try {
+                unregisterReceiver(mScreenReceiver);
+            } catch (Throwable ignored) {
+            }
+            mScreenReceiverRegistered = false;
+        }
         if (mDisplayManager != null) {
             mDisplayManager.unregisterDisplayListener(mDisplayListener);
         }

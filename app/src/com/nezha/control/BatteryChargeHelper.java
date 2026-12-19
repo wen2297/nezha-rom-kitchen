@@ -243,96 +243,32 @@ public final class BatteryChargeHelper {
     }
 
     /**
-     * Configure charge limit (0 = off, 80 / 85 / 90) with 2% hysteresis
-     * (stop at limit%, resume at limit-2%) and USB unplug watchdog.
+     * Configure charge limit (0 = off, 80 / 85 / 90) with 2% hysteresis.
+     *
+     * Event-driven architecture: no polling shell daemon is spawned anymore.
+     * All charge-limit hysteresis and USB unplug release are handled strictly by
+     * {@link BatteryWatchdogService} via system broadcasts (zero idle polling drain).
+     * Any legacy {@code nezha_charge_limit.sh} script / PID file is cleaned up here.
      */
     public static boolean setChargeLimit(int percent) {
-        String stopOldDaemon =
+        String cleanupLegacyDaemon =
                 "if [ -f " + CHARGE_PID_PATH + " ]; then\n"
                         + "  OLD_PID=$(cat " + CHARGE_PID_PATH + " 2>/dev/null)\n"
                         + "  [ -n \"$OLD_PID\" ] && kill \"$OLD_PID\" 2>/dev/null || true\n"
                         + "  rm -f " + CHARGE_PID_PATH + "\n"
                         + "fi\n"
-                        + "pkill -f '[n]ezha_charge_limit.sh' 2>/dev/null || true\n";
+                        + "pkill -f '[n]ezha_charge_limit.sh' 2>/dev/null || true\n"
+                        + "rm -f " + CHARGE_DAEMON_PATH + "\n";
 
         StringBuilder cmd = new StringBuilder();
         cmd.append("setprop ").append(NezhaProps.PROP_CHARGE_LIMIT).append(' ').append(percent).append('\n');
+        cmd.append(cleanupLegacyDaemon);
         if (percent <= 0) {
-            cmd.append("rm -f ").append(CHARGE_DAEMON_PATH).append('\n');
-            cmd.append(stopOldDaemon);
             cmd.append("[ -e ").append(NODE_MCA_CHARGE_ENABLE)
                     .append(" ] && printf '%s' 'bypass all 1' > ").append(NODE_MCA_CHARGE_ENABLE).append(" 2>/dev/null || true\n");
             cmd.append("[ -e ").append(NODE_SMART_NIGHT)
                     .append(" ] && printf '%s' '0' > ").append(NODE_SMART_NIGHT).append(" 2>/dev/null || true\n");
-            return PrivilegedHelper.execRoot(cmd.toString()).ok;
         }
-
-        String daemonBody =
-                "#!/system/bin/sh\n"
-                        + "echo $$ > " + CHARGE_PID_PATH + "\n"
-                        + "MCA_NODE=\"" + NODE_MCA_CHARGE_ENABLE + "\"\n"
-                        + "SN_NODE=\"" + NODE_SMART_NIGHT + "\"\n"
-                        + "stop_charge() {\n"
-                        + "  if [ -e \"$MCA_NODE\" ]; then\n"
-                        + "    printf '%s' 'bypass all 0' > \"$MCA_NODE\" 2>/dev/null\n"
-                        + "  elif [ -e \"$SN_NODE\" ]; then\n"
-                        + "    printf '%s' '1' > \"$SN_NODE\" 2>/dev/null\n"
-                        + "  fi\n"
-                        + "}\n"
-                        + "resume_charge() {\n"
-                        + "  if [ -e \"$MCA_NODE\" ]; then\n"
-                        + "    printf '%s' 'bypass all 1' > \"$MCA_NODE\" 2>/dev/null\n"
-                        + "  elif [ -e \"$SN_NODE\" ]; then\n"
-                        + "    printf '%s' '0' > \"$SN_NODE\" 2>/dev/null\n"
-                        + "  fi\n"
-                        + "}\n"
-                        + "is_usb_online() {\n"
-                        + "  for p in /sys/class/power_supply/usb/online /sys/class/power_supply/ac/online /sys/class/power_supply/wireless/online; do\n"
-                        + "    if [ -r \"$p\" ] && [ \"$(cat \"$p\" 2>/dev/null)\" = \"1\" ]; then\n"
-                        + "      return 0\n"
-                        + "    fi\n"
-                        + "  done\n"
-                        + "  return 1\n"
-                        + "}\n"
-                        + "[ ! -e \"$MCA_NODE\" ] && [ ! -e \"$SN_NODE\" ] && exit 0\n"
-                        + "WAS_ONLINE=0\n"
-                        + "while true; do\n"
-                        + "  LIM=$(getprop persist.sys.nezha.charge_limit)\n"
-                        + "  BYP=$(getprop persist.sys.nezha.bypass_charge)\n"
-                        + "  if is_usb_online; then\n"
-                        + "    WAS_ONLINE=1\n"
-                        + "    if [ \"$BYP\" = \"1\" ]; then\n"
-                        + "      stop_charge\n"
-                        + "    elif [ -n \"$LIM\" ] && [ \"$LIM\" -ge 60 ] 2>/dev/null; then\n"
-                        + "      CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)\n"
-                        + "      if [ -n \"$CAP\" ] && [ \"$CAP\" -ge \"$LIM\" ] 2>/dev/null; then\n"
-                        + "        stop_charge\n"
-                        + "      elif [ -n \"$CAP\" ] && [ \"$CAP\" -le $((LIM - 2)) ] 2>/dev/null; then\n"
-                        + "        resume_charge\n"
-                        + "      fi\n"
-                        + "    else\n"
-                        + "      resume_charge\n"
-                        + "      rm -f " + CHARGE_PID_PATH + "\n"
-                        + "      exit 0\n"
-                        + "    fi\n"
-                        + "  else\n"
-                        + "    # USB unplug watchdog: release vote immediately so next plug-in charges normally\n"
-                        + "    if [ \"$WAS_ONLINE\" = \"1\" ] || [ \"$BYP\" = \"1\" ]; then\n"
-                        + "      resume_charge\n"
-                        + "      setprop persist.sys.nezha.bypass_charge 0 2>/dev/null || true\n"
-                        + "      WAS_ONLINE=0\n"
-                        + "    fi\n"
-                        + "  fi\n"
-                        + "  sleep 10\n"
-                        + "done\n";
-
-        cmd.append("mkdir -p /data/adb/service.d\n");
-        cmd.append(stopOldDaemon);
-        cmd.append("cat << 'NEZHA_EOF' > ").append(CHARGE_DAEMON_PATH).append('\n');
-        cmd.append(daemonBody);
-        cmd.append("NEZHA_EOF\n");
-        cmd.append("chmod 0755 ").append(CHARGE_DAEMON_PATH).append('\n');
-        cmd.append("nohup sh ").append(CHARGE_DAEMON_PATH).append(" </dev/null >/dev/null 2>&1 &\n");
         return PrivilegedHelper.execRoot(cmd.toString()).ok;
     }
 }

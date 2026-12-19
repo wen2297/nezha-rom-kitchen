@@ -1740,7 +1740,7 @@ def test_final_release_app_and_oneclick_hardening():
     assert "pkill -f nezha_charge_limit.sh" not in bat_txt, "Bare pkill -f causes su -c self-kill"
     assert "/data/adb/nezha_charge_limit.pid" in bat_txt
     assert "pkill -f '[n]ezha_charge_limit.sh'" in bat_txt
-    assert "</dev/null >/dev/null 2>&1 &" in bat_txt
+    assert "nohup sh " not in bat_txt, "Legacy polling shell daemon replaced by event-driven BatteryWatchdogService"
     assert "rawCur / 1000.0f" in bat_txt
     assert "ua / 1000.0f" in bat_txt
 
@@ -2906,6 +2906,55 @@ def test_display_refresh_helper_and_ltpo_tile():
     assert "GameBoostHelper.launchGameWithHighRefresh" in fast_act
     assert "GameBoostHelper.applyVfsCachePressure" in fast_act
     assert "GameBoostHelper.openMemoryExtensionSettings" in fast_act
+
+
+def test_standby_refinements_backup_v2_and_post_ota_reminder():
+    app_ctrl_dir = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control"
+
+    # 1. BatteryChargeHelper no longer spawns 10s polling shell daemon
+    bat_txt = (app_ctrl_dir / "BatteryChargeHelper.java").read_text(encoding="utf-8")
+    assert "while true" not in bat_txt, "Must not spawn polling while-true charge limit daemon"
+    assert "sleep 10" not in bat_txt, "Must not spawn sleep-10 polling charge limit daemon"
+    assert "/data/adb/nezha_charge_limit.pid" in bat_txt
+
+    # 2. RefreshRateOverlayService pauses Choreographer on ACTION_SCREEN_OFF
+    ov_txt = (app_ctrl_dir / "RefreshRateOverlayService.java").read_text(encoding="utf-8")
+    assert "Intent.ACTION_SCREEN_OFF" in ov_txt
+    assert "Intent.ACTION_SCREEN_ON" in ov_txt
+    assert "removeFrameCallback(mFrameCallback)" in ov_txt
+    assert "unregisterReceiver(mScreenReceiver)" in ov_txt
+
+    # 3. BackupRestoreHelper v2 covers all v2.3 settings, delegates refresh mode, wired into MainActivity
+    bk_txt = (app_ctrl_dir / "BackupRestoreHelper.java").read_text(encoding="utf-8")
+    assert "SCHEMA_VERSION = 2" in bk_txt
+    assert "DisplayRefreshHelper.setRefreshMode(" in bk_txt
+    for key in (
+        "hide_apps_config",
+        "game_boost_pkgs",
+        "max_cached_procs",
+        "vfs_cache_pressure",
+        "ufs_read_ahead",
+        "spoof_config",
+        "anim_config",
+        "keybox_enable",
+        "keybox_targets",
+    ):
+        assert f'"{key}"' in bk_txt, f"BackupRestoreHelper missing key {key}"
+    assert "nezha_keybox_xml" not in bk_txt, "Must not export plaintext keybox XML private keys"
+
+    main_txt = (app_ctrl_dir / "MainActivity.java").read_text(encoding="utf-8")
+    assert "BackupRestoreHelper.exportBackup(" in main_txt
+    assert "BackupRestoreHelper.importBackup(" in main_txt
+
+    # 4. Post-upgrade one-shot ART notification in BatteryWatchdogReceiver
+    recv_txt = (app_ctrl_dir / "BatteryWatchdogReceiver.java").read_text(encoding="utf-8")
+    assert "Build.VERSION.INCREMENTAL" in recv_txt
+    assert "ArtOptimizerActivity.class" in recv_txt
+
+    # 5. Version aligned in build_tweaks.prop
+    prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    assert "ro.nezha.rom.version=2.3.0" in prop_txt
+
 
 
 

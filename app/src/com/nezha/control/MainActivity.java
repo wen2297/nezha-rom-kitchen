@@ -705,7 +705,7 @@ public class MainActivity extends Activity {
         mSwHzOverlay = UiKit.addSwitchRow(
                 this, dispCard,
                 "即時更新率 Hz 懸浮疊層",
-                "於螢幕角落顯示即時更新率（需懸浮視窗權限）",
+                "息屏自動暫停回呼；測完建議關閉以免影響 LTPO 降至 1Hz 待機（需懸浮視窗權限）",
                 false
         );
         mSwHzOverlay.setOnCheckedChangeListener((b, checked) -> {
@@ -966,6 +966,35 @@ public class MainActivity extends Activity {
         exportBtn.setOnClickListener(v -> exportDebugLogAsync());
         logCard.addView(exportBtn);
         page.addView(logCard);
+
+        LinearLayout backupCard = UiKit.makeCard(this);
+        backupCard.addView(UiKit.makeSectionHeader(this, "一鍵備份與還原設定（JSON v2）"));
+
+        TextView bkDesc = new TextView(this);
+        bkDesc.setText("匯出全部開關、截圖名單、隱藏應用空間、遊戲加速清單、Page Cache / UFS、動畫與機型模擬設定至：\n"
+                + BackupRestoreHelper.BACKUP_PATH + "\n（基於安全考量，不匯出 Keybox 私鑰明文）");
+        bkDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        bkDesc.setTextSize(12f);
+        bkDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        backupCard.addView(bkDesc);
+
+        LinearLayout bkRow = new LinearLayout(this);
+        bkRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        Button bkExportBtn = UiKit.makePillButton(this, "匯出設定備份", UiKit.COLOR_BLUE, Color.WHITE);
+        LinearLayout.LayoutParams beLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        beLp.rightMargin = UiKit.dp(this, 8);
+        bkExportBtn.setLayoutParams(beLp);
+        bkExportBtn.setOnClickListener(v -> exportSettingsBackupAsync());
+        bkRow.addView(bkExportBtn);
+
+        Button bkImportBtn = UiKit.makePillButton(this, "從備份還原", UiKit.COLOR_GREEN, Color.WHITE);
+        bkImportBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        bkImportBtn.setOnClickListener(v -> confirmImportSettingsBackup());
+        bkRow.addView(bkImportBtn);
+
+        backupCard.addView(bkRow);
+        page.addView(backupCard);
 
         LinearLayout safeCard = UiKit.makeCard(this);
         safeCard.addView(UiKit.makeSectionHeader(this, "緊急安全模式（一鍵停用全部 KSU 模組）"));
@@ -1544,5 +1573,37 @@ public class MainActivity extends Activity {
             IntegrityHelper.OpResult res = RescueHelper.exportDebugLog();
             mMainHandler.post(() -> Toast.makeText(this, res.message, Toast.LENGTH_LONG).show());
         });
+    }
+
+    private void exportSettingsBackupAsync() {
+        if (!requireRootOrWarn()) return;
+        mExecutor.execute(() -> {
+            boolean ok = BackupRestoreHelper.exportBackup(this);
+            mMainHandler.post(() -> Toast.makeText(
+                    this,
+                    ok ? ("已匯出設定備份至 " + BackupRestoreHelper.BACKUP_PATH) : "匯出設定備份失敗",
+                    Toast.LENGTH_LONG
+            ).show());
+        });
+    }
+
+    private void confirmImportSettingsBackup() {
+        if (!requireRootOrWarn()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("從 JSON 備份還原設定")
+                .setMessage("將從 " + BackupRestoreHelper.BACKUP_PATH + " 還原全部 NezhaControl 設定（自動保留 NezhaTuner 避讓保護），確定繼續？")
+                .setPositiveButton("確定還原", (d, w) -> mExecutor.execute(() -> {
+                    boolean ok = BackupRestoreHelper.importBackup(this);
+                    mMainHandler.post(() -> {
+                        Toast.makeText(
+                                this,
+                                ok ? "設定已還原完成！" : "還原失敗：找不到備份檔或格式錯誤",
+                                Toast.LENGTH_LONG
+                        ).show();
+                        refreshAllStatesAsync();
+                    });
+                }))
+                .setNegativeButton("取消", null)
+                .show();
     }
 }
