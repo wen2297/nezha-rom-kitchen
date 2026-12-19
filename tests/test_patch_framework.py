@@ -1587,7 +1587,7 @@ def test_patch_framework_transparent_hook_report():
             "jar": "/tmp/framework.jar",
             "target_kind": "framework",
             "patched_dexes": ["classes.dex"],
-            "hooks_injected_as": "classes2.dex",
+            "hooks_injected_as": "classes7.dex",
             "results": [
                 pf.PatchResult(
                     "/tmp/ApkSignatureVerifier.smali",
@@ -1602,6 +1602,21 @@ def test_patch_framework_transparent_hook_report():
                 pf.PatchResult(
                     "/tmp/CrossWindowBlurListeners.smali",
                     ["isCrossWindowBlurEnabled()Z"],
+                    [],
+                ),
+                pf.PatchResult(
+                    "/tmp/Instrumentation.smali",
+                    ["newApplication(Class,Context)Application"],
+                    [],
+                ),
+                pf.PatchResult(
+                    "/tmp/ApplicationPackageManager.smali",
+                    ["hasSystemFeature(String,I)Z"],
+                    [],
+                ),
+                pf.PatchResult(
+                    "/tmp/AndroidKeyStoreSpi.smali",
+                    ["engineGetCertificateChain(String)[Certificate"],
                     [],
                 ),
             ],
@@ -1619,20 +1634,33 @@ def test_patch_framework_transparent_hook_report():
                     ["checkDowngrade(PackageStateInternal,AndroidPackage)V", "verifySignatures(...)Z", "compareSignatures(...)I"],
                     [],
                 ),
+                pf.PatchResult("/tmp/VerifyingSession.smali", ["isVerificationEnabled(I)Z"], []),
+                pf.PatchResult("/tmp/AppsFilterBase.smali", ["shouldFilterApplication(Object,ILObject,Object,I)Z"], []),
             ],
         },
     ]
     report = pf.format_hook_report(summaries)
     assert "[MISS]" not in report
-    assert "[HIT ] ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk" in report
-    assert "[HIT ] ApkSignatureVerifier.verify*" in report
-    assert "[HIT ] SigningDetails.checkCapability/hasAncestorOrSelf/signaturesMatchExactly" in report
-    assert "[HIT ] CrossWindowBlurListeners.isCrossWindowBlurEnabled" in report
-    assert "[HIT ] WindowState.isSecureLocked (FLAG_SECURE)" in report
-    assert "[HIT ] MiuiFreeForm.getMaxMiuiFreeFormStackCount*" in report
-    assert "[HIT ] PackageManager.checkDowngrade" in report
-    assert "[HIT ] PackageManager.verifySignatures" in report
-    assert "[HIT ] PackageManager.compareSignatures*" in report
+    assert "smali_files=6 applied=7 skipped=0" in report
+    assert "smali_files=5 applied=7 skipped=0" in report
+    assert "Summary: jars=2 smali_files=11 applied=14 skipped=0 hit=14 skip=0 miss=0" in report
+    for expected in (
+        "[HIT ] ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk",
+        "[HIT ] ApkSignatureVerifier.verify",
+        "[HIT ] SigningDetails.checkCapability",
+        "[HIT ] CrossWindowBlurListeners.isCrossWindowBlurEnabled",
+        "[HIT ] Instrumentation.newApplication",
+        "[HIT ] ApplicationPackageManager.hasSystemFeature",
+        "[HIT ] AndroidKeyStoreSpi.engineGetCertificateChain",
+        "[HIT ] WindowState.isSecureLocked",
+        "[HIT ] MiuiFreeFormManagerService.getMaxMiuiFreeFormStackCount",
+        "[HIT ] PackageManagerServiceUtils.checkDowngrade",
+        "[HIT ] PackageManagerServiceUtils.verifySignatures",
+        "[HIT ] PackageManagerServiceUtils.compareSignatures",
+        "[HIT ] VerifyingSession.isVerificationEnabled",
+        "[HIT ] AppsFilterBase.shouldFilterApplication",
+    ):
+        assert expected in report, f"Missing expected summary line: {expected}"
 
 
 def test_build_rom_phase1_switches_dry_run(tmp_path: Path):
@@ -2954,6 +2982,78 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
     # 5. Version aligned in build_tweaks.prop
     prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
     assert "ro.nezha.rom.version=2.3.0" in prop_txt
+
+
+def test_miui_services_freeform_hook_and_candidates(tmp_path: Path):
+    # Case A: miui-services.jar contains getMaxMiuiFreeFormStackCount -> patched safely, hooks_dex=none, no [MISS]
+    hit_dir = tmp_path / "hit_miui" / "com" / "android" / "server" / "wm"
+    hit_dir.mkdir(parents=True)
+    ff_file = hit_dir / "MiuiFreeFormStackDisplayStrategy.smali"
+    ff_file.write_text(
+        """\
+.class public Lcom/android/server/wm/MiuiFreeFormStackDisplayStrategy;
+.super Ljava/lang/Object;
+
+.method public getMaxMiuiFreeFormStackCount(Ljava/lang/String;I)I
+    .locals 1
+    const/4 v0, 0x2
+    return v0
+.end method
+""",
+        encoding="utf-8",
+    )
+    assert pf._dex_may_contain_targets(b"getMaxMiuiFreeFormStackCount", "miui-services", skip_install_bypass=True)
+    hit_results = pf._apply_smali_dir_patches(
+        tmp_path / "hit_miui", "miui-services", skip_install_bypass=True
+    )
+    assert len(hit_results) == 1
+    assert hit_results[0].patches_applied == ["getMaxMiuiFreeFormStackCount(Ljava/lang/String;I)I"]
+    assert "isUnlockFreeformLimit()Z" in ff_file.read_text(encoding="utf-8")
+
+    hit_report = pf.format_hook_report([
+        {"jar": "/tmp/services.jar", "target_kind": "services", "patched_dexes": [], "hooks_injected_as": None, "results": [], "freeform_candidates": []},
+        {"jar": "/tmp/miui-services.jar", "target_kind": "miui-services", "patched_dexes": ["classes.dex"], "hooks_injected_as": None, "results": hit_results, "freeform_candidates": []},
+    ])
+    assert "[MISS]" not in hit_report
+    assert "hooks_dex=none smali_files=1 applied=1 skipped=0" in hit_report
+    assert "[HIT ] MiuiFreeFormStackDisplayStrategy.getMaxMiuiFreeFormStackCount" in hit_report
+
+    # Case B: Neither jar matches -> NO blind edits, emit [MISS] and at most 10 int-returning candidates
+    miss_dir = tmp_path / "miss_miui" / "com" / "miui" / "server" / "wm"
+    miss_dir.mkdir(parents=True)
+    methods = "\n".join(
+        f".method public getMaxMiuiWindowLimit{i}()I\n    .locals 1\n    const/4 v0, 0x2\n    return v0\n.end method\n"
+        for i in range(14)
+    )
+    cand_file = miss_dir / "MiuiFreeformController.smali"
+    orig_cand = (
+        ".class public Lcom/miui/server/wm/MiuiFreeformController;\n.super Ljava/lang/Object;\n\n"
+        + methods
+        + ".method public isFreeFormEnabled()Z\n    .locals 1\n    const/4 v0, 0x1\n    return v0\n.end method\n"
+        + ".method public abstract getAbstractStackCount()I\n.end method\n"
+    )
+    cand_file.write_text(orig_cand, encoding="utf-8")
+    candidates: list[str] = []
+    miss_results = pf._apply_smali_dir_patches(
+        tmp_path / "miss_miui",
+        "miui-services",
+        skip_install_bypass=True,
+        freeform_candidates_out=candidates,
+    )
+    assert miss_results == []
+    assert cand_file.read_text(encoding="utf-8") == orig_cand, "Must NOT blind-patch unknown freeform signatures"
+    assert len(candidates) == 10
+    assert all(c.endswith(")I") for c in candidates)
+    assert all("isFreeFormEnabled" not in c and "getAbstractStackCount" not in c for c in candidates)
+
+    miss_report = pf.format_hook_report([
+        {"jar": "/tmp/services.jar", "target_kind": "services", "patched_dexes": [], "hooks_injected_as": None, "results": [], "freeform_candidates": []},
+        {"jar": "/tmp/miui-services.jar", "target_kind": "miui-services", "patched_dexes": [], "hooks_injected_as": None, "results": [], "freeform_candidates": candidates},
+    ])
+    assert "[MISS] MiuiFreeForm.getMaxMiuiFreeFormStackCount* -> NOT FOUND in services.jar, miui-services.jar" in miss_report
+    assert "[CANDIDATES] Top 10 int-returning FreeForm/StackCount/MaxMiui candidates" in miss_report
+    assert "Summary: jars=2 smali_files=0 applied=0 skipped=0 hit=0 skip=0 miss=1" in miss_report
+
 
 
 

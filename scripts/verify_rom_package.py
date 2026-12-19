@@ -747,12 +747,25 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
     fw_report_txt = ""
     if fw_report_file.is_file():
         fw_report_txt = fw_report_file.read_text(encoding="utf-8", errors="ignore").strip()
-        hits = sum(1 for ln in fw_report_txt.splitlines() if "[HIT ]" in ln)
-        skips = sum(1 for ln in fw_report_txt.splitlines() if "[SKIP]" in ln)
-        misses = sum(1 for ln in fw_report_txt.splitlines() if "[MISS]" in ln)
+        sum_m = re.search(
+            r"^Summary:\s*jars=(\d+)\s+smali_files=(\d+)\s+applied=(\d+)\s+skipped=(\d+)\s+hit=(\d+)\s+skip=(\d+)\s+miss=(\d+)\s*$",
+            fw_report_txt,
+            re.MULTILINE,
+        )
+        if sum_m:
+            _, smali_n, app_n, skp_n, hits, skips, misses = (int(g) for g in sum_m.groups())
+            detail = (
+                f"smali_files={smali_n}, applied={app_n}, skipped={skp_n}, "
+                f"HIT={hits}, SKIP={skips}, MISS={misses}（完整明細已附於報告底部）"
+            )
+        else:
+            hits = sum(1 for ln in fw_report_txt.splitlines() if "[HIT ]" in ln)
+            skips = sum(1 for ln in fw_report_txt.splitlines() if "[SKIP]" in ln)
+            misses = sum(1 for ln in fw_report_txt.splitlines() if "[MISS]" in ln)
+            detail = f"HIT={hits}, SKIP={skips}, MISS={misses}（完整明細已附於報告底部）"
         report.ok(
             "框架 Hook 命中透明化報告 (framework_patch_report.txt)",
-            f"HIT={hits}, SKIP={skips}, MISS={misses}（完整明細已附於報告底部）",
+            detail,
         )
 
     # Write markdown report into release_dir

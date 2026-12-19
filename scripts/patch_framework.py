@@ -974,6 +974,75 @@ def patch_apps_filter_smali(smali_text: str) -> Tuple[str, List[str], List[str]]
     return _patch_smali_methods(smali_text, transform), applied, skipped
 
 
+FREEFORM_CANDIDATE_KEYWORDS = ("FreeForm", "Freeform", "StackCount", "MaxMiui")
+FREEFORM_CANDIDATE_BYTES = tuple(kw.encode("ascii") for kw in FREEFORM_CANDIDATE_KEYWORDS)
+MAX_FREEFORM_CANDIDATES = 10
+
+
+def _collect_freeform_candidates_from_text(
+    smali_path: Path,
+    smali_dir: Path,
+    text: str,
+    candidates_out: List[str],
+    max_candidates: int = MAX_FREEFORM_CANDIDATES,
+) -> None:
+    if len(candidates_out) >= max_candidates:
+        return
+    stem = smali_path.stem
+    stem_hit = any(kw in stem for kw in FREEFORM_CANDIDATE_KEYWORDS)
+    if not stem_hit and not any(kw in text for kw in FREEFORM_CANDIDATE_KEYWORDS):
+        return
+    rel_cls = smali_path.relative_to(smali_dir).with_suffix("").as_posix()
+    for raw_line in text.splitlines():
+        m = METHOD_HEADER_RE.match(raw_line)
+        if not m:
+            continue
+        access_tokens = set(m.group("access").split())
+        if "abstract" in access_tokens or "native" in access_tokens:
+            continue
+        ret = m.group("ret")
+        name = m.group("name")
+        if ret != "I":
+            continue
+        if not (stem_hit or any(kw in name for kw in FREEFORM_CANDIDATE_KEYWORDS)):
+            continue
+        cand = f"{rel_cls}.{name}({m.group('params')}){ret}"
+        if cand not in candidates_out:
+            candidates_out.append(cand)
+            if len(candidates_out) >= max_candidates:
+                return
+
+
+def _patch_freeform_in_smali_dir(
+    smali_dir: Path,
+    results: List[PatchResult],
+    candidates_out: Optional[List[str]] = None,
+    max_candidates: int = MAX_FREEFORM_CANDIDATES,
+) -> bool:
+    """
+    Scan smali_dir for HyperOS MiuiFreeForm* getMaxMiuiFreeFormStackCount* methods
+    returning int ('I'). Never blind-patches unknown signatures; when candidates_out
+    is provided, records up to max_candidates diagnostic int-returning candidates.
+    """
+    hit_any = False
+    for smali_path in sorted(smali_dir.rglob("*.smali")):
+        text = smali_path.read_text(encoding="utf-8")
+        if "getMaxMiuiFreeFormStackCount" in text:
+            patched, applied, skipped = patch_freeform_limit_smali(text)
+            if applied:
+                smali_path.write_text(patched, encoding="utf-8")
+                text = patched
+            if applied or skipped:
+                results.append(PatchResult(str(smali_path), applied, skipped))
+                hit_any = True
+                continue
+        if candidates_out is not None and len(candidates_out) < max_candidates:
+            _collect_freeform_candidates_from_text(
+                smali_path, smali_dir, text, candidates_out, max_candidates=max_candidates
+            )
+    return hit_any
+
+
 def _dex_may_contain_targets(
     dex_bytes: bytes,
     target_kind: str,
@@ -1003,6 +1072,7 @@ def _dex_may_contain_targets(
             b"Lcom/android/server/wm/WindowState;" in dex_bytes
             or b"Lcom/android/server/pm/" in dex_bytes
             or b"getMaxMiuiFreeFormStackCount" in dex_bytes
+            or any(kw in dex_bytes for kw in FREEFORM_CANDIDATE_BYTES)
         )
         if not skip_install_bypass:
             matched = matched or b"VerifyingSession" in dex_bytes
@@ -1014,7 +1084,13 @@ def _dex_may_contain_targets(
             )
         return matched
     if target_kind == "miui-services":
-        return (not skip_install_bypass) and (b"PackageManagerServiceStubImpl" in dex_bytes)
+        matched = (
+            b"getMaxMiuiFreeFormStackCount" in dex_bytes
+            or any(kw in dex_bytes for kw in FREEFORM_CANDIDATE_BYTES)
+        )
+        if not skip_install_bypass:
+            matched = matched or (b"PackageManagerServiceStubImpl" in dex_bytes)
+        return matched
     return True
 
 
@@ -1025,6 +1101,7 @@ def _apply_smali_dir_patches(
     skip_keybox: bool = False,
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
+    freeform_candidates_out: Optional[List[str]] = None,
 ) -> List[PatchResult]:
     """Apply all relevant patches for target_kind ('services', 'miui-services', or 'framework') inside smali_dir."""
     results: List[PatchResult] = []
@@ -1040,18 +1117,8 @@ def _apply_smali_dir_patches(
             if applied or skipped:
                 results.append(PatchResult(str(ws_path), applied, skipped))
 
-        # 2. HyperOS Freeform simultaneous window limit unlock
-        wm_dir = smali_dir / "com/android/server/wm"
-        if wm_dir.is_dir():
-            for ff_smali in sorted(wm_dir.rglob("*FreeForm*.smali")):
-                text = ff_smali.read_text(encoding="utf-8")
-                if "getMaxMiuiFreeFormStackCount" not in text:
-                    continue
-                patched, applied, skipped = patch_freeform_limit_smali(text)
-                if applied:
-                    ff_smali.write_text(patched, encoding="utf-8")
-                if applied or skipped:
-                    results.append(PatchResult(str(ff_smali), applied, skipped))
+        # 2. HyperOS Freeform simultaneous window limit unlock + candidate diagnostics
+        _patch_freeform_in_smali_dir(smali_dir, results, candidates_out=freeform_candidates_out)
 
         # 3. PackageManagerServiceUtils / InstallPackageHelper / PreparePackageHelper / VerifyingSession / AppsFilter
         pm_dir = smali_dir / "com/android/server/pm"
@@ -1100,6 +1167,10 @@ def _apply_smali_dir_patches(
                     )
 
     elif target_kind == "miui-services":
+        # 1. HyperOS Freeform simultaneous window limit unlock + candidate diagnostics
+        _patch_freeform_in_smali_dir(smali_dir, results, candidates_out=freeform_candidates_out)
+
+        # 2. Pre-install security scan trigger bypass
         if not skip_install_bypass:
             matched_any = False
             for stub_smali in sorted(smali_dir.rglob("*PackageManagerServiceStubImpl*.smali")):
@@ -1250,7 +1321,9 @@ def patch_jar(
         "patched_dexes": [],
         "hooks_injected_as": None,
         "results": [],
+        "freeform_candidates": [],
     }
+    freeform_candidates: List[str] = []
 
     with tempfile.TemporaryDirectory(prefix=f"nezha_patch_{target_kind}_") as tmp:
         tmp_dir = Path(tmp)
@@ -1308,6 +1381,7 @@ def patch_jar(
                     skip_keybox=skip_keybox,
                     skip_install_bypass=skip_install_bypass,
                     skip_app_hide=skip_app_hide,
+                    freeform_candidates_out=freeform_candidates if target_kind in ("services", "miui-services") else None,
                 )
                 if results:
                     summary["results"].extend(results)
@@ -1387,6 +1461,7 @@ def patch_jar(
             dest_jar.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(staged_jar), str(dest_jar))
 
+    summary["freeform_candidates"] = freeform_candidates[:MAX_FREEFORM_CANDIDATES]
     if target_kind == "services" and not skip_app_hide:
         if not any("AppsFilter" in str(r.file_path) for r in summary["results"]):
             LOG.warning(
@@ -1401,26 +1476,54 @@ def patch_jar(
 # ==============================================================================
 
 
-EXPECTED_HOOK_TARGETS: Dict[str, List[Tuple[str, str]]] = {
-    "framework": [
-        ("ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk", "ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk"),
-        ("ApkSignatureVerifier.verify*", "ApkSignatureVerifier.verify"),
-        ("SigningDetails.checkCapability/hasAncestorOrSelf/signaturesMatchExactly", "SigningDetails."),
-        ("CrossWindowBlurListeners.isCrossWindowBlurEnabled", "CrossWindowBlurListeners.isCrossWindowBlurEnabled"),
-    ],
-    "services": [
-        ("WindowState.isSecureLocked (FLAG_SECURE)", "WindowState.isSecureLocked"),
-        ("MiuiFreeForm.getMaxMiuiFreeFormStackCount*", "getMaxMiuiFreeFormStackCount"),
-        ("PackageManager.checkDowngrade", "checkDowngrade"),
-        ("PackageManager.verifySignatures", "verifySignatures"),
-        ("PackageManager.compareSignatures*", "compareSignatures"),
-    ],
-}
+def _group_signatures_by_class_method(results: List[PatchResult], attr: str) -> Dict[str, List[str]]:
+    """
+    Build ordered {ClassStem.methodName: [full_sig, ...]} directly from PatchResult list.
+    Single Source of Truth shared by summary [HIT ]/[SKIP] lines and Detail by smali file.
+    """
+    grouped: Dict[str, List[str]] = {}
+    for r in results:
+        stem = Path(r.file_path).stem
+        sigs: List[str] = getattr(r, attr)
+        for sig in sigs:
+            full_sig = sig if sig.startswith(f"{stem}.") else f"{stem}.{sig}"
+            method_part = sig.split("(", 1)[0]
+            key = method_part if method_part.startswith(f"{stem}.") else f"{stem}.{method_part}"
+            bucket = grouped.setdefault(key, [])
+            if full_sig not in bucket:
+                bucket.append(full_sig)
+    return grouped
 
 
 def format_hook_report(summaries: List[Dict[str, object]]) -> str:
-    """Format an explicit, human-readable per-target hook hit/skip report (no silent skips)."""
+    """
+    Format an explicit, human-readable per-target hook hit/skip report.
+
+    Single Source of Truth: top [HIT ] / [SKIP] summary lines and `Detail by smali file`
+    are both derived directly from each summary's `results` (List[PatchResult]), so no
+    patched class/method can ever be omitted from the summary.
+    """
     lines: List[str] = ["=== Nezha Framework Hook Patch Report ==="]
+
+    freeform_summaries = [s for s in summaries if s.get("target_kind") in ("services", "miui-services")]
+    freeform_hit = False
+    combined_ff_candidates: List[str] = []
+    for fs in freeform_summaries:
+        for r in list(fs.get("results") or []):
+            all_sigs = list(r.patches_applied) + list(r.already_patched)
+            if any("getMaxMiuiFreeFormStackCount" in sig for sig in all_sigs):
+                freeform_hit = True
+        for cand in list(fs.get("freeform_candidates") or []):
+            if cand not in combined_ff_candidates and len(combined_ff_candidates) < MAX_FREEFORM_CANDIDATES:
+                combined_ff_candidates.append(cand)
+
+    total_smali_files = 0
+    total_applied = 0
+    total_skipped = 0
+    total_hit_groups = 0
+    total_skip_groups = 0
+    total_misses = 0
+
     for s in summaries:
         kind = str(s.get("target_kind", "unknown"))
         jar_name = Path(str(s.get("jar", ""))).name
@@ -1428,27 +1531,29 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
         hooks_as = s.get("hooks_injected_as")
         results: List[PatchResult] = list(s.get("results") or [])
 
-        all_applied: List[str] = []
-        all_skipped: List[str] = []
-        for r in results:
-            stem = Path(r.file_path).stem
-            for sig in r.patches_applied:
-                all_applied.append(sig if sig.startswith(f"{stem}.") else f"{stem}.{sig}")
-            for sig in r.already_patched:
-                all_skipped.append(sig if sig.startswith(f"{stem}.") else f"{stem}.{sig}")
+        unique_files = len({r.file_path for r in results})
+        jar_applied = sum(len(r.patches_applied) for r in results)
+        jar_skipped = sum(len(r.already_patched) for r in results)
+
+        total_smali_files += unique_files
+        total_applied += jar_applied
+        total_skipped += jar_skipped
 
         lines.append(
-            f"[{kind}] jar={jar_name} patched_dexes={patched_dexes} hooks_dex={hooks_as or 'none'}"
+            f"[{kind}] jar={jar_name} patched_dexes={patched_dexes} hooks_dex={hooks_as or 'none'} "
+            f"smali_files={unique_files} applied={jar_applied} skipped={jar_skipped}"
         )
-        for label, needle in EXPECTED_HOOK_TARGETS.get(kind, []):
-            matched_applied = [p for p in all_applied if needle in p]
-            matched_skipped = [p for p in all_skipped if needle in p]
-            if matched_applied:
-                lines.append(f"  [HIT ] {label} -> applied={matched_applied}")
-            elif matched_skipped:
-                lines.append(f"  [SKIP] {label} -> skipped={matched_skipped}")
-            else:
-                lines.append(f"  [MISS] {label} -> NOT FOUND in {jar_name}")
+
+        hit_groups = _group_signatures_by_class_method(results, "patches_applied")
+        skip_groups = _group_signatures_by_class_method(results, "already_patched")
+        total_hit_groups += len(hit_groups)
+        total_skip_groups += len(skip_groups)
+
+        for key, sigs in hit_groups.items():
+            lines.append(f"  [HIT ] {key} -> applied={sigs}")
+        for key, sigs in skip_groups.items():
+            if key not in hit_groups:
+                lines.append(f"  [SKIP] {key} -> skipped={sigs}")
 
         if results:
             lines.append("  Detail by smali file:")
@@ -1457,6 +1562,26 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
                 lines.append(
                     f"    - {rel_name}: applied={r.patches_applied} skipped={r.already_patched}"
                 )
+
+    if freeform_summaries and not freeform_hit:
+        searched_jars = ", ".join(Path(str(fs.get("jar", ""))).name for fs in freeform_summaries)
+        lines.append(
+            f"[MISS] MiuiFreeForm.getMaxMiuiFreeFormStackCount* -> NOT FOUND in {searched_jars}"
+        )
+        total_misses += 1
+        if combined_ff_candidates:
+            lines.append(
+                f"  [CANDIDATES] Top {len(combined_ff_candidates)} int-returning FreeForm/StackCount/MaxMiui "
+                "candidates (diagnostic only, NOT patched):"
+            )
+            for cand in combined_ff_candidates[:MAX_FREEFORM_CANDIDATES]:
+                lines.append(f"    - {cand}")
+
+    lines.append(
+        f"Summary: jars={len(summaries)} smali_files={total_smali_files} "
+        f"applied={total_applied} skipped={total_skipped} "
+        f"hit={total_hit_groups} skip={total_skip_groups} miss={total_misses}"
+    )
     return "\n".join(lines) + "\n"
 
 
@@ -1625,7 +1750,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
 
     miui_patched = False
-    if miui_services_jar is not None and not args.skip_install_bypass:
+    if miui_services_jar is not None:
         LOG.info("Patching miui-services.jar: %s", miui_services_jar)
         miui_summary = patch_jar(
             jar_path=miui_services_jar,
