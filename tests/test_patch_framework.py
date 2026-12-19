@@ -3055,6 +3055,204 @@ def test_miui_services_freeform_hook_and_candidates(tmp_path: Path):
     assert "Summary: jars=2 smali_files=0 applied=0 skipped=0 hit=0 skip=0 miss=1" in miss_report
 
 
+def test_multidex_overflow_split_zero_dup_and_skip_fallback(tmp_path: Path):
+    import shutil
+
+    real_smali = REPO_ROOT / "tools" / "smali.jar"
+    real_baksmali = REPO_ROOT / "tools" / "baksmali.jar"
+    assert real_smali.is_file() and real_baksmali.is_file()
+
+    # Build two real DEXes using smali.jar: classes.dex (contains MiuiFreeFormHost + $Inner + Untouched)
+    # and classes2.dex (contains unrelated Helper2)
+    d1_src = tmp_path / "d1"
+    (d1_src / "com/miui/wm").mkdir(parents=True)
+    (d1_src / "com/miui/wm/MiuiFreeFormHost.smali").write_text(
+        """\
+.class public Lcom/miui/wm/MiuiFreeFormHost;
+.super Ljava/lang/Object;
+
+.method public getMaxMiuiFreeFormStackCount(Ljava/lang/String;I)I
+    .locals 1
+    const/4 v0, 0x2
+    return v0
+.end method
+""",
+        encoding="utf-8",
+    )
+    (d1_src / "com/miui/wm/MiuiFreeFormHost$Inner.smali").write_text(
+        """\
+.class public Lcom/miui/wm/MiuiFreeFormHost$Inner;
+.super Ljava/lang/Object;
+
+.method public static helper()I
+    .locals 1
+    const/4 v0, 0x1
+    return v0
+.end method
+""",
+        encoding="utf-8",
+    )
+    (d1_src / "com/miui/wm/UntouchedUtil.smali").write_text(
+        """\
+.class public Lcom/miui/wm/UntouchedUtil;
+.super Ljava/lang/Object;
+
+.method public static ok()I
+    .locals 1
+    const/4 v0, 0x7
+    return v0
+.end method
+""",
+        encoding="utf-8",
+    )
+    d2_src = tmp_path / "d2"
+    (d2_src / "com/other").mkdir(parents=True)
+    (d2_src / "com/other/Unrelated.smali").write_text(
+        """\
+.class public Lcom/other/Unrelated;
+.super Ljava/lang/Object;
+
+.method public static noop()V
+    .locals 0
+    return-void
+.end method
+""",
+        encoding="utf-8",
+    )
+    d1_dex = tmp_path / "classes.dex"
+    d2_dex = tmp_path / "classes2.dex"
+    subprocess.check_call(["java", "-jar", str(real_smali), "a", "-a", "34", "-o", str(d1_dex), str(d1_src)])
+    subprocess.check_call(["java", "-jar", str(real_smali), "a", "-a", "34", "-o", str(d2_dex), str(d2_src)])
+
+    miui_jar = tmp_path / "miui-services.jar"
+    with zipfile.ZipFile(miui_jar, "w") as zf:
+        zf.writestr("META-INF/MANIFEST.MF", "Manifest-Version: 1.0\n")
+        zf.writestr("classes.dex", d1_dex.read_bytes())
+        zf.writestr("classes2.dex", d2_dex.read_bytes())
+
+    # 1. Intercept smali.jar: verify classes2.dex is NEVER reassembled, and simulate 65536 overflow
+    # ONLY while MiuiFreeFormHost.smali or its $Inner.smali remain inside smali_classes.dex!
+    real_run = subprocess.run
+    smali_calls: list[list[str]] = []
+
+    def sim_overflow_run(cmd, *args, **kwargs):
+        if len(cmd) >= 4 and cmd[3] == str(real_smali):
+            smali_calls.append(list(cmd))
+            src_dir = Path(cmd[-1])
+            assert "classes2" not in src_dir.name, "Unmodified classes2.dex must NEVER be reassembled!"
+            if (src_dir / "com/miui/wm/MiuiFreeFormHost.smali").is_file() or (
+                src_dir / "com/miui/wm/MiuiFreeFormHost$Inner.smali"
+            ).is_file():
+                # Only trigger overflow on the primary smali_classes.dex, NOT on smali_overflow_classes3.dex
+                if "overflow" not in src_dir.name:
+                    return subprocess.CompletedProcess(
+                        cmd,
+                        1,
+                        stdout="",
+                        stderr="Exception occurred while writing code_item: Unsigned short value out of range: 65536",
+                    )
+        return real_run(cmd, *args, **kwargs)
+
+    out_jar = tmp_path / "miui-services-out.jar"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess, "run", sim_overflow_run)
+        summary = pf.patch_jar(
+            jar_path=miui_jar,
+            target_kind="miui-services",
+            baksmali_jar=real_baksmali,
+            smali_jar=real_smali,
+            hooks_dex=None,
+            api_level=34,
+            output_path=out_jar,
+        )
+
+    assert summary["status"] == "OK"
+    assert summary["hooks_injected_as"] is None
+    assert summary["patched_dexes"] == ["classes.dex", "classes3.dex"]
+    assert summary["overflow_splits"] == [{"from": "classes.dex", "to": "classes3.dex", "moved_files": 2}]
+    assert len(smali_calls) == 3  # fail primary -> succeed primary -> succeed overflow classes3.dex
+
+    with zipfile.ZipFile(out_jar, "r") as zf:
+        dexes = sorted(n for n in zf.namelist() if n.endswith(".dex"))
+        assert dexes == ["classes.dex", "classes2.dex", "classes3.dex"], f"Expected sequential DEX names, got {dexes}"
+        for dn in dexes:
+            pf.verify_dex_header(zf.read(dn), f"miui-services.jar:{dn}")
+        c1_descs = pf._extract_dex_class_descriptors(zf.read("classes.dex"))
+        c2_descs = pf._extract_dex_class_descriptors(zf.read("classes2.dex"))
+        c3_descs = pf._extract_dex_class_descriptors(zf.read("classes3.dex"))
+        assert "Lcom/miui/wm/UntouchedUtil;" in c1_descs
+        assert "Lcom/other/Unrelated;" in c2_descs
+        assert {"Lcom/miui/wm/MiuiFreeFormHost;", "Lcom/miui/wm/MiuiFreeFormHost$Inner;"} == c3_descs
+        assert not (c1_descs & c3_descs) and not (c2_descs & c3_descs)
+    pf.verify_no_duplicate_classes_in_jar(out_jar)
+
+    # Verify duplicate class detector actually catches duplicates
+    dup_jar = tmp_path / "dup.jar"
+    with zipfile.ZipFile(dup_jar, "w") as zf:
+        zf.writestr("classes.dex", d1_dex.read_bytes())
+        zf.writestr("classes2.dex", d1_dex.read_bytes())
+    with pytest.raises(RuntimeError, match="Duplicate class descriptors"):
+        pf.verify_no_duplicate_classes_in_jar(dup_jar)
+
+    # 2. Verify unmodified DEX never calls smali.jar
+    unmod_jar = tmp_path / "unmod.jar"
+    with zipfile.ZipFile(unmod_jar, "w") as zf:
+        zf.writestr("classes.dex", d2_dex.read_bytes())
+    unmod_calls: list[list[str]] = []
+
+    def track_smali_run(cmd, *args, **kwargs):
+        if len(cmd) >= 4 and cmd[3] == str(real_smali):
+            unmod_calls.append(list(cmd))
+        return real_run(cmd, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess, "run", track_smali_run)
+        u_sum = pf.patch_jar(
+            jar_path=unmod_jar,
+            target_kind="miui-services",
+            baksmali_jar=real_baksmali,
+            smali_jar=real_smali,
+            hooks_dex=None,
+            api_level=34,
+        )
+    assert unmod_calls == []
+    assert u_sum["patched_dexes"] == []
+
+    # 3. Verify miui-services.jar safe fallback keeps original jar untouched and logs SKIPPED
+    fb_jar = tmp_path / "miui-services-fb.jar"
+    shutil.copy2(miui_jar, fb_jar)
+    orig_bytes = fb_jar.read_bytes()
+
+    def always_overflow_run(cmd, *args, **kwargs):
+        if len(cmd) >= 4 and cmd[3] == str(real_smali):
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr="Unsigned short value out of range: 65536",
+            )
+        return real_run(cmd, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(subprocess, "run", always_overflow_run)
+        fb_sum = pf.patch_jar(
+            jar_path=fb_jar,
+            target_kind="miui-services",
+            baksmali_jar=real_baksmali,
+            smali_jar=real_smali,
+            hooks_dex=None,
+            api_level=34,
+        )
+    assert fb_sum["status"] == "SKIPPED"
+    assert fb_sum["patched_dexes"] == []
+    assert fb_sum["hooks_injected_as"] is None
+    assert fb_jar.read_bytes() == orig_bytes
+    fb_report = pf.format_hook_report([fb_sum])
+    assert "[SKIP] miui-services-fb.jar -> SKIPPED" in fb_report
+    assert "Summary: jars=1 smali_files=0 applied=0 skipped=0 hit=0 skip=1 miss=0" in fb_report
+
+
+
 
 
 

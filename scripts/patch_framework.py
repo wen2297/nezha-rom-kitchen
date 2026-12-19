@@ -1283,6 +1283,323 @@ def verify_dex_header(dex_bytes: bytes, label: str = "DEX") -> None:
         raise RuntimeError(f"{label} has invalid DEX endian_tag=0x{endian:08x}!")
 
 
+DEX_NEAR_LIMIT_THRESHOLD = 65000
+DEX_OVERFLOW_TABLES = ("type_ids_size", "proto_ids_size", "field_ids_size", "method_ids_size")
+
+
+def read_dex_header_counts(dex_bytes: bytes) -> Dict[str, int]:
+    """Read standard DEX table counts from header (returns {} for tiny synthetic test stubs)."""
+    if len(dex_bytes) < 112:
+        return {}
+    if dex_bytes[:4] != b"dex\n" or dex_bytes[7:8] != b"\x00":
+        return {}
+    string_ids_size = struct.unpack_from("<I", dex_bytes, 56)[0]
+    type_ids_size = struct.unpack_from("<I", dex_bytes, 64)[0]
+    proto_ids_size = struct.unpack_from("<I", dex_bytes, 72)[0]
+    field_ids_size = struct.unpack_from("<I", dex_bytes, 80)[0]
+    method_ids_size = struct.unpack_from("<I", dex_bytes, 88)[0]
+    class_defs_size = struct.unpack_from("<I", dex_bytes, 96)[0]
+    return {
+        "string_ids_size": string_ids_size,
+        "type_ids_size": type_ids_size,
+        "proto_ids_size": proto_ids_size,
+        "field_ids_size": field_ids_size,
+        "method_ids_size": method_ids_size,
+        "class_defs_size": class_defs_size,
+    }
+
+
+def _is_dex_near_limit(counts: Dict[str, int], threshold: int = DEX_NEAR_LIMIT_THRESHOLD) -> bool:
+    if not counts:
+        return False
+    return any(counts.get(k, 0) >= threshold for k in DEX_OVERFLOW_TABLES)
+
+
+def _is_dex_index_overflow_error(text: str) -> bool:
+    return "Unsigned short value out of range" in text
+
+
+def _read_uleb128(data: bytes, offset: int) -> Tuple[int, int]:
+    result = 0
+    shift = 0
+    while offset < len(data):
+        byte = data[offset]
+        offset += 1
+        result |= (byte & 0x7F) << shift
+        if (byte & 0x80) == 0:
+            break
+        shift += 7
+    return result, offset
+
+
+def _extract_dex_class_descriptors(dex_bytes: bytes) -> set:
+    """Pure-Python extractor for all class_def descriptors ('L...;') inside a binary DEX."""
+    if len(dex_bytes) < 112 or dex_bytes[:4] != b"dex\n" or dex_bytes[7:8] != b"\x00":
+        return set()
+    str_sz, str_off = struct.unpack_from("<II", dex_bytes, 56)
+    typ_sz, typ_off = struct.unpack_from("<II", dex_bytes, 64)
+    cls_sz, cls_off = struct.unpack_from("<II", dex_bytes, 96)
+    if cls_sz == 0 or typ_sz == 0 or str_sz == 0:
+        return set()
+    if str_off + str_sz * 4 > len(dex_bytes) or typ_off + typ_sz * 4 > len(dex_bytes) or cls_off + cls_sz * 32 > len(dex_bytes):
+        return set()
+
+    descriptors = set()
+    for i in range(cls_sz):
+        class_idx = struct.unpack_from("<I", dex_bytes, cls_off + i * 32)[0]
+        if class_idx >= typ_sz:
+            continue
+        desc_idx = struct.unpack_from("<I", dex_bytes, typ_off + class_idx * 4)[0]
+        if desc_idx >= str_sz:
+            continue
+        str_data_off = struct.unpack_from("<I", dex_bytes, str_off + desc_idx * 4)[0]
+        if str_data_off >= len(dex_bytes):
+            continue
+        _, start = _read_uleb128(dex_bytes, str_data_off)
+        end = dex_bytes.find(b"\x00", start)
+        if end < 0:
+            continue
+        descriptors.add(dex_bytes[start:end].decode("utf-8", errors="replace"))
+    return descriptors
+
+
+def _collect_smali_class_family(smali_file: Path) -> List[Path]:
+    """Return outer class + ALL `$*.smali` inner/anonymous classes in the same directory."""
+    outer_stem = smali_file.stem.split("$", 1)[0]
+    parent = smali_file.parent
+    if not parent.is_dir():
+        return []
+    family = [
+        p for p in parent.iterdir()
+        if p.is_file() and p.suffix == ".smali" and (p.stem == outer_stem or p.stem.startswith(f"{outer_stem}$"))
+    ]
+    return sorted(family)
+
+
+def _move_smali_files(files: Sequence[Path], src_root: Path, dst_root: Path) -> List[Tuple[Path, Path]]:
+    moved: List[Tuple[Path, Path]] = []
+    for src in files:
+        if not src.is_file():
+            continue
+        rel = src.relative_to(src_root)
+        dst = dst_root / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        moved.append((src, dst))
+    return moved
+
+
+def _pick_extra_class_family(smali_dir: Path, exclude_keys: set) -> Optional[Tuple[Tuple[Path, str], List[Path]]]:
+    """Pick the largest complete standalone class family (outer + all `$*.smali`) remaining in smali_dir."""
+    families: Dict[Tuple[Path, str], List[Path]] = {}
+    for p in smali_dir.rglob("*.smali"):
+        if not p.is_file():
+            continue
+        outer_stem = p.stem.split("$", 1)[0]
+        key = (p.parent, outer_stem)
+        if key in exclude_keys:
+            continue
+        families.setdefault(key, []).append(p)
+    if not families:
+        return None
+    best_key = max(
+        families.keys(),
+        key=lambda k: (sum(f.stat().st_size for f in families[k]), k[0].as_posix(), k[1]),
+    )
+    return best_key, sorted(families[best_key])
+
+
+def _assemble_smali_dir(
+    smali_jar: Path,
+    smali_dir: Path,
+    out_dex: Path,
+    effective_smali_api: int,
+) -> Tuple[int, str, str]:
+    cmd = [
+        "java",
+        "-Xmx2g",
+        "-jar",
+        str(smali_jar),
+        "a",
+        "-j",
+        "2",
+        "-a",
+        str(effective_smali_api),
+        "-o",
+        str(out_dex),
+        str(smali_dir),
+    ]
+    LOG.debug("Executing: %s", " ".join(cmd))
+    try:
+        out_txt, err_txt = _run_cmd(cmd)
+        return 0, out_txt, err_txt
+    except RuntimeError as exc:
+        return 1, "", str(exc)
+
+
+def _assemble_with_multidex_overflow(
+    smali_jar: Path,
+    smali_dir: Path,
+    dex_name: str,
+    patched_files: Sequence[Path],
+    all_dex_names: List[str],
+    tmp_dir: Path,
+    effective_smali_api: int,
+    orig_counts: Dict[str, int],
+    jar_label: str,
+    max_extra_moves: int = 8,
+) -> Tuple[Dict[str, bytes], List[Dict[str, object]]]:
+    """
+    Assemble smali_dir into a valid DEX (<= API 34). If counts are >= DEX_NEAR_LIMIT_THRESHOLD
+    or smali.jar reports 'Unsigned short value out of range', atomically moves the patched
+    outer+$*.smali class family (and extra complete families if still overflowing) into the
+    next sequential classes{N+1}.dex.
+    """
+    rebuilt_primary = tmp_dir / f"rebuilt_{dex_name}"
+    if not _is_dex_near_limit(orig_counts):
+        rc, out_txt, err_txt = _assemble_smali_dir(smali_jar, smali_dir, rebuilt_primary, effective_smali_api)
+        combined = f"{out_txt}\n{err_txt}"
+        if rc == 0 and rebuilt_primary.is_file() and rebuilt_primary.stat().st_size > 0:
+            rebuilt_bytes = rebuilt_primary.read_bytes()
+            verify_dex_header(rebuilt_bytes, f"{jar_label}:{dex_name}")
+            return {dex_name: rebuilt_bytes}, []
+        if not _is_dex_index_overflow_error(combined):
+            raise RuntimeError(
+                f"smali failed to produce {rebuilt_primary} for {jar_label}:{dex_name} "
+                f"(patched: {[str(p) for p in patched_files]})\n"
+                f"STDOUT:\n{out_txt}\nSTDERR:\n{err_txt}"
+            )
+        LOG.warning(
+            "%s:%s hit DEX 16-bit index overflow during smali assembly; triggering automatic multidex split...",
+            jar_label,
+            dex_name,
+        )
+    else:
+        LOG.warning(
+            "%s:%s counts near 65535 limit (%s); preemptively triggering multidex overflow split...",
+            jar_label,
+            dex_name,
+            orig_counts,
+        )
+
+    overflow_dex_name = _next_dex_name(all_dex_names)
+    overflow_dir = tmp_dir / f"smali_overflow_{overflow_dex_name}"
+    overflow_dir.mkdir(parents=True, exist_ok=True)
+    moved_keys: set = set()
+    moved_total = 0
+
+    # Priority 1: move complete patched outer + all `$*.smali` families together
+    for p in patched_files:
+        outer_stem = p.stem.split("$", 1)[0]
+        fkey = (p.parent, outer_stem)
+        if fkey in moved_keys:
+            continue
+        family = _collect_smali_class_family(p)
+        if family:
+            moved = _move_smali_files(family, smali_dir, overflow_dir)
+            moved_keys.add(fkey)
+            moved_total += len(moved)
+            LOG.info(
+                "Moved patched class family %s (+inner, %d file(s)) from %s -> %s",
+                outer_stem,
+                len(moved),
+                dex_name,
+                overflow_dex_name,
+            )
+
+    if moved_total == 0:
+        raise RuntimeError(
+            f"Overflow split for {jar_label}:{dex_name} could not locate any patched class family to move "
+            "(Unsigned short value out of range)"
+        )
+
+    rebuilt_overflow = tmp_dir / f"rebuilt_{overflow_dex_name}"
+    for attempt in range(max_extra_moves + 1):
+        rc1, out1, err1 = _assemble_smali_dir(smali_jar, smali_dir, rebuilt_primary, effective_smali_api)
+        combined1 = f"{out1}\n{err1}"
+        if rc1 == 0 and rebuilt_primary.is_file() and rebuilt_primary.stat().st_size > 0:
+            break
+        if not _is_dex_index_overflow_error(combined1):
+            raise RuntimeError(
+                f"smali failed on primary {jar_label}:{dex_name} after split:\n"
+                f"STDOUT:\n{out1}\nSTDERR:\n{err1}"
+            )
+        if attempt == max_extra_moves:
+            raise RuntimeError(
+                f"Primary {jar_label}:{dex_name} still overflows after moving {moved_total} file(s) "
+                f"(Unsigned short value out of range):\n{err1}"
+            )
+        extra_pick = _pick_extra_class_family(smali_dir, moved_keys)
+        if extra_pick is None:
+            raise RuntimeError(
+                f"Primary {jar_label}:{dex_name} still overflows and no extra class family remains "
+                "(Unsigned short value out of range)"
+            )
+        extra_key, extra_files = extra_pick
+        moved = _move_smali_files(extra_files, smali_dir, overflow_dir)
+        moved_keys.add(extra_key)
+        moved_total += len(moved)
+        LOG.info(
+            "Moved extra complete class family %s (+inner, %d file(s)) from %s -> %s",
+            extra_key[1],
+            len(moved),
+            dex_name,
+            overflow_dex_name,
+        )
+
+    rc2, out2, err2 = _assemble_smali_dir(smali_jar, overflow_dir, rebuilt_overflow, effective_smali_api)
+    if rc2 != 0 or not rebuilt_overflow.is_file() or rebuilt_overflow.stat().st_size == 0:
+        raise RuntimeError(
+            f"smali failed on overflow {jar_label}:{overflow_dex_name}:\n"
+            f"STDOUT:\n{out2}\nSTDERR:\n{err2}"
+        )
+
+    primary_bytes = rebuilt_primary.read_bytes()
+    overflow_bytes = rebuilt_overflow.read_bytes()
+    verify_dex_header(primary_bytes, f"{jar_label}:{dex_name}")
+    verify_dex_header(overflow_bytes, f"{jar_label}:{overflow_dex_name}")
+    all_dex_names.append(overflow_dex_name)
+
+    LOG.info(
+        "Multidex split OK for %s: %s (%s) + %s (%s), moved_files=%d",
+        jar_label,
+        dex_name,
+        read_dex_header_counts(primary_bytes),
+        overflow_dex_name,
+        read_dex_header_counts(overflow_bytes),
+        moved_total,
+    )
+    return (
+        {dex_name: primary_bytes, overflow_dex_name: overflow_bytes},
+        [{"from": dex_name, "to": overflow_dex_name, "moved_files": moved_total}],
+    )
+
+
+def verify_no_duplicate_classes_in_jar(jar_path: Path) -> None:
+    """Verify zero duplicate class descriptors exist across all classes*.dex inside jar_path."""
+    seen: Dict[str, str] = {}
+    duplicates: List[str] = []
+    with zipfile.ZipFile(jar_path, "r") as zf:
+        dex_names = sorted(
+            [n for n in zf.namelist() if re.match(r"^classes\d*\.dex$", n)],
+            key=_dex_sort_key,
+        )
+        for dn in dex_names:
+            for desc in _extract_dex_class_descriptors(zf.read(dn)):
+                prev = seen.get(desc)
+                if prev is not None and prev != dn:
+                    duplicates.append(f"{desc} ({prev} & {dn})")
+                    if len(duplicates) >= 10:
+                        break
+                seen[desc] = dn
+            if len(duplicates) >= 10:
+                break
+    if duplicates:
+        raise RuntimeError(
+            f"Duplicate class descriptors detected in {jar_path.name}: {', '.join(duplicates)}"
+        )
+
+
 def patch_jar(
     jar_path: Path,
     target_kind: str,
@@ -1322,22 +1639,28 @@ def patch_jar(
         "hooks_injected_as": None,
         "results": [],
         "freeform_candidates": [],
+        "overflow_splits": [],
+        "status": "OK",
+        "skipped_reason": None,
     }
     freeform_candidates: List[str] = []
 
     with tempfile.TemporaryDirectory(prefix=f"nezha_patch_{target_kind}_") as tmp:
         tmp_dir = Path(tmp)
         replaced_dexes: Dict[str, bytes] = {}
+        new_dexes: Dict[str, bytes] = {}
         hooks_already_present = False
+        fallback_skipped_reason: Optional[str] = None
 
         with zipfile.ZipFile(jar_path, "r") as zf:
             entries = zf.infolist()
-            dex_names = sorted(
+            orig_dex_names = sorted(
                 [e.filename for e in entries if re.match(r"^classes\d*\.dex$", e.filename)],
                 key=_dex_sort_key,
             )
+            all_dex_names = list(orig_dex_names)
 
-            for dex_name in dex_names:
+            for dex_name in orig_dex_names:
                 dex_bytes = zf.read(dex_name)
                 if _dex_contains_hooks(dex_bytes):
                     hooks_already_present = True
@@ -1385,42 +1708,68 @@ def patch_jar(
                 )
                 if results:
                     summary["results"].extend(results)
-                if any(r.patches_applied for r in results):
-                    rebuilt_dex = tmp_dir / f"rebuilt_{dex_name}"
-                    out_txt, err_txt = _run_cmd(
-                        [
-                            "java",
-                            "-Xmx2g",
-                            "-jar",
-                            str(smali_jar),
-                            "a",
-                            "-j",
-                            "2",
-                            "-a",
-                            str(effective_smali_api),
-                            "-o",
-                            str(rebuilt_dex),
-                            str(smali_dir),
-                        ]
-                    )
-                    if not rebuilt_dex.is_file() or rebuilt_dex.stat().st_size == 0:
-                        patched_files = [r.file_path for r in results if r.patches_applied]
-                        raise RuntimeError(
-                            f"smali failed to produce {rebuilt_dex} for {jar_path.name}:{dex_name} "
-                            f"(patched: {patched_files})\n"
-                            f"STDOUT:\n{out_txt}\nSTDERR:\n{err_txt}"
-                        )
-                    rebuilt_bytes = rebuilt_dex.read_bytes()
-                    verify_dex_header(rebuilt_bytes, f"{jar_path.name}:{dex_name}")
-                    replaced_dexes[dex_name] = rebuilt_bytes
-                    summary["patched_dexes"].append(dex_name)
+                patched_files = [Path(r.file_path) for r in results if r.patches_applied]
+                # Guard: NEVER invoke smali.jar on an unmodified DEX
+                if not patched_files:
+                    continue
 
-            # Decide whether to inject nezha_hooks.dex
+                orig_counts = read_dex_header_counts(dex_bytes)
+                if orig_counts:
+                    LOG.info(
+                        "%s:%s original DEX counts: %s; patched=%s",
+                        jar_path.name,
+                        dex_name,
+                        orig_counts,
+                        [p.name for p in patched_files],
+                    )
+                try:
+                    built_map, splits = _assemble_with_multidex_overflow(
+                        smali_jar=smali_jar,
+                        smali_dir=smali_dir,
+                        dex_name=dex_name,
+                        patched_files=patched_files,
+                        all_dex_names=all_dex_names,
+                        tmp_dir=tmp_dir,
+                        effective_smali_api=effective_smali_api,
+                        orig_counts=orig_counts,
+                        jar_label=jar_path.name,
+                    )
+                except RuntimeError as exc:
+                    if target_kind == "miui-services" and _is_dex_index_overflow_error(str(exc)):
+                        fallback_skipped_reason = f"DEX 65536 overflow fallback ({dex_name}): {exc}"
+                        LOG.warning(
+                            "[WARNING] %s could not be safely split/reassembled after DEX overflow; "
+                            "keeping original unmodified %s (%s)",
+                            jar_path.name,
+                            jar_path.name,
+                            dex_name,
+                        )
+                        break
+                    raise
+
+                for out_name, out_bytes in built_map.items():
+                    if out_name in orig_dex_names:
+                        replaced_dexes[out_name] = out_bytes
+                    else:
+                        new_dexes[out_name] = out_bytes
+                    summary["patched_dexes"].append(out_name)
+                summary["overflow_splits"].extend(splits)
+
+            if fallback_skipped_reason is not None:
+                summary["patched_dexes"] = []
+                summary["overflow_splits"] = []
+                summary["status"] = "SKIPPED"
+                summary["skipped_reason"] = fallback_skipped_reason
+                summary["freeform_candidates"] = freeform_candidates[:MAX_FREEFORM_CANDIDATES]
+                return summary
+
+            # Decide whether to inject nezha_hooks.dex (never injected into miui-services.jar)
             extra_dex_name: Optional[str] = None
             extra_dex_bytes: Optional[bytes] = None
             if hooks_dex is not None and not hooks_already_present:
-                extra_dex_name = _next_dex_name(dex_names)
+                extra_dex_name = _next_dex_name(all_dex_names)
                 extra_dex_bytes = hooks_dex.read_bytes()
+                all_dex_names.append(extra_dex_name)
                 summary["hooks_injected_as"] = extra_dex_name
             elif hooks_dex is not None and hooks_already_present:
                 LOG.info("NezhaHooks already present inside %s; skipping DEX injection.", jar_path)
@@ -1441,6 +1790,11 @@ def patch_jar(
                         new_info.external_attr = info.external_attr
                         out_zf.writestr(new_info, data)
 
+                for overflow_name in sorted(new_dexes.keys(), key=_dex_sort_key):
+                    new_info = zipfile.ZipInfo(overflow_name)
+                    new_info.compress_type = zipfile.ZIP_STORED
+                    out_zf.writestr(new_info, new_dexes[overflow_name])
+
                 if extra_dex_name and extra_dex_bytes is not None:
                     new_info = zipfile.ZipInfo(extra_dex_name)
                     new_info.compress_type = zipfile.ZIP_STORED
@@ -1457,6 +1811,7 @@ def patch_jar(
                 if hooks_dex is not None:
                     if not any(_dex_contains_hooks(vzf.read(dn)) for dn in v_dexes):
                         raise RuntimeError(f"NezhaHooks missing from repacked {jar_path.name}!")
+            verify_no_duplicate_classes_in_jar(staged_jar)
 
             dest_jar.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(staged_jar), str(dest_jar))
@@ -1509,6 +1864,8 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
     freeform_hit = False
     combined_ff_candidates: List[str] = []
     for fs in freeform_summaries:
+        if fs.get("status") == "SKIPPED":
+            continue
         for r in list(fs.get("results") or []):
             all_sigs = list(r.patches_applied) + list(r.already_patched)
             if any("getMaxMiuiFreeFormStackCount" in sig for sig in all_sigs):
@@ -1530,6 +1887,18 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
         patched_dexes = s.get("patched_dexes") or []
         hooks_as = s.get("hooks_injected_as")
         results: List[PatchResult] = list(s.get("results") or [])
+        status = str(s.get("status", "OK"))
+        skipped_reason = s.get("skipped_reason")
+        overflow_splits = list(s.get("overflow_splits") or [])
+
+        if status == "SKIPPED":
+            total_skip_groups += 1
+            lines.append(
+                f"[{kind}] jar={jar_name} status=SKIPPED patched_dexes=[] hooks_dex=none "
+                f"smali_files=0 applied=0 skipped=0"
+            )
+            lines.append(f"  [SKIP] {jar_name} -> SKIPPED ({skipped_reason})")
+            continue
 
         unique_files = len({r.file_path for r in results})
         jar_applied = sum(len(r.patches_applied) for r in results)
@@ -1543,6 +1912,10 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
             f"[{kind}] jar={jar_name} patched_dexes={patched_dexes} hooks_dex={hooks_as or 'none'} "
             f"smali_files={unique_files} applied={jar_applied} skipped={jar_skipped}"
         )
+        for sp in overflow_splits:
+            lines.append(
+                f"  [SPLIT] {sp['from']} -> {sp['to']} (moved_files={sp['moved_files']}, zero_dup_verified=true)"
+            )
 
         hit_groups = _group_signatures_by_class_method(results, "patches_applied")
         skip_groups = _group_signatures_by_class_method(results, "already_patched")
@@ -1563,8 +1936,9 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
                     f"    - {rel_name}: applied={r.patches_applied} skipped={r.already_patched}"
                 )
 
-    if freeform_summaries and not freeform_hit:
-        searched_jars = ", ".join(Path(str(fs.get("jar", ""))).name for fs in freeform_summaries)
+    active_freeform_summaries = [fs for fs in freeform_summaries if fs.get("status") != "SKIPPED"]
+    if active_freeform_summaries and not freeform_hit:
+        searched_jars = ", ".join(Path(str(fs.get("jar", ""))).name for fs in active_freeform_summaries)
         lines.append(
             f"[MISS] MiuiFreeForm.getMaxMiuiFreeFormStackCount* -> NOT FOUND in {searched_jars}"
         )
