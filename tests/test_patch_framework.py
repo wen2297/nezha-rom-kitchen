@@ -362,7 +362,7 @@ def test_compiled_nezha_hooks_dex_is_valid():
     dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
     if dexdump.is_file():
         out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
-        assert "class_defs_size     : 15" in out
+        assert "class_defs_size     : 16" in out
         full = subprocess.check_output([str(dexdump), str(dex_path)], text=True)
         assert "Class descriptor  : 'Landroid/os/SystemProperties;'" not in full
         assert "Class descriptor  : 'Landroid/app/ActivityThread;'" not in full
@@ -1643,15 +1643,24 @@ def test_patch_framework_transparent_hook_report():
                 ),
                 pf.PatchResult("/tmp/VerifyingSession.smali", ["isVerificationEnabled(I)Z"], []),
                 pf.PatchResult("/tmp/AppsFilterBase.smali", ["shouldFilterApplication(Object,ILObject,Object,I)Z"], []),
+                pf.PatchResult(
+                    "/tmp/ActivityTaskManagerService.smali",
+                    ["setLastResumedActivityUncheckLocked(Lcom/android/server/wm/ActivityRecord;Ljava/lang/String;)V"],
+                    [],
+                ),
             ],
         },
     ]
     report = pf.format_hook_report(summaries)
     assert "[MISS]" not in report
+    assert f"Rule Groups: {len(pf.HOOK_RULES)} (Single Source of Truth: HOOK_RULES)" in report
     assert "smali_files=6 applied=7 skipped=0 missed=0" in report
-    assert "smali_files=5 applied=7 skipped=0 missed=0" in report
+    assert "smali_files=6 applied=8 skipped=0 missed=0" in report
     assert "[NOTE] App-hide scope:" in report
-    assert "Summary: jars=2 smali_files=11 applied=14 skipped=0 missed=0 hit=14 skip=0 miss=0" in report
+    assert (
+        f"Summary: jars=2 smali_files=12 applied=15 skipped=0 missed=0 hit=15 skip=0 miss=0 "
+        f"rule_groups={len(pf.HOOK_RULES)} matched_entries=15 applied_methods=15"
+    ) in report
     for expected in (
         "[HIT ] ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk",
         "[HIT ] ApkSignatureVerifier.verify",
@@ -1667,6 +1676,7 @@ def test_patch_framework_transparent_hook_report():
         "[HIT ] PackageManagerServiceUtils.compareSignatures",
         "[HIT ] VerifyingSession.isVerificationEnabled",
         "[HIT ] AppsFilterBase.shouldFilterApplication",
+        "[HIT ] ActivityTaskManagerService.setLastResumedActivityUncheckLocked",
     ):
         assert expected in report, f"Missing expected summary line: {expected}"
 
@@ -3056,8 +3066,8 @@ def test_miui_services_freeform_hook_and_candidates(tmp_path: Path):
     assert "isUnlockFreeformLimit()Z" in ff_file.read_text(encoding="utf-8")
 
     hit_report = pf.format_hook_report([
-        {"jar": "/tmp/services.jar", "target_kind": "services", "patched_dexes": [], "hooks_injected_as": None, "results": [], "freeform_candidates": []},
-        {"jar": "/tmp/miui-services.jar", "target_kind": "miui-services", "patched_dexes": ["classes.dex"], "hooks_injected_as": None, "results": hit_results, "freeform_candidates": []},
+        {"jar": "/tmp/services.jar", "target_kind": "services", "patched_dexes": [], "hooks_injected_as": None, "results": [], "freeform_candidates": [], "scene_hook_skipped": True},
+        {"jar": "/tmp/miui-services.jar", "target_kind": "miui-services", "patched_dexes": ["classes.dex"], "hooks_injected_as": None, "results": hit_results, "freeform_candidates": [], "scene_hook_skipped": True},
     ])
     assert "[MISS]" not in hit_report
     assert "hooks_dex=none smali_files=1 applied=1 skipped=0" in hit_report
@@ -3092,12 +3102,17 @@ def test_miui_services_freeform_hook_and_candidates(tmp_path: Path):
     assert all("isFreeFormEnabled" not in c and "getAbstractStackCount" not in c for c in candidates)
 
     miss_report = pf.format_hook_report([
-        {"jar": "/tmp/services.jar", "target_kind": "services", "patched_dexes": [], "hooks_injected_as": None, "results": [], "freeform_candidates": []},
-        {"jar": "/tmp/miui-services.jar", "target_kind": "miui-services", "patched_dexes": [], "hooks_injected_as": None, "results": [], "freeform_candidates": candidates},
+        {"jar": "/tmp/services.jar", "target_kind": "services", "patched_dexes": [], "hooks_injected_as": None, "results": [], "freeform_candidates": [], "scene_hook_skipped": True},
+        {"jar": "/tmp/miui-services.jar", "target_kind": "miui-services", "patched_dexes": [], "hooks_injected_as": None, "results": [], "freeform_candidates": candidates, "scene_hook_skipped": True},
     ])
+    assert "[CROSS-JAR RULE CHECKS]" in miss_report
     assert "[MISS] MiuiFreeForm.getMaxMiuiFreeFormStackCount* -> NOT FOUND in services.jar, miui-services.jar" in miss_report
     assert "[CANDIDATES] Top 10 int-returning FreeForm/StackCount/MaxMiui candidates" in miss_report
-    assert "Summary: jars=2 smali_files=0 applied=0 skipped=0 missed=1 hit=0 skip=0 miss=1" in miss_report
+    assert "- [miui-services] com/miui/server/wm/MiuiFreeformController.getMaxMiuiWindowLimit0()I" in miss_report
+    assert (
+        f"Summary: jars=2 smali_files=0 applied=0 skipped=0 missed=1 hit=0 skip=0 miss=1 "
+        f"rule_groups={len(pf.HOOK_RULES)} matched_entries=0 applied_methods=0"
+    ) in miss_report
 
 
 def test_multidex_overflow_split_zero_dup_and_skip_fallback(tmp_path: Path):
@@ -3295,7 +3310,10 @@ def test_multidex_overflow_split_zero_dup_and_skip_fallback(tmp_path: Path):
     assert fb_jar.read_bytes() == orig_bytes
     fb_report = pf.format_hook_report([fb_sum])
     assert "[SKIP] miui-services-fb.jar -> SKIPPED" in fb_report
-    assert "Summary: jars=1 smali_files=0 applied=0 skipped=0 missed=0 hit=0 skip=1 miss=0" in fb_report
+    assert (
+        f"Summary: jars=1 smali_files=0 applied=0 skipped=0 missed=0 hit=0 skip=1 miss=0 "
+        f"rule_groups={len(pf.HOOK_RULES)} matched_entries=0 applied_methods=0"
+    ) in fb_report
 
 
 def test_wave1_safe_mode_fuse_across_all_hooks():
@@ -3928,12 +3946,182 @@ def test_wave3_manifest_scene_receiver_and_config_backup():
     assert "一鍵帶入常用 Root 工具鏈" in ha_txt
 
 
+def test_scene_hook_atms_set_last_resumed_and_miui_scan(tmp_path: Path):
+    sample_atms = """\
+.class public Lcom/android/server/wm/ActivityTaskManagerService;
+.super Ljava/lang/Object;
+
+.method public setLastResumedActivityUncheckLocked(Lcom/android/server/wm/ActivityRecord;Ljava/lang/String;)V
+    .locals 0
+    return-void
+.end method
+"""
+    patched, applied, skipped = pf.patch_scene_switch_smali(sample_atms)
+    assert applied == ["setLastResumedActivityUncheckLocked(Lcom/android/server/wm/ActivityRecord;Ljava/lang/String;)V"]
+    assert skipped == []
+    assert "invoke-static/range {p1 .. p1}, Lcom/nezha/util/NezhaSceneHook;->onTopResumedActivityChanged(Ljava/lang/Object;)V" in patched
+    # Idempotency check
+    _, applied2, skipped2 = pf.patch_scene_switch_smali(patched)
+    assert applied2 == []
+    assert skipped2 == applied
+
+    # Works cleanly in miui-services.jar scan as well if HyperOS hosts it there
+    miui_dir = tmp_path / "miui_atms" / "com" / "android" / "server" / "wm"
+    miui_dir.mkdir(parents=True)
+    atms_file = miui_dir / "ActivityTaskManagerService.smali"
+    atms_file.write_text(sample_atms, encoding="utf-8")
+    res = pf._apply_smali_dir_patches(
+        tmp_path / "miui_atms",
+        "miui-services",
+        skip_install_bypass=True,
+        skip_scene_hook=False,
+    )
+    assert any("ActivityTaskManagerService.smali" in r.file_path and r.patches_applied for r in res)
+
+    # Report counts it as HIT with zero misses when freeform also hits
+    report = pf.format_hook_report([
+        {
+            "jar": "/tmp/services.jar",
+            "target_kind": "services",
+            "patched_dexes": ["classes.dex"],
+            "hooks_injected_as": None,
+            "results": [
+                pf.PatchResult("/tmp/MiuiFreeFormManagerService.smali", ["getMaxMiuiFreeFormStackCount(I)I"], []),
+            ],
+        },
+        {
+            "jar": "/tmp/miui-services.jar",
+            "target_kind": "miui-services",
+            "patched_dexes": ["classes2.dex"],
+            "hooks_injected_as": None,
+            "results": res,
+        },
+    ])
+    assert "[MISS]" not in report
+    assert "[HIT ] ActivityTaskManagerService.setLastResumedActivityUncheckLocked" in report
+    assert "missed=0 hit=2 skip=0 miss=0" in report
 
 
+def test_scene_hook_activity_record_null_and_fallbacks_jvm(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/os/SystemProperties.java", "package android.os; import java.util.*; public final class SystemProperties { public static final Map<String,String> MAP = new HashMap<>(); public static String get(String k, String d){ return MAP.getOrDefault(k, d); } }"),
+        ("android/os/Looper.java", "package android.os; public class Looper {}"),
+        ("android/os/Handler.java", "package android.os; public class Handler { public Handler(Looper l){} public boolean post(Runnable r){ return false; } }"),
+        ("android/os/HandlerThread.java", "package android.os; public class HandlerThread extends Thread { public HandlerThread(String n){ super(n); } public Looper getLooper(){ return new Looper(); } }"),
+        ("android/content/ContentResolver.java", "package android.content; public class ContentResolver {}"),
+        ("android/content/Intent.java", "package android.content; public class Intent { public static final int FLAG_RECEIVER_FOREGROUND=1; public static final int FLAG_INCLUDE_STOPPED_PACKAGES=2; public Intent(String a){} public Intent setClassName(String p, String c){return this;} public Intent putExtra(String k, String v){return this;} public Intent addFlags(int f){return this;} }"),
+        ("android/content/Context.java", "package android.content; public class Context { public ContentResolver getContentResolver(){ return null; } public void sendBroadcast(Intent i, String p){} }"),
+        ("android/app/Application.java", "package android.app; public class Application extends android.content.Context {}"),
+        ("android/app/ActivityThread.java", "package android.app; public final class ActivityThread { public static Application currentApplication(){ return null; } public static ActivityThread currentActivityThread(){ return null; } public android.content.Context getSystemContext(){ return null; } }"),
+        ("android/provider/Settings.java", "package android.provider; import android.content.ContentResolver; public final class Settings { public static final class Secure { public static String getString(ContentResolver c, String k){ return null; } } }"),
+        ("org/json/JSONObject.java", "package org.json; import java.util.*; public class JSONObject { public JSONObject(String s){} public Iterator<String> keys(){ return Collections.<String>emptyList().iterator(); } public JSONObject optJSONObject(String k){ return null; } public boolean optBoolean(String k, boolean d){ return d; } }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestResolvePkg.java"
+    harness.write_text(
+        """
+import android.os.SystemProperties;
+import com.nezha.util.NezhaSceneHook;
+
+public class TestResolvePkg {
+    static class DirectPkg { public String packageName; DirectPkg(String p) { this.packageName = p; } }
+    static class InfoBox { public String packageName; InfoBox(String p) { this.packageName = p; } }
+    static class ViaInfo { public InfoBox info; ViaInfo(String p) { this.info = new InfoBox(p); } }
+    static class ViaGetter { private final String p; ViaGetter(String p) { this.p = p; } public String getPackageName() { return p; } }
+    static class PrivatePkg { private String packageName; PrivatePkg(String p) { this.packageName = p; } }
+    static class NullFallback { public String packageName = null; public InfoBox info = new InfoBox("com.fallback.info"); }
+    static class EmptyRec {}
+
+    public static void main(String[] args) {
+        NezhaSceneHook.resetStateForTest();
+        SystemProperties.MAP.put(NezhaSceneHook.PROP_SAFE_MODE, "0");
+        SystemProperties.MAP.put(NezhaSceneHook.PROP_SCENE_AUTO_ENABLE, "1");
+
+        // Null ActivityRecord must never throw
+        NezhaSceneHook.onTopResumedActivityChanged(null);
+        if (NezhaSceneHook.resolvePackageName(null) != null) throw new AssertionError("null must return null");
+        if (!"com.direct.app".equals(NezhaSceneHook.resolvePackageName(new DirectPkg("com.direct.app")))) throw new AssertionError("direct failed");
+        if (!"com.private.app".equals(NezhaSceneHook.resolvePackageName(new PrivatePkg("com.private.app")))) throw new AssertionError("private failed");
+        if (!"com.info.app".equals(NezhaSceneHook.resolvePackageName(new ViaInfo("com.info.app")))) throw new AssertionError("info.packageName failed");
+        if (!"com.getter.app".equals(NezhaSceneHook.resolvePackageName(new ViaGetter("com.getter.app")))) throw new AssertionError("getPackageName failed");
+        if (!"com.fallback.info".equals(NezhaSceneHook.resolvePackageName(new NullFallback()))) throw new AssertionError("null field fallback failed");
+        if (NezhaSceneHook.resolvePackageName(new EmptyRec()) != null) throw new AssertionError("empty must return null");
+
+        System.out.println("SCENE_RESOLVE_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaSceneHook.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestResolvePkg"], text=True)
+    assert "SCENE_RESOLVE_OK" in out
 
 
+def test_scene_miss_report_jar_prefix_and_verify_warn(tmp_path: Path):
+    import sys
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import verify_rom_package as vrp
 
+    report = pf.format_hook_report([
+        {
+            "jar": "/tmp/services.jar",
+            "target_kind": "services",
+            "patched_dexes": ["classes.dex"],
+            "hooks_injected_as": None,
+            "results": [
+                pf.PatchResult("/tmp/MiuiFreeFormManagerService.smali", ["getMaxMiuiFreeFormStackCount(I)I"], []),
+            ],
+            "scene_candidates": [
+                "com/android/server/wm/ActivityTaskManagerService.onTopResumedCustom(I)V",
+            ],
+        },
+        {
+            "jar": "/tmp/miui-services.jar",
+            "target_kind": "miui-services",
+            "patched_dexes": [],
+            "hooks_injected_as": None,
+            "results": [],
+            "scene_candidates": [
+                "[miui-services] com/android/server/wm/ActivityTaskManagerServiceStub.updateTopResumedActivity(Lcom/android/server/wm/ActivityRecord;Lcom/android/server/wm/ActivityRecord;)V",
+            ],
+        },
+    ])
+    assert "[CROSS-JAR RULE CHECKS]" in report
+    assert "[MISS] NezhaSceneHook.* -> NOT FOUND in services.jar, miui-services.jar" in report
+    assert "- [services] com/android/server/wm/ActivityTaskManagerService.onTopResumedCustom(I)V" in report
+    assert "- [miui-services] com/android/server/wm/ActivityTaskManagerServiceStub.updateTopResumedActivity(" in report
+    assert report.index("[MISS] NezhaSceneHook.*") < report.index("- [services] com/android/server/wm/ActivityTaskManagerService.onTopResumedCustom")
+    assert report.index("[MISS] NezhaSceneHook.*") < report.index("- [miui-services] com/android/server/wm/ActivityTaskManagerServiceStub.updateTopResumedActivity")
+    assert (
+        f"Summary: jars=2 smali_files=1 applied=1 skipped=0 missed=1 hit=1 skip=0 miss=1 "
+        f"rule_groups={len(pf.HOOK_RULES)} matched_entries=1 applied_methods=1"
+    ) in report
 
-
-
-
+    # verify_rom_package.py must emit WARN (not OK) when missed > 0
+    release_dir = tmp_path / "rel"
+    (release_dir / "images").mkdir(parents=True)
+    (release_dir / "framework_patch_report.txt").write_text(report, encoding="utf-8")
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(vrp.sm, "verify_release_images", lambda *a, **kw: ["mock_ok"])
+        mp.setattr(vrp, "verify_flash_scripts_safety", lambda *a, **kw: None)
+        mp.setattr(vrp, "verify_sha256sums", lambda *a, **kw: None)
+        mp.setattr(vrp, "inspect_super_and_erofs", lambda *a, **kw: None)
+        check_rep = vrp.run_verification(release_dir, REPO_ROOT / "tools")
+    assert check_rep.failed_count == 0
+    preflash_md = (release_dir / "PREFLASH_CHECK_REPORT.txt").read_text(encoding="utf-8")
+    assert "| **WARN** | 框架 Hook 命中透明化報告 (framework_patch_report.txt) |" in preflash_md
+    assert "missed=1" in preflash_md
+    assert "rule_groups=" in preflash_md

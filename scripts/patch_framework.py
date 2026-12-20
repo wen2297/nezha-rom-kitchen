@@ -213,18 +213,20 @@ HOOK_RULES: Tuple[HookRule, ...] = (
     ),
     HookRule(
         rule_id="services.scene_switch_hook",
-        target_class="Lcom/android/server/wm/ActivityTaskSupervisor;",
-        candidate_jars=("services",),
-        method_pattern=r"^(setResumedActivityUncheckLocked|onTopResumedActivityChanged|setFocusedApp|updateTopResumedPackage)$",
+        target_class="Lcom/android/server/wm/ActivityTaskManagerService;|Lcom/android/server/wm/ActivityTaskSupervisor;",
+        candidate_jars=("services", "miui-services"),
+        method_pattern=r"^(setLastResumedActivityUncheckLocked|setResumedActivityUncheckLocked|onTopResumedActivityChanged|setFocusedApp|updateTopResumedPackage)$",
         return_type="V",
         relocatable_on_overflow=True,
         fallback_policy="warn_and_emit_candidates",
         skip_flag="skip_scene_hook",
         dex_markers=(
-            b"Lcom/android/server/wm/ActivityTaskSupervisor;",
             b"Lcom/android/server/wm/ActivityTaskManagerService;",
+            b"Lcom/android/server/wm/ActivityTaskSupervisor;",
+            b"setLastResumedActivityUncheckLocked",
             b"setResumedActivityUncheckLocked",
             b"onTopResumedActivityChanged",
+            b"ActivityTaskManagerServiceStub",
         ),
         description="Event-driven top-activity scene switch hook (NezhaSceneHook)",
     ),
@@ -1183,6 +1185,7 @@ def _collect_freeform_candidates_from_text(
     text: str,
     candidates_out: List[str],
     max_candidates: int = MAX_FREEFORM_CANDIDATES,
+    jar_label: Optional[str] = None,
 ) -> None:
     if len(candidates_out) >= max_candidates:
         return
@@ -1191,6 +1194,7 @@ def _collect_freeform_candidates_from_text(
     if not stem_hit and not any(kw in text for kw in FREEFORM_CANDIDATE_KEYWORDS):
         return
     rel_cls = smali_path.relative_to(smali_dir).with_suffix("").as_posix()
+    prefix = f"[{jar_label}] " if jar_label else ""
     for raw_line in text.splitlines():
         m = METHOD_HEADER_RE.match(raw_line)
         if not m:
@@ -1204,7 +1208,7 @@ def _collect_freeform_candidates_from_text(
             continue
         if not (stem_hit or any(kw in name for kw in FREEFORM_CANDIDATE_KEYWORDS)):
             continue
-        cand = f"{rel_cls}.{name}({m.group('params')}){ret}"
+        cand = f"{prefix}{rel_cls}.{name}({m.group('params')}){ret}"
         if cand not in candidates_out:
             candidates_out.append(cand)
             if len(candidates_out) >= max_candidates:
@@ -1216,6 +1220,7 @@ def _patch_freeform_in_smali_dir(
     results: List[PatchResult],
     candidates_out: Optional[List[str]] = None,
     max_candidates: int = MAX_FREEFORM_CANDIDATES,
+    jar_label: Optional[str] = None,
 ) -> bool:
     """
     Scan smali_dir for HyperOS MiuiFreeForm* getMaxMiuiFreeFormStackCount* methods
@@ -1236,12 +1241,18 @@ def _patch_freeform_in_smali_dir(
                 continue
         if candidates_out is not None and len(candidates_out) < max_candidates:
             _collect_freeform_candidates_from_text(
-                smali_path, smali_dir, text, candidates_out, max_candidates=max_candidates
+                smali_path,
+                smali_dir,
+                text,
+                candidates_out,
+                max_candidates=max_candidates,
+                jar_label=jar_label,
             )
     return hit_any
 
 
 SCENE_TARGET_METHODS = (
+    "setLastResumedActivityUncheckLocked",
     "setResumedActivityUncheckLocked",
     "onTopResumedActivityChanged",
     "updateTopResumedPackage",
@@ -1253,8 +1264,8 @@ MAX_SCENE_CANDIDATES = 10
 
 def patch_scene_switch_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
     """
-    Safely hook top-resumed activity transitions in services.jar to notify
-    NezhaSceneHook without holding any lock or blocking.
+    Safely hook top-resumed activity transitions in services.jar / miui-services.jar
+    to notify NezhaSceneHook without holding any lock or blocking.
 
     Matches ONLY explicit void-returning methods taking an ActivityRecord or String
     package parameter as p1. Never blind-guesses ambiguous signatures.
@@ -1315,12 +1326,14 @@ def _collect_scene_candidates_from_text(
     text: str,
     candidates_out: List[str],
     max_candidates: int = MAX_SCENE_CANDIDATES,
+    jar_label: Optional[str] = None,
 ) -> None:
     if len(candidates_out) >= max_candidates:
         return
     if not any(kw in text for kw in SCENE_CANDIDATE_KEYWORDS):
         return
     rel_cls = smali_path.relative_to(smali_dir).with_suffix("").as_posix()
+    prefix = f"[{jar_label}] " if jar_label else ""
     for raw_line in text.splitlines():
         m = METHOD_HEADER_RE.match(raw_line)
         if not m:
@@ -1333,7 +1346,7 @@ def _collect_scene_candidates_from_text(
             continue
         if not any(kw in name for kw in SCENE_CANDIDATE_KEYWORDS):
             continue
-        cand = f"{rel_cls}.{name}({m.group('params')})V"
+        cand = f"{prefix}{rel_cls}.{name}({m.group('params')})V"
         if cand not in candidates_out:
             candidates_out.append(cand)
             if len(candidates_out) >= max_candidates:
@@ -1345,6 +1358,7 @@ def _patch_scene_in_smali_dir(
     results: List[PatchResult],
     candidates_out: Optional[List[str]] = None,
     max_candidates: int = MAX_SCENE_CANDIDATES,
+    jar_label: Optional[str] = None,
 ) -> bool:
     hit_any = False
     for smali_path in sorted(smali_dir.rglob("*.smali")):
@@ -1362,7 +1376,12 @@ def _patch_scene_in_smali_dir(
                 continue
         if candidates_out is not None and len(candidates_out) < max_candidates:
             _collect_scene_candidates_from_text(
-                smali_path, smali_dir, text, candidates_out, max_candidates=max_candidates
+                smali_path,
+                smali_dir,
+                text,
+                candidates_out,
+                max_candidates=max_candidates,
+                jar_label=jar_label,
             )
     return hit_any
 
@@ -1400,9 +1419,11 @@ def _apply_smali_dir_patches(
     skip_scene_hook: bool = False,
     freeform_candidates_out: Optional[List[str]] = None,
     scene_candidates_out: Optional[List[str]] = None,
+    jar_label: Optional[str] = None,
 ) -> List[PatchResult]:
     """Apply all relevant patches for target_kind ('services', 'miui-services', or 'framework') inside smali_dir."""
     results: List[PatchResult] = []
+    effective_label = jar_label or target_kind
 
     if target_kind == "services":
         # 1. WindowState.smali
@@ -1416,7 +1437,12 @@ def _apply_smali_dir_patches(
                 results.append(PatchResult(str(ws_path), applied, skipped))
 
         # 2. HyperOS Freeform simultaneous window limit unlock + candidate diagnostics
-        _patch_freeform_in_smali_dir(smali_dir, results, candidates_out=freeform_candidates_out)
+        _patch_freeform_in_smali_dir(
+            smali_dir,
+            results,
+            candidates_out=freeform_candidates_out,
+            jar_label=effective_label,
+        )
 
         # 3. PackageManagerServiceUtils / InstallPackageHelper / PreparePackageHelper / VerifyingSession / AppsFilter
         pm_dir = smali_dir / "com/android/server/pm"
@@ -1466,11 +1492,21 @@ def _apply_smali_dir_patches(
 
         # 4. Event-driven Scene Switch hook (NezhaSceneHook; strictly zero blind guessing)
         if not skip_scene_hook:
-            _patch_scene_in_smali_dir(smali_dir, results, candidates_out=scene_candidates_out)
+            _patch_scene_in_smali_dir(
+                smali_dir,
+                results,
+                candidates_out=scene_candidates_out,
+                jar_label=effective_label,
+            )
 
     elif target_kind == "miui-services":
         # 1. HyperOS Freeform simultaneous window limit unlock + candidate diagnostics
-        _patch_freeform_in_smali_dir(smali_dir, results, candidates_out=freeform_candidates_out)
+        _patch_freeform_in_smali_dir(
+            smali_dir,
+            results,
+            candidates_out=freeform_candidates_out,
+            jar_label=effective_label,
+        )
 
         # 2. Pre-install security scan trigger bypass
         if not skip_install_bypass:
@@ -1487,6 +1523,15 @@ def _apply_smali_dir_patches(
                 LOG.warning(
                     "miui-services.jar: no matching PackageManagerServiceStubImpl scan hook found; safely skipped."
                 )
+
+        # 3. Event-driven Scene Switch hook (HyperOS may place ATMS/stub helpers in miui-services.jar)
+        if not skip_scene_hook:
+            _patch_scene_in_smali_dir(
+                smali_dir,
+                results,
+                candidates_out=scene_candidates_out,
+                jar_label=effective_label,
+            )
 
     elif target_kind == "framework":
         # 1. ApkSignatureVerifier.smali
@@ -1943,6 +1988,7 @@ def patch_jar(
         "results": [],
         "freeform_candidates": [],
         "scene_candidates": [],
+        "scene_hook_skipped": bool(skip_scene_hook),
         "overflow_splits": [],
         "status": "OK",
         "skipped_reason": None,
@@ -2012,7 +2058,8 @@ def patch_jar(
                     skip_app_hide=skip_app_hide,
                     skip_scene_hook=skip_scene_hook,
                     freeform_candidates_out=freeform_candidates if target_kind in ("services", "miui-services") else None,
-                    scene_candidates_out=scene_candidates if target_kind == "services" else None,
+                    scene_candidates_out=scene_candidates if target_kind in ("services", "miui-services") else None,
+                    jar_label=target_kind,
                 )
                 if results:
                     summary["results"].extend(results)
@@ -2069,6 +2116,7 @@ def patch_jar(
                 summary["status"] = "SKIPPED"
                 summary["skipped_reason"] = fallback_skipped_reason
                 summary["freeform_candidates"] = freeform_candidates[:MAX_FREEFORM_CANDIDATES]
+                summary["scene_candidates"] = scene_candidates[:MAX_SCENE_CANDIDATES]
                 return summary
 
             # Decide whether to inject nezha_hooks.dex (never injected into miui-services.jar)
@@ -2137,7 +2185,8 @@ def patch_jar(
             for r in summary["results"]
         ):
             LOG.warning(
-                "services.jar: no matching top-activity scene switch signature found; scene hook safely skipped (%d candidate(s) recorded).",
+                "%s: no matching top-activity scene switch signature found (%d candidate(s) recorded).",
+                jar_path.name,
                 len(summary["scene_candidates"]),
             )
 
@@ -2168,17 +2217,27 @@ def _group_signatures_by_class_method(results: List[PatchResult], attr: str) -> 
     return grouped
 
 
+def _ensure_jar_prefix(candidate: str, kind: str) -> str:
+    """Ensure every diagnostic candidate explicitly names its source JAR (e.g. [services] ...)."""
+    stripped = candidate.strip()
+    if stripped.startswith("[") and "]" in stripped:
+        return stripped
+    return f"[{kind}] {stripped}"
+
+
 def format_hook_report(summaries: List[Dict[str, object]]) -> str:
     """
-    Format an explicit, human-readable per-target hook hit/skip report.
+    Format an explicit, human-readable per-target hook hit/skip/miss report.
 
     Single Source of Truth: top [HIT ] / [SKIP] summary lines and `Detail by smali file`
     are both derived directly from each summary's `results` (List[PatchResult]), so no
-    patched class/method can ever be omitted from the summary.
+    patched class/method can ever be omitted from the summary. Cross-JAR rules
+    (`miui.freeform_limit`, `services.scene_switch_hook`) are formally counted in
+    `missed`/`miss` whenever none of the active searched JARs hits.
     """
     lines: List[str] = [
         "=== Nezha Framework Hook Patch Report ===",
-        f"Rules: {len(HOOK_RULES)} (Single Source of Truth: HOOK_RULES)",
+        f"Rule Groups: {len(HOOK_RULES)} (Single Source of Truth: HOOK_RULES)",
     ]
 
     freeform_summaries = [s for s in summaries if s.get("target_kind") in ("services", "miui-services")]
@@ -2186,18 +2245,47 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
     freeform_hit = False
     combined_ff_candidates: List[str] = []
     for fs in active_freeform_summaries:
+        fs_kind = str(fs.get("target_kind", "unknown"))
         for r in list(fs.get("results") or []):
             all_sigs = list(r.patches_applied) + list(r.already_patched)
             if any("getMaxMiuiFreeFormStackCount" in sig for sig in all_sigs):
                 freeform_hit = True
         for cand in list(fs.get("freeform_candidates") or []):
-            if cand not in combined_ff_candidates and len(combined_ff_candidates) < MAX_FREEFORM_CANDIDATES:
-                combined_ff_candidates.append(cand)
+            tagged = _ensure_jar_prefix(str(cand), fs_kind)
+            if tagged not in combined_ff_candidates and len(combined_ff_candidates) < MAX_FREEFORM_CANDIDATES:
+                combined_ff_candidates.append(tagged)
 
     freeform_missed = bool(active_freeform_summaries and not freeform_hit)
     freeform_miss_owner = (
         str(active_freeform_summaries[-1].get("target_kind"))
         if freeform_missed
+        else None
+    )
+
+    scene_summaries = [
+        s
+        for s in summaries
+        if s.get("target_kind") in ("services", "miui-services")
+        and not bool(s.get("scene_hook_skipped", False))
+    ]
+    active_scene_summaries = [ss for ss in scene_summaries if ss.get("status") != "SKIPPED"]
+    scene_hit = False
+    combined_scene_candidates: List[str] = []
+    for ss in active_scene_summaries:
+        ss_kind = str(ss.get("target_kind", "unknown"))
+        for r in list(ss.get("results") or []):
+            all_sigs = list(r.patches_applied) + list(r.already_patched)
+            if any(any(m in sig for m in SCENE_TARGET_METHODS) for sig in all_sigs):
+                scene_hit = True
+        for cand in list(ss.get("scene_candidates") or []):
+            tagged = _ensure_jar_prefix(str(cand), ss_kind)
+            if tagged not in combined_scene_candidates and len(combined_scene_candidates) < MAX_SCENE_CANDIDATES:
+                combined_scene_candidates.append(tagged)
+
+    scene_missed = bool(active_scene_summaries and not scene_hit)
+    scene_miss_owner = (
+        str(active_scene_summaries[-1].get("target_kind"))
+        if scene_missed
         else None
     )
 
@@ -2230,7 +2318,10 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
         unique_files = len({r.file_path for r in results})
         jar_applied = sum(len(r.patches_applied) for r in results)
         jar_skipped = sum(len(r.already_patched) for r in results)
-        jar_missed = 1 if (freeform_missed and kind == freeform_miss_owner) else 0
+        jar_missed = (
+            (1 if (freeform_missed and kind == freeform_miss_owner) else 0)
+            + (1 if (scene_missed and kind == scene_miss_owner) else 0)
+        )
 
         total_smali_files += unique_files
         total_applied += jar_applied
@@ -2265,6 +2356,9 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
                     f"    - {rel_name}: applied={r.patches_applied} skipped={r.already_patched}"
                 )
 
+    if freeform_missed or scene_missed:
+        lines.append("[CROSS-JAR RULE CHECKS]")
+
     if freeform_missed:
         searched_jars = ", ".join(Path(str(fs.get("jar", ""))).name for fs in active_freeform_summaries)
         lines.append(
@@ -2278,20 +2372,20 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
             for cand in combined_ff_candidates[:MAX_FREEFORM_CANDIDATES]:
                 lines.append(f"    - {cand}")
 
-    if any(s.get("target_kind") == "services" for s in summaries):
-        scene_cands: List[str] = []
-        for s in summaries:
-            if s.get("target_kind") == "services":
-                for c in list(s.get("scene_candidates") or []):
-                    if c not in scene_cands and len(scene_cands) < MAX_SCENE_CANDIDATES:
-                        scene_cands.append(c)
-        if scene_cands:
+    if scene_missed:
+        searched_scene_jars = ", ".join(Path(str(ss.get("jar", ""))).name for ss in active_scene_summaries)
+        lines.append(
+            f"[MISS] NezhaSceneHook.* -> NOT FOUND in {searched_scene_jars}"
+        )
+        if combined_scene_candidates:
             lines.append(
-                f"  [CANDIDATES] Top {len(scene_cands)} void top-activity scene switch candidates "
-                "(diagnostic only, NOT patched):"
+                f"  [CANDIDATES] Top {len(combined_scene_candidates)} void top-activity scene switch "
+                "candidates (diagnostic only, NOT patched):"
             )
-            for c in scene_cands:
-                lines.append(f"    - {c}")
+            for cand in combined_scene_candidates[:MAX_SCENE_CANDIDATES]:
+                lines.append(f"    - {cand}")
+
+    if any(s.get("target_kind") == "services" for s in summaries):
         lines.append(
             "[NOTE] App-hide scope: AppsFilterBase.shouldFilterApplication covers package visibility; "
             "LauncherAppsService/AppPrediction (GoogleRecommendApp) are intentionally unhooked for stability "
@@ -2301,7 +2395,8 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
     lines.append(
         f"Summary: jars={len(summaries)} smali_files={total_smali_files} "
         f"applied={total_applied} skipped={total_skipped} missed={total_misses} "
-        f"hit={total_hit_groups} skip={total_skip_groups} miss={total_misses}"
+        f"hit={total_hit_groups} skip={total_skip_groups} miss={total_misses} "
+        f"rule_groups={len(HOOK_RULES)} matched_entries={total_hit_groups} applied_methods={total_applied}"
     )
     return "\n".join(lines) + "\n"
 
@@ -2487,6 +2582,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hooks_dex=None,
             api_level=args.api_level,
             skip_install_bypass=args.skip_install_bypass,
+            skip_scene_hook=args.skip_scene_hook,
         )
         summaries.append(miui_summary)
         miui_patched = bool(miui_summary.get("patched_dexes"))

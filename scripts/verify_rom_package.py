@@ -749,26 +749,52 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
         fw_report_txt = fw_report_file.read_text(encoding="utf-8", errors="ignore").strip()
         sum_m = re.search(
             r"^Summary:\s*jars=(\d+)\s+smali_files=(\d+)\s+applied=(\d+)\s+skipped=(\d+)"
-            r"(?:\s+missed=(\d+))?\s+hit=(\d+)\s+skip=(\d+)\s+miss=(\d+)\s*$",
+            r"(?:\s+missed=(\d+))?\s+hit=(\d+)\s+skip=(\d+)\s+miss=(\d+)"
+            r"(?:\s+rule_groups=(\d+)\s+matched_entries=(\d+)\s+applied_methods=(\d+))?\s*$",
             fw_report_txt,
             re.MULTILINE,
         )
         if sum_m:
-            _, smali_n, app_n, skp_n, missed_opt, hits, skips, misses_legacy = sum_m.groups()
+            (
+                _,
+                smali_n,
+                app_n,
+                skp_n,
+                missed_opt,
+                hits,
+                skips,
+                misses_legacy,
+                rule_groups_opt,
+                matched_opt,
+                applied_methods_opt,
+            ) = sum_m.groups()
             missed_n = int(missed_opt) if missed_opt is not None else int(misses_legacy)
+            extra = ""
+            if rule_groups_opt is not None:
+                extra = (
+                    f", rule_groups={rule_groups_opt}, "
+                    f"matched_entries={matched_opt}, applied_methods={applied_methods_opt}"
+                )
             detail = (
                 f"smali_files={smali_n}, applied={app_n}, skipped={skp_n}, missed={missed_n}, "
-                f"HIT={hits}, SKIP={skips}, MISS={misses_legacy}（完整明細已附於報告底部）"
+                f"HIT={hits}, SKIP={skips}, MISS={misses_legacy}{extra}（完整明細已附於報告底部）"
             )
         else:
             hits = sum(1 for ln in fw_report_txt.splitlines() if "[HIT ]" in ln)
             skips = sum(1 for ln in fw_report_txt.splitlines() if "[SKIP]" in ln)
             misses = sum(1 for ln in fw_report_txt.splitlines() if "[MISS]" in ln)
+            missed_n = misses
             detail = f"HIT={hits}, SKIP={skips}, MISS={misses}（完整明細已附於報告底部）"
-        report.ok(
-            "框架 Hook 命中透明化報告 (framework_patch_report.txt)",
-            detail,
-        )
+        if missed_n > 0:
+            report.warn(
+                "框架 Hook 命中透明化報告 (framework_patch_report.txt)",
+                detail,
+            )
+        else:
+            report.ok(
+                "框架 Hook 命中透明化報告 (framework_patch_report.txt)",
+                detail,
+            )
 
     # Write markdown report into release_dir
     try:

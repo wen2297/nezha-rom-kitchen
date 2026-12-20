@@ -120,8 +120,163 @@ public final class NezhaSceneHook {
         }
     }
 
+    private static final class PkgAccessor {
+        final Class<?> owner;
+        final java.lang.reflect.Field pkgField;
+        final java.lang.reflect.Field infoField;
+        final java.lang.reflect.Field infoPkgField;
+        final java.lang.reflect.Method getPkgMethod;
+
+        PkgAccessor(
+                Class<?> owner,
+                java.lang.reflect.Field pkgField,
+                java.lang.reflect.Field infoField,
+                java.lang.reflect.Field infoPkgField,
+                java.lang.reflect.Method getPkgMethod
+        ) {
+            this.owner = owner;
+            this.pkgField = pkgField;
+            this.infoField = infoField;
+            this.infoPkgField = infoPkgField;
+            this.getPkgMethod = getPkgMethod;
+        }
+    }
+
+    private static volatile PkgAccessor sPkgAccessor;
+
+    private static java.lang.reflect.Field findFieldSafe(Class<?> cls, String name) {
+        try {
+            java.lang.reflect.Field f = cls.getField(name);
+            try {
+                f.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+            return f;
+        } catch (Throwable ignored) {
+        }
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            try {
+                java.lang.reflect.Field f = cur.getDeclaredField(name);
+                f.setAccessible(true);
+                return f;
+            } catch (Throwable ignored) {
+                cur = cur.getSuperclass();
+            }
+        }
+        return null;
+    }
+
+    private static java.lang.reflect.Method findNoArgMethodSafe(Class<?> cls, String name) {
+        try {
+            java.lang.reflect.Method m = cls.getMethod(name);
+            try {
+                m.setAccessible(true);
+            } catch (Throwable ignored) {
+            }
+            return m;
+        } catch (Throwable ignored) {
+        }
+        Class<?> cur = cls;
+        while (cur != null && cur != Object.class) {
+            try {
+                java.lang.reflect.Method m = cur.getDeclaredMethod(name);
+                m.setAccessible(true);
+                return m;
+            } catch (Throwable ignored) {
+                cur = cur.getSuperclass();
+            }
+        }
+        return null;
+    }
+
     /**
-     * Optional overload accepting an ActivityRecord-like object (reflects packageName safely).
+     * Safely resolve package name from an ActivityRecord-like object without assuming a
+     * single field layout across HyperOS versions. Lookup order:
+     *   1. field `packageName` (String)
+     *   2. field `info` -> field `packageName` (String)
+     *   3. no-arg method `getPackageName()` (String)
+     */
+    public static String resolvePackageName(Object activityRecord) {
+        if (activityRecord == null) return null;
+        try {
+            final Class<?> cls = activityRecord.getClass();
+            PkgAccessor acc = sPkgAccessor;
+            if (acc == null || acc.owner != cls) {
+                java.lang.reflect.Field pkgField = findFieldSafe(cls, "packageName");
+                java.lang.reflect.Field infoField = pkgField == null ? findFieldSafe(cls, "info") : null;
+                java.lang.reflect.Field infoPkgField = null;
+                if (infoField != null) {
+                    Class<?> infoType = infoField.getType();
+                    if (infoType != null && infoType != Object.class) {
+                        infoPkgField = findFieldSafe(infoType, "packageName");
+                    }
+                }
+                java.lang.reflect.Method getPkgMethod =
+                        (pkgField == null && infoField == null) ? findNoArgMethodSafe(cls, "getPackageName") : null;
+                acc = new PkgAccessor(cls, pkgField, infoField, infoPkgField, getPkgMethod);
+                sPkgAccessor = acc;
+            }
+
+            if (acc.pkgField != null) {
+                Object val = acc.pkgField.get(activityRecord);
+                if (val instanceof String && !((String) val).isEmpty()) {
+                    return (String) val;
+                }
+            }
+            if (acc.infoField != null) {
+                Object info = acc.infoField.get(activityRecord);
+                if (info != null) {
+                    java.lang.reflect.Field ipf = acc.infoPkgField != null
+                            ? acc.infoPkgField
+                            : findFieldSafe(info.getClass(), "packageName");
+                    if (ipf != null) {
+                        Object val = ipf.get(info);
+                        if (val instanceof String && !((String) val).isEmpty()) {
+                            return (String) val;
+                        }
+                    }
+                }
+            }
+            if (acc.getPkgMethod != null) {
+                Object val = acc.getPkgMethod.invoke(activityRecord);
+                if (val instanceof String && !((String) val).isEmpty()) {
+                    return (String) val;
+                }
+            }
+            // Fallback for polymorphic/unusual runtime types where cached primary field was null
+            if (acc.pkgField != null) {
+                java.lang.reflect.Field infoField = findFieldSafe(cls, "info");
+                if (infoField != null) {
+                    Object info = infoField.get(activityRecord);
+                    if (info != null) {
+                        java.lang.reflect.Field ipf = findFieldSafe(info.getClass(), "packageName");
+                        if (ipf != null) {
+                            Object val = ipf.get(info);
+                            if (val instanceof String && !((String) val).isEmpty()) {
+                                return (String) val;
+                            }
+                        }
+                    }
+                }
+            }
+            if (acc.getPkgMethod == null) {
+                java.lang.reflect.Method gm = findNoArgMethodSafe(cls, "getPackageName");
+                if (gm != null) {
+                    Object val = gm.invoke(activityRecord);
+                    if (val instanceof String && !((String) val).isEmpty()) {
+                        return (String) val;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    /**
+     * Hook overload accepting an ActivityRecord-like object (strict null-check + cached
+     * fallback resolution via packageName -> info.packageName -> getPackageName()).
      */
     public static void onTopResumedActivityChanged(Object activityRecord) {
         if (activityRecord == null) return;
@@ -130,10 +285,9 @@ public final class NezhaSceneHook {
                     || !"1".equals(SystemProperties.get(PROP_SCENE_AUTO_ENABLE, "0"))) {
                 return;
             }
-            java.lang.reflect.Field f = activityRecord.getClass().getField("packageName");
-            Object val = f.get(activityRecord);
-            if (val instanceof String) {
-                onTopResumedPackageChanged((String) val);
+            String pkg = resolvePackageName(activityRecord);
+            if (pkg != null && !pkg.isEmpty()) {
+                onTopResumedPackageChanged(pkg);
             }
         } catch (Throwable ignored) {
         }
