@@ -525,8 +525,8 @@ def test_prebuilt_nezha_control_system_app_apk():
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
-        assert "versionCode='260'" in badging
-        assert "versionName='2.6.0'" in badging
+        assert "versionCode='270'" in badging
+        assert "versionName='2.7.0'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -2429,7 +2429,7 @@ def test_art_optimizer_and_animation_native_implementation():
     assert "FastLaunchActivity.class" in main_act
     assert "HiddenAppsActivity.class" in main_act
     assert "NezhaProps.PROP_FORCE_HIGH_BLUR" in main_act
-    assert "NezhaControl v2.6" in main_act
+    assert "NezhaControl v2.7" in main_act
 
 
 def test_manifest_covers_all_activities_and_intent_targets():
@@ -3025,7 +3025,7 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
 
     main_txt = (app_ctrl_dir / "MainActivity.java").read_text(encoding="utf-8")
     assert "ConfigBackupHelper.exportTimestampedBackup(" in main_txt
-    assert "ConfigBackupHelper.applyValidatedConfig(" in main_txt
+    assert "ConfigBackupHelper.applyValidatedConfigDetailed(" in main_txt
 
     # 4. Post-upgrade one-shot ART notification in BatteryWatchdogReceiver
     recv_txt = (app_ctrl_dir / "BatteryWatchdogReceiver.java").read_text(encoding="utf-8")
@@ -3034,7 +3034,7 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
 
     # 5. Version aligned in build_tweaks.prop
     prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
-    assert "ro.nezha.rom.version=2.6.0" in prop_txt
+    assert "ro.nezha.rom.version=2.7.0" in prop_txt
     assert "persist.sys.nezha.safe_mode=0" in prop_txt
     assert "persist.sys.nezha.scene_auto_enable=0" in prop_txt
 
@@ -3522,8 +3522,8 @@ public class TestRedact {
 def test_wave2_manifest_full_coverage_and_qs_tiles():
     import re
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert 'android:versionCode="260"' in manifest_txt
-    assert 'android:versionName="2.6.0"' in manifest_txt
+    assert 'android:versionCode="270"' in manifest_txt
+    assert 'android:versionName="2.7.0"' in manifest_txt
 
     for act in ("IntegrityManagerActivity", "AppRulesActivity"):
         assert f'android:name=".{act}"' in manifest_txt, f"Missing Manifest activity {act}"
@@ -4125,3 +4125,207 @@ def test_scene_miss_report_jar_prefix_and_verify_warn(tmp_path: Path):
     assert "| **WARN** | 框架 Hook 命中透明化報告 (framework_patch_report.txt) |" in preflash_md
     assert "missed=1" in preflash_md
     assert "rule_groups=" in preflash_md
+
+
+def test_app_locale_helper_validation_and_parsing_jvm(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/os/Looper.java", "package android.os; public class Looper { public static Looper getMainLooper(){ return null; } public static Looper myLooper(){ return null; } }"),
+        ("android/util/Log.java", "package android.util; public final class Log { public static int w(String t, String m){ return 0; } }"),
+        ("android/net/Uri.java", "package android.net; public class Uri { public static Uri parse(String s){ return new Uri(); } }"),
+        ("android/content/Intent.java", "package android.content; import android.net.Uri; public class Intent { public static final int FLAG_ACTIVITY_NEW_TASK=1; public Intent(String a){} public Intent setData(Uri u){ return this; } public Intent addFlags(int f){ return this; } }"),
+        ("android/content/Context.java", "package android.content; public class Context { public void startActivity(Intent i){} }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestAppLocale.java"
+    harness.write_text(
+        """
+import com.nezha.control.AppLocaleHelper;
+
+public class TestAppLocale {
+    private static void ok(boolean cond, String msg) {
+        if (!cond) throw new AssertionError(msg);
+    }
+
+    public static void main(String[] args) {
+        // Package name validation
+        ok(AppLocaleHelper.isValidPackageName("com.google.android.apps.photos"), "valid photos pkg");
+        ok(AppLocaleHelper.isValidPackageName("jp.co.example_app1.main"), "valid underscore/digit pkg");
+        ok(!AppLocaleHelper.isValidPackageName(null), "null pkg");
+        ok(!AppLocaleHelper.isValidPackageName(""), "empty pkg");
+        ok(!AppLocaleHelper.isValidPackageName("single"), "single segment pkg");
+        ok(!AppLocaleHelper.isValidPackageName("com.evil; rm -rf /"), "semicolon injection");
+        ok(!AppLocaleHelper.isValidPackageName("com.evil`id`"), "backtick injection");
+        ok(!AppLocaleHelper.isValidPackageName("com.evil.pkg name"), "space in pkg");
+        ok(!AppLocaleHelper.isValidPackageName("../etc/passwd"), "path traversal pkg");
+        ok(!AppLocaleHelper.isValidPackageName("123.bad.pkg"), "digit leading pkg");
+
+        // Locale tag validation
+        ok(AppLocaleHelper.isValidLocaleTag(""), "empty reset allowed");
+        ok(AppLocaleHelper.isValidLocaleTag("zh-Hant-TW"), "zh-Hant-TW");
+        ok(AppLocaleHelper.isValidLocaleTag("zh-Hans-CN"), "zh-Hans-CN");
+        ok(AppLocaleHelper.isValidLocaleTag("en-US"), "en-US");
+        ok(AppLocaleHelper.isValidLocaleTag("ja-JP,en-US"), "multi fallback tags");
+        ok(!AppLocaleHelper.isValidLocaleTag(null), "null tag");
+        ok(!AppLocaleHelper.isValidLocaleTag("ja-JP; rm -rf"), "semicolon in locale");
+        ok(!AppLocaleHelper.isValidLocaleTag("`id`"), "backtick in locale");
+        ok(!AppLocaleHelper.isValidLocaleTag("en-US | cat"), "pipe in locale");
+        ok(!AppLocaleHelper.isValidLocaleTag("zh TW"), "space in locale");
+        ok(!AppLocaleHelper.isValidLocaleTag("../en"), "traversal in locale");
+        ok(!AppLocaleHelper.isValidLocaleTag("ja-JP,"), "trailing comma");
+        ok(!AppLocaleHelper.isValidLocaleTag(",ja-JP"), "leading comma");
+
+        // parseGetAppLocalesOutput
+        ok("ja-JP,en-US".equals(AppLocaleHelper.parseGetAppLocalesOutput("Locales for com.example.app are [ja-JP,en-US]")), "multi parse");
+        ok("zh-Hant-TW".equals(AppLocaleHelper.parseGetAppLocalesOutput("Locales for com.example.app are [zh-Hant-TW].")), "single parse with dot");
+        ok("".equals(AppLocaleHelper.parseGetAppLocalesOutput("Locales for com.example.app are empty.")), "empty sentence");
+        ok("".equals(AppLocaleHelper.parseGetAppLocalesOutput("Locales for com.example.app are []")), "empty brackets");
+        ok("".equals(AppLocaleHelper.parseGetAppLocalesOutput("")), "blank output");
+        ok(AppLocaleHelper.parseGetAppLocalesOutput("Error: Unknown command: get-app-locales") == null, "error output -> null");
+        ok(AppLocaleHelper.parseGetAppLocalesOutput("Exception occurred while executing") == null, "exception output -> null");
+        ok(AppLocaleHelper.parseGetAppLocalesOutput("unexpected gibberish") == null, "unexpected -> null");
+        ok(AppLocaleHelper.parseGetAppLocalesOutput(null) == null, "null stdout -> null");
+
+        System.out.println("APP_LOCALE_JVM_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SuExecutor.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "AppLocaleHelper.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestAppLocale"], text=True)
+    assert "APP_LOCALE_JVM_OK" in out
+
+
+def test_app_vulkan_helper_validation_and_csv_jvm(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/os/Looper.java", "package android.os; public class Looper { public static Looper getMainLooper(){ return null; } public static Looper myLooper(){ return null; } }"),
+        ("android/util/Log.java", "package android.util; public final class Log { public static int w(String t, String m){ return 0; } }"),
+        ("android/net/Uri.java", "package android.net; public class Uri { public static Uri parse(String s){ return new Uri(); } }"),
+        ("android/content/Intent.java", "package android.content; import android.net.Uri; public class Intent { public static final int FLAG_ACTIVITY_NEW_TASK=1; public Intent(String a){} public Intent setData(Uri u){ return this; } public Intent addFlags(int f){ return this; } }"),
+        ("android/content/Context.java", "package android.content; public class Context { public void startActivity(Intent i){} }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestAppVulkan.java"
+    harness.write_text(
+        """
+import com.nezha.control.AppVulkanHelper;
+import java.util.LinkedHashMap;
+
+public class TestAppVulkan {
+    private static void ok(boolean cond, String msg) {
+        if (!cond) throw new AssertionError(msg);
+    }
+
+    public static void main(String[] args) {
+        ok(AppVulkanHelper.isValidAngleMode("default"), "default valid");
+        ok(AppVulkanHelper.isValidAngleMode("native"), "native valid");
+        ok(AppVulkanHelper.isValidAngleMode("angle"), "angle valid");
+        ok(!AppVulkanHelper.isValidAngleMode("vulkan"), "vulkan rejected");
+        ok(!AppVulkanHelper.isValidAngleMode("angle;id"), "injection rejected");
+        ok(!AppVulkanHelper.isValidAngleMode(null), "null rejected");
+
+        // null, "null", empty
+        AppVulkanHelper.AngleSelectionState s1 = AppVulkanHelper.parseAngleSelectionMap(null, "null");
+        ok(!s1.malformed && s1.map.isEmpty(), "null/'null' must be clean empty");
+        AppVulkanHelper.AngleSelectionState s2 = AppVulkanHelper.parseAngleSelectionMap("", "");
+        ok(!s2.malformed && s2.map.isEmpty(), "empty must be clean empty");
+
+        // Multiple aligned entries + dropping default/invalid modes
+        AppVulkanHelper.AngleSelectionState s3 = AppVulkanHelper.parseAngleSelectionMap(
+                "com.game.a,com.game.b,com.game.c",
+                "angle,native,default"
+        );
+        ok(!s3.malformed, "aligned parse must not be malformed");
+        ok(s3.map.size() == 2, "default entry dropped, expected 2");
+        ok("angle".equals(s3.map.get("com.game.a")), "game.a angle");
+        ok("native".equals(s3.map.get("com.game.b")), "game.b native");
+
+        // Mismatched lengths -> malformed=true (must refuse silent overwrite)
+        AppVulkanHelper.AngleSelectionState s4 = AppVulkanHelper.parseAngleSelectionMap(
+                "com.game.a,com.game.b",
+                "angle"
+        );
+        ok(s4.malformed, "length mismatch must be malformed");
+        AppVulkanHelper.AngleSelectionState s5 = AppVulkanHelper.parseAngleSelectionMap("com.game.a", "null");
+        ok(s5.malformed, "one-sided null must be malformed");
+
+        // Serialize removes default & keeps order
+        LinkedHashMap<String, String> m = new LinkedHashMap<>();
+        m.put("com.game.one", "angle");
+        m.put("com.game.two", "default");
+        m.put("com.game.three", "native");
+        m.put("bad;pkg", "angle");
+        AppVulkanHelper.CsvPair pair = AppVulkanHelper.serializeAngleSelectionMap(m);
+        ok("com.game.one,com.game.three".equals(pair.pkgsCsv), "serialized pkgsCsv: " + pair.pkgsCsv);
+        ok("angle,native".equals(pair.valuesCsv), "serialized valuesCsv: " + pair.valuesCsv);
+
+        AppVulkanHelper.CsvPair emptyPair = AppVulkanHelper.serializeAngleSelectionMap(new LinkedHashMap<>());
+        ok("".equals(emptyPair.pkgsCsv) && "".equals(emptyPair.valuesCsv), "empty serialize");
+
+        System.out.println("APP_VULKAN_JVM_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SuExecutor.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "AppLocaleHelper.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "AppVulkanHelper.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestAppVulkan"], text=True)
+    assert "APP_VULKAN_JVM_OK" in out
+
+
+def test_v270_locale_vulkan_static_safety_checks():
+    import re
+
+    def strip_java_comments(src: str) -> str:
+        src = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
+        return re.sub(r"//.*", "", src)
+
+    for rel in (
+        "app/src/com/nezha/control/AppLocaleHelper.java",
+        "app/src/com/nezha/control/AppVulkanHelper.java",
+    ):
+        code = strip_java_comments((REPO_ROOT / rel).read_text(encoding="utf-8"))
+        assert "SuExecutor." in code, f"{rel} must route privileged commands via SuExecutor"
+        assert "while (true)" not in code and "while(true)" not in code, f"{rel} must have zero polling loops"
+        assert "deviceidle whitelist" not in code, f"{rel} must never touch deviceidle whitelist"
+        assert 'File("/sys' not in code and 'File("/vendor' not in code, f"{rel} must not directly probe /sys or /vendor via File"
+
+    prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    assert "debug.hwui.renderer=skiavk" not in prop_txt
+    assert "angle_gl_driver_all_angle=1" not in prop_txt
+
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert len(re.findall(r"<service\b", manifest_txt)) == 9
+    assert "CHANGE_CONFIGURATION" not in manifest_txt
+
+    cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
+    assert '"app_locales"' in cb_txt
+    assert '"app_angle_modes"' in cb_txt
+

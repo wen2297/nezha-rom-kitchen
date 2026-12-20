@@ -120,7 +120,52 @@ public final class ConfigBackupHelper {
                 return new ValidationResult(false, "不支援的備份版本 schema=" + schema, null);
             }
             JSONObject sanitized = stripForbiddenFields(obj);
-            return new ValidationResult(true, "格式驗證通過（schema v" + schema + "）", sanitized);
+            int invalidCount = 0;
+            if (sanitized.has("app_locales")) {
+                JSONObject locObj = sanitized.optJSONObject("app_locales");
+                if (locObj != null) {
+                    JSONObject cleanLoc = new JSONObject();
+                    Iterator<String> lit = locObj.keys();
+                    while (lit.hasNext()) {
+                        String pkg = lit.next().trim();
+                        String tag = locObj.optString(pkg, "").trim();
+                        if (AppLocaleHelper.isValidPackageName(pkg) && AppLocaleHelper.isValidLocaleTag(tag) && !tag.isEmpty()) {
+                            cleanLoc.put(pkg, tag);
+                        } else {
+                            invalidCount++;
+                        }
+                    }
+                    sanitized.put("app_locales", cleanLoc);
+                } else {
+                    sanitized.remove("app_locales");
+                    invalidCount++;
+                }
+            }
+            if (sanitized.has("app_angle_modes")) {
+                JSONObject angObj = sanitized.optJSONObject("app_angle_modes");
+                if (angObj != null) {
+                    JSONObject cleanAng = new JSONObject();
+                    Iterator<String> ait = angObj.keys();
+                    while (ait.hasNext()) {
+                        String pkg = ait.next().trim();
+                        String mode = angObj.optString(pkg, "").trim();
+                        if (AppLocaleHelper.isValidPackageName(pkg)
+                                && (AppVulkanHelper.MODE_NATIVE.equals(mode) || AppVulkanHelper.MODE_ANGLE.equals(mode))) {
+                            cleanAng.put(pkg, mode);
+                        } else {
+                            invalidCount++;
+                        }
+                    }
+                    sanitized.put("app_angle_modes", cleanAng);
+                } else {
+                    sanitized.remove("app_angle_modes");
+                    invalidCount++;
+                }
+            }
+            String note = invalidCount > 0
+                    ? ("格式驗證通過（schema v" + schema + "，已略過 " + invalidCount + " 筆不合法語系／圖形項目）")
+                    : ("格式驗證通過（schema v" + schema + "）");
+            return new ValidationResult(true, note, sanitized);
         } catch (Throwable t) {
             return new ValidationResult(false, "JSON 解析失敗：" + t.getMessage(), null);
         }
@@ -137,6 +182,7 @@ public final class ConfigBackupHelper {
                 "screenshot_mode", "screenshot_packages", "hide_apps_enable",
                 "hide_apps_config", "caller_rules", "scene_auto_enable",
                 "scene_rules", "game_boost_pkgs", "spoof_config",
+                "app_locales", "app_angle_modes",
                 "lock_120hz", "force_high_blur", "freeform_unlimited",
                 "charge_limit", "hw_touch_300hz", "hw_camera_map",
                 "keybox_enable", "keybox_targets"
@@ -207,6 +253,42 @@ public final class ConfigBackupHelper {
                 root.put("spoof_config", spoof.trim());
             }
 
+            // Per-App Locales (non-empty only)
+            if (ctx != null && ctx.getPackageManager() != null) {
+                java.util.List<String> installedPkgs = new java.util.ArrayList<>();
+                for (android.content.pm.ApplicationInfo ai : ctx.getPackageManager().getInstalledApplications(0)) {
+                    if (ai != null && ai.packageName != null && !ai.packageName.equals(ctx.getPackageName())) {
+                        installedPkgs.add(ai.packageName);
+                    }
+                }
+                java.util.Map<String, String> locales = AppLocaleHelper.getBatchAppLocales(installedPkgs);
+                if (!locales.isEmpty()) {
+                    JSONObject locJson = new JSONObject();
+                    for (java.util.Map.Entry<String, String> e : locales.entrySet()) {
+                        if (AppLocaleHelper.isValidPackageName(e.getKey())
+                                && AppLocaleHelper.isValidLocaleTag(e.getValue())
+                                && !e.getValue().isEmpty()) {
+                            locJson.put(e.getKey(), e.getValue());
+                        }
+                    }
+                    if (locJson.length() > 0) root.put("app_locales", locJson);
+                }
+            }
+
+            // Per-App ANGLE/Vulkan modes (exclude "default")
+            AppVulkanHelper.AngleSelectionState angState = AppVulkanHelper.readSelectionState();
+            if (!angState.malformed && !angState.map.isEmpty()) {
+                JSONObject angJson = new JSONObject();
+                for (java.util.Map.Entry<String, String> e : angState.map.entrySet()) {
+                    String m = e.getValue();
+                    if (AppLocaleHelper.isValidPackageName(e.getKey())
+                            && (AppVulkanHelper.MODE_NATIVE.equals(m) || AppVulkanHelper.MODE_ANGLE.equals(m))) {
+                        angJson.put(e.getKey(), m);
+                    }
+                }
+                if (angJson.length() > 0) root.put("app_angle_modes", angJson);
+            }
+
             // Display & hardware preferences
             root.put("lock_120hz", PrivilegedHelper.getProp(NezhaProps.PROP_LOCK_120HZ, "0"));
             root.put("force_high_blur", PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
@@ -262,8 +344,26 @@ public final class ConfigBackupHelper {
         return fallback.getAbsolutePath();
     }
 
+    public static final class ApplyResult {
+        public final boolean ok;
+        public final String message;
+
+        public ApplyResult(boolean ok, String message) {
+            this.ok = ok;
+            this.message = message != null ? message : "";
+        }
+    }
+
     public static boolean applyValidatedConfig(Context ctx, JSONObject raw) {
+        return applyValidatedConfigDetailed(ctx, raw).ok;
+    }
+
+    public static ApplyResult applyValidatedConfigDetailed(Context ctx, JSONObject raw) {
         JSONObject cfg = stripForbiddenFields(raw);
+        int locOk = 0;
+        int locSkip = 0;
+        int angOk = 0;
+        int angSkip = 0;
         try {
             if (cfg.has("screenshot_mode")) {
                 PrivilegedHelper.setProp(NezhaProps.PROP_SCREENSHOT_MODE, String.valueOf(cfg.optInt("screenshot_mode", 0)));
@@ -325,6 +425,37 @@ public final class ConfigBackupHelper {
             if (!spoof.isEmpty()) {
                 PrivilegedHelper.putSetting(ctx, "secure", SpoofHelper.SECURE_KEY_SPOOF, spoof);
             }
+            JSONObject locObj = cfg.optJSONObject("app_locales");
+            if (locObj != null) {
+                Iterator<String> lit = locObj.keys();
+                while (lit.hasNext()) {
+                    String pkg = lit.next().trim();
+                    String tag = locObj.optString(pkg, "").trim();
+                    if (!AppLocaleHelper.isValidPackageName(pkg) || !AppLocaleHelper.isValidLocaleTag(tag) || tag.isEmpty()) {
+                        locSkip++;
+                        continue;
+                    }
+                    AppLocaleHelper.OpResult lr = AppLocaleHelper.setAppLocales(pkg, tag, false);
+                    if (lr.ok) locOk++;
+                    else locSkip++;
+                }
+            }
+            JSONObject angObj = cfg.optJSONObject("app_angle_modes");
+            if (angObj != null) {
+                Iterator<String> ait = angObj.keys();
+                while (ait.hasNext()) {
+                    String pkg = ait.next().trim();
+                    String mode = angObj.optString(pkg, "").trim();
+                    if (!AppLocaleHelper.isValidPackageName(pkg)
+                            || (!AppVulkanHelper.MODE_NATIVE.equals(mode) && !AppVulkanHelper.MODE_ANGLE.equals(mode))) {
+                        angSkip++;
+                        continue;
+                    }
+                    AppVulkanHelper.OpResult ar = AppVulkanHelper.setAppAngleMode(pkg, mode, false);
+                    if (ar.ok) angOk++;
+                    else angSkip++;
+                }
+            }
             if (cfg.has("lock_120hz")) {
                 DisplayRefreshHelper.setRefreshMode(ctx, "1".equals(cfg.optString("lock_120hz", "0")));
             }
@@ -351,9 +482,16 @@ public final class ConfigBackupHelper {
             if (!kbTargets.isEmpty()) {
                 PrivilegedHelper.putSetting(ctx, "secure", IntegrityHelper.SECURE_KEY_KEYBOX_TARGETS, kbTargets);
             }
-            return true;
-        } catch (Throwable ignored) {
-            return false;
+            StringBuilder msg = new StringBuilder("設定已還原完成！");
+            if (locOk + locSkip > 0) {
+                msg.append(" 語系成功 ").append(locOk).append(" / 略過 ").append(locSkip);
+            }
+            if (angOk + angSkip > 0) {
+                msg.append("；圖形成功 ").append(angOk).append(" / 略過 ").append(angSkip);
+            }
+            return new ApplyResult(true, msg.toString());
+        } catch (Throwable t) {
+            return new ApplyResult(false, "還原套用失敗：" + t.getMessage());
         }
     }
 }

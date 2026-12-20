@@ -185,7 +185,7 @@ public class MainActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NezhaControl v2.6");
+        title.setText("NezhaControl v2.7");
         title.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
         title.setTextSize(19f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2057,11 +2057,11 @@ public class MainActivity extends Activity {
                                         .setTitle("確認還原設定（" + vr.message + "）")
                                         .setMessage(preview)
                                         .setPositiveButton("確定套用", (d2, w2) -> mExecutor.execute(() -> {
-                                            boolean ok = ConfigBackupHelper.applyValidatedConfig(this, vr.json);
+                                            ConfigBackupHelper.ApplyResult ar = ConfigBackupHelper.applyValidatedConfigDetailed(this, vr.json);
                                             mMainHandler.post(() -> {
                                                 Toast.makeText(
                                                         this,
-                                                        ok ? "設定已還原完成！" : "還原套用失敗",
+                                                        ar.message,
                                                         Toast.LENGTH_LONG
                                                 ).show();
                                                 refreshAllStatesAsync();
