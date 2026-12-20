@@ -815,14 +815,27 @@ if [[ -f "${TWEAKS_PROP}" ]]; then
         fi
     done
 
+    NEZHA_CTRL_VCODE=""
+    NEZHA_CTRL_VNAME=""
+    if [[ "${SKIP_APP}" -eq 0 && -f "${NEZHA_APK}" && -n "${AAPT2_BIN:-}" ]]; then
+        CTRL_BADGING="$("${AAPT2_BIN}" dump badging "${NEZHA_APK}" 2>/dev/null | head -n 1 || true)"
+        NEZHA_CTRL_VCODE="$(printf '%s\n' "${CTRL_BADGING}" | sed -nE "s/.*versionCode='([0-9]+)'.*/\1/p" | head -n 1 || true)"
+        NEZHA_CTRL_VNAME="$(printf '%s\n' "${CTRL_BADGING}" | sed -nE "s/.*versionName='([^']+)'.*/\1/p" | head -n 1 || true)"
+        if [[ -n "${NEZHA_CTRL_VCODE}" ]]; then
+            log_info "  Detected NezhaControl.apk version: ${NEZHA_CTRL_VNAME:-unknown} (code=${NEZHA_CTRL_VCODE})"
+        fi
+    fi
+
     if [[ -n "${TARGET_PROP}" ]]; then
-        "${PYTHON3_BIN}" - "${TWEAKS_PROP}" "${TARGET_PROP}" "${SKIP_ART_TWEAKS}" << 'PYEOF'
+        "${PYTHON3_BIN}" - "${TWEAKS_PROP}" "${TARGET_PROP}" "${SKIP_ART_TWEAKS}" "${NEZHA_CTRL_VCODE}" "${NEZHA_CTRL_VNAME}" << 'PYEOF'
 import sys
 from pathlib import Path
 
 tweaks_path = Path(sys.argv[1])
 target_path = Path(sys.argv[2])
 skip_art = len(sys.argv) > 3 and sys.argv[3] == "1"
+ctrl_vcode = sys.argv[4].strip() if len(sys.argv) > 4 else ""
+ctrl_vname = sys.argv[5].strip() if len(sys.argv) > 5 else ""
 
 FORBIDDEN = (
     "ro.build.fingerprint",
@@ -874,6 +887,11 @@ for raw in tweaks_path.read_text(encoding="utf-8").splitlines():
     if skip_art and k in ART_USAP_KEYS:
         continue
     tweaks[k] = v
+
+if ctrl_vcode:
+    tweaks["ro.nezha.control.version_code"] = ctrl_vcode
+if ctrl_vname:
+    tweaks["ro.nezha.control.version_name"] = ctrl_vname
 
 existing_lines = target_path.read_text(encoding="utf-8", errors="ignore").splitlines()
 updated_lines = []

@@ -132,7 +132,7 @@ public final class ArtOptimizerHelper {
             if (proc != null) {
                 proc.destroyForcibly();
             }
-            new Thread(() -> PrivilegedHelper.execRoot(
+            new Thread(() -> SuExecutor.execRoot(
                     "pm bg-dexopt-job --cancel 2>/dev/null || true\n"
                             + "pkill -f '[d]exopt-packages' 2>/dev/null || true\n"
                             + "pkill -f '[d]ex2oat' 2>/dev/null || true\n"
@@ -159,7 +159,7 @@ public final class ArtOptimizerHelper {
      */
     public static List<CoreArtStatus> inspectCoreArtStatus() {
         List<CoreArtStatus> list = new ArrayList<>();
-        PrivilegedHelper.ExecResult dsRes = PrivilegedHelper.execRoot(
+        SuExecutor.Result dsRes = SuExecutor.execRoot(
                 "dumpsys package dexopt 2>/dev/null"
         );
         String dumpsysOut = dsRes.stdout != null ? dsRes.stdout : "";
@@ -170,7 +170,7 @@ public final class ArtOptimizerHelper {
             CoreArtStatus parsed = parseDumpsysDexoptForPackage(dumpsysOut, pkg, label);
 
             if (STATUS_NO_RECORD.equals(parsed.compilerFilter)) {
-                PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+                SuExecutor.Result res = SuExecutor.execRoot(
                         "pm art dump " + PrivilegedHelper.shellQuote(pkg) + " 2>/dev/null"
                 );
                 if (res.ok && res.stdout != null && !res.stdout.trim().isEmpty()) {

@@ -748,15 +748,17 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
     if fw_report_file.is_file():
         fw_report_txt = fw_report_file.read_text(encoding="utf-8", errors="ignore").strip()
         sum_m = re.search(
-            r"^Summary:\s*jars=(\d+)\s+smali_files=(\d+)\s+applied=(\d+)\s+skipped=(\d+)\s+hit=(\d+)\s+skip=(\d+)\s+miss=(\d+)\s*$",
+            r"^Summary:\s*jars=(\d+)\s+smali_files=(\d+)\s+applied=(\d+)\s+skipped=(\d+)"
+            r"(?:\s+missed=(\d+))?\s+hit=(\d+)\s+skip=(\d+)\s+miss=(\d+)\s*$",
             fw_report_txt,
             re.MULTILINE,
         )
         if sum_m:
-            _, smali_n, app_n, skp_n, hits, skips, misses = (int(g) for g in sum_m.groups())
+            _, smali_n, app_n, skp_n, missed_opt, hits, skips, misses_legacy = sum_m.groups()
+            missed_n = int(missed_opt) if missed_opt is not None else int(misses_legacy)
             detail = (
-                f"smali_files={smali_n}, applied={app_n}, skipped={skp_n}, "
-                f"HIT={hits}, SKIP={skips}, MISS={misses}（完整明細已附於報告底部）"
+                f"smali_files={smali_n}, applied={app_n}, skipped={skp_n}, missed={missed_n}, "
+                f"HIT={hits}, SKIP={skips}, MISS={misses_legacy}（完整明細已附於報告底部）"
             )
         else:
             hits = sum(1 for ln in fw_report_txt.splitlines() if "[HIT ]" in ln)

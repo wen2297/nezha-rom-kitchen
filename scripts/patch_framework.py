@@ -55,6 +55,184 @@ class PatchResult:
     already_patched: List[str] = dataclasses.field(default_factory=list)
 
 
+@dataclasses.dataclass(frozen=True)
+class HookRule:
+    rule_id: str
+    target_class: str
+    candidate_jars: Tuple[str, ...]
+    method_pattern: str
+    return_type: str
+    relocatable_on_overflow: bool
+    fallback_policy: str
+    skip_flag: Optional[str] = None
+    dex_markers: Tuple[bytes, ...] = ()
+    description: str = ""
+
+
+# Single Source of Truth for every framework/services/miui-services hook rule.
+# Shared by patch_framework.py (pre-filter, reporting) and diff_base_rom.py (base ROM diff).
+HOOK_RULES: Tuple[HookRule, ...] = (
+    HookRule(
+        rule_id="framework.apk_sig_verifier",
+        target_class="Landroid/util/apk/ApkSignatureVerifier;",
+        candidate_jars=("framework",),
+        method_pattern=r"^(getMinimumSignatureSchemeVersionForTargetSdk|verifySignatures|verifyV[1-4](?:AndBelow)?(?:Signatures|Scheme|Signature))$",
+        return_type="I|Z|V|L",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        dex_markers=(b"Landroid/util/apk/ApkSignatureVerifier;",),
+        description="Disable APK signature hash verification (persist.sys.nezha.disable_sig_verify)",
+    ),
+    HookRule(
+        rule_id="framework.signing_details",
+        target_class="Landroid/content/pm/SigningDetails;",
+        candidate_jars=("framework",),
+        method_pattern=r"^(checkCapability|checkCapabilityRecover|hasAncestorOrSelf|signaturesMatchExactly)$",
+        return_type="Z",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        dex_markers=(b"Landroid/content/pm/SigningDetails;",),
+        description="Allow signature mismatch install (persist.sys.nezha.allow_sig_mismatch)",
+    ),
+    HookRule(
+        rule_id="framework.cross_window_blur",
+        target_class="Landroid/view/CrossWindowBlurListeners;",
+        candidate_jars=("framework",),
+        method_pattern=r"^isCrossWindowBlurEnabled$",
+        return_type="Z",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        dex_markers=(b"Landroid/view/CrossWindowBlurListeners;",),
+        description="Force high-tier cross-window blur (persist.sys.nezha.force_high_blur)",
+    ),
+    HookRule(
+        rule_id="framework.spoof_instrumentation",
+        target_class="Landroid/app/Instrumentation;",
+        candidate_jars=("framework",),
+        method_pattern=r"^newApplication$",
+        return_type="Landroid/app/Application;",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        skip_flag="skip_spoof",
+        dex_markers=(b"Landroid/app/Instrumentation;",),
+        description="Per-app Build prop spoofing on app launch (Settings.Secure nezha_spoof_config)",
+    ),
+    HookRule(
+        rule_id="framework.spoof_package_manager",
+        target_class="Landroid/app/ApplicationPackageManager;",
+        candidate_jars=("framework",),
+        method_pattern=r"^hasSystemFeature$",
+        return_type="Z",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        skip_flag="skip_spoof",
+        dex_markers=(b"Landroid/app/ApplicationPackageManager;",),
+        description="Google Photos Pixel XL system feature override",
+    ),
+    HookRule(
+        rule_id="framework.keybox_keystore",
+        target_class="Landroid/security/keystore2/AndroidKeyStoreSpi;",
+        candidate_jars=("framework",),
+        method_pattern=r"^engineGetCertificateChain$",
+        return_type="[Ljava/security/cert/Certificate;",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        skip_flag="skip_keybox",
+        dex_markers=(b"Landroid/security/keystore2/AndroidKeyStoreSpi;",),
+        description="ROM-native Keybox attestation certificate chain override",
+    ),
+    HookRule(
+        rule_id="services.window_state_secure",
+        target_class="Lcom/android/server/wm/WindowState;",
+        candidate_jars=("services",),
+        method_pattern=r"^isSecureLocked$",
+        return_type="Z",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        dex_markers=(b"Lcom/android/server/wm/WindowState;",),
+        description="Unlock FLAG_SECURE screenshot restrictions (persist.sys.nezha.screenshot_mode)",
+    ),
+    HookRule(
+        rule_id="services.pm_core_patches",
+        target_class="Lcom/android/server/pm/PackageManagerServiceUtils;",
+        candidate_jars=("services",),
+        method_pattern=r"^(checkDowngrade|verifySignatures|compareSignatures.*)$",
+        return_type="V|Z|I",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        dex_markers=(b"Lcom/android/server/pm/",),
+        description="Allow downgrade, disable signature verify, allow signature mismatch",
+    ),
+    HookRule(
+        rule_id="services.verifying_session",
+        target_class="Lcom/android/server/pm/VerifyingSession;",
+        candidate_jars=("services",),
+        method_pattern=r"^isVerificationEnabled$",
+        return_type="Z",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        skip_flag="skip_install_bypass",
+        dex_markers=(b"VerifyingSession",),
+        description="Bypass APK pre-install verification prompt (persist.sys.nezha.skip_install_scan)",
+    ),
+    HookRule(
+        rule_id="services.apps_filter_hide",
+        target_class="Lcom/android/server/pm/AppsFilterBase;",
+        candidate_jars=("services",),
+        method_pattern=r"^shouldFilterApplication$",
+        return_type="Z",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        skip_flag="skip_app_hide",
+        dex_markers=(b"Lcom/android/server/pm/AppsFilterBase;", b"shouldFilterApplication"),
+        description="ROM-native hidden app visibility filter (NezhaHideUtils)",
+    ),
+    HookRule(
+        rule_id="miui.freeform_limit",
+        target_class="MiuiFreeForm*",
+        candidate_jars=("services", "miui-services"),
+        method_pattern=r"^getMaxMiuiFreeFormStackCount.*$",
+        return_type="I",
+        relocatable_on_overflow=True,
+        fallback_policy="skip_jar_on_overflow_and_emit_candidates",
+        dex_markers=(b"getMaxMiuiFreeFormStackCount", b"FreeForm", b"Freeform", b"StackCount", b"MaxMiui"),
+        description="Unlock HyperOS freeform simultaneous window cap (2 -> 8)",
+    ),
+    HookRule(
+        rule_id="miui.pm_stub_scan_bypass",
+        target_class="PackageManagerServiceStubImpl",
+        candidate_jars=("miui-services",),
+        method_pattern=r".*(install|verify|check|scan).*",
+        return_type="Z|V|I",
+        relocatable_on_overflow=True,
+        fallback_policy="skip_jar_on_overflow",
+        skip_flag="skip_install_bypass",
+        dex_markers=(b"PackageManagerServiceStubImpl",),
+        description="Bypass HyperOS pre-install security scan trigger",
+    ),
+)
+
+
+def get_rules_for_target(
+    target_kind: str,
+    skip_spoof: bool = False,
+    skip_keybox: bool = False,
+    skip_install_bypass: bool = False,
+    skip_app_hide: bool = False,
+) -> List[HookRule]:
+    skip_state = {
+        "skip_spoof": skip_spoof,
+        "skip_keybox": skip_keybox,
+        "skip_install_bypass": skip_install_bypass,
+        "skip_app_hide": skip_app_hide,
+    }
+    return [
+        rule
+        for rule in HOOK_RULES
+        if target_kind in rule.candidate_jars and not (rule.skip_flag and skip_state.get(rule.skip_flag, False))
+    ]
+
+
 METHOD_HEADER_RE = re.compile(
     r"^\.method\s+(?P<access>[^\n]*?)\s*(?P<name>[A-Za-z0-9_$<>-]+)\((?P<params>[^)]*)\)(?P<ret>\S+)\s*$"
 )
@@ -1051,47 +1229,17 @@ def _dex_may_contain_targets(
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
 ) -> bool:
-    """Fast raw-byte pre-filter so untouched DEXes in framework/services are skipped cleanly."""
-    if target_kind == "framework":
-        matched = (
-            b"Landroid/util/apk/ApkSignatureVerifier;" in dex_bytes
-            or b"Landroid/content/pm/SigningDetails;" in dex_bytes
-            or b"Landroid/view/CrossWindowBlurListeners;" in dex_bytes
-        )
-        if not skip_spoof:
-            matched = (
-                matched
-                or b"Landroid/app/Instrumentation;" in dex_bytes
-                or b"Landroid/app/ApplicationPackageManager;" in dex_bytes
-            )
-        if not skip_keybox:
-            matched = matched or b"Landroid/security/keystore2/AndroidKeyStoreSpi;" in dex_bytes
-        return matched
-    if target_kind == "services":
-        matched = (
-            b"Lcom/android/server/wm/WindowState;" in dex_bytes
-            or b"Lcom/android/server/pm/" in dex_bytes
-            or b"getMaxMiuiFreeFormStackCount" in dex_bytes
-            or any(kw in dex_bytes for kw in FREEFORM_CANDIDATE_BYTES)
-        )
-        if not skip_install_bypass:
-            matched = matched or b"VerifyingSession" in dex_bytes
-        if not skip_app_hide:
-            matched = (
-                matched
-                or b"Lcom/android/server/pm/AppsFilterBase;" in dex_bytes
-                or b"shouldFilterApplication" in dex_bytes
-            )
-        return matched
-    if target_kind == "miui-services":
-        matched = (
-            b"getMaxMiuiFreeFormStackCount" in dex_bytes
-            or any(kw in dex_bytes for kw in FREEFORM_CANDIDATE_BYTES)
-        )
-        if not skip_install_bypass:
-            matched = matched or (b"PackageManagerServiceStubImpl" in dex_bytes)
-        return matched
-    return True
+    """Fast raw-byte pre-filter derived directly from HOOK_RULES Single Source of Truth."""
+    rules = get_rules_for_target(
+        target_kind,
+        skip_spoof=skip_spoof,
+        skip_keybox=skip_keybox,
+        skip_install_bypass=skip_install_bypass,
+        skip_app_hide=skip_app_hide,
+    )
+    if not rules:
+        return target_kind not in ("framework", "services", "miui-services")
+    return any(marker in dex_bytes for rule in rules for marker in rule.dex_markers)
 
 
 def _apply_smali_dir_patches(
@@ -1858,14 +2006,16 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
     are both derived directly from each summary's `results` (List[PatchResult]), so no
     patched class/method can ever be omitted from the summary.
     """
-    lines: List[str] = ["=== Nezha Framework Hook Patch Report ==="]
+    lines: List[str] = [
+        "=== Nezha Framework Hook Patch Report ===",
+        f"Rules: {len(HOOK_RULES)} (Single Source of Truth: HOOK_RULES)",
+    ]
 
     freeform_summaries = [s for s in summaries if s.get("target_kind") in ("services", "miui-services")]
+    active_freeform_summaries = [fs for fs in freeform_summaries if fs.get("status") != "SKIPPED"]
     freeform_hit = False
     combined_ff_candidates: List[str] = []
-    for fs in freeform_summaries:
-        if fs.get("status") == "SKIPPED":
-            continue
+    for fs in active_freeform_summaries:
         for r in list(fs.get("results") or []):
             all_sigs = list(r.patches_applied) + list(r.already_patched)
             if any("getMaxMiuiFreeFormStackCount" in sig for sig in all_sigs):
@@ -1873,6 +2023,13 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
         for cand in list(fs.get("freeform_candidates") or []):
             if cand not in combined_ff_candidates and len(combined_ff_candidates) < MAX_FREEFORM_CANDIDATES:
                 combined_ff_candidates.append(cand)
+
+    freeform_missed = bool(active_freeform_summaries and not freeform_hit)
+    freeform_miss_owner = (
+        str(active_freeform_summaries[-1].get("target_kind"))
+        if freeform_missed
+        else None
+    )
 
     total_smali_files = 0
     total_applied = 0
@@ -1895,7 +2052,7 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
             total_skip_groups += 1
             lines.append(
                 f"[{kind}] jar={jar_name} status=SKIPPED patched_dexes=[] hooks_dex=none "
-                f"smali_files=0 applied=0 skipped=0"
+                f"smali_files=0 applied=0 skipped=0 missed=0"
             )
             lines.append(f"  [SKIP] {jar_name} -> SKIPPED ({skipped_reason})")
             continue
@@ -1903,14 +2060,16 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
         unique_files = len({r.file_path for r in results})
         jar_applied = sum(len(r.patches_applied) for r in results)
         jar_skipped = sum(len(r.already_patched) for r in results)
+        jar_missed = 1 if (freeform_missed and kind == freeform_miss_owner) else 0
 
         total_smali_files += unique_files
         total_applied += jar_applied
         total_skipped += jar_skipped
+        total_misses += jar_missed
 
         lines.append(
             f"[{kind}] jar={jar_name} patched_dexes={patched_dexes} hooks_dex={hooks_as or 'none'} "
-            f"smali_files={unique_files} applied={jar_applied} skipped={jar_skipped}"
+            f"smali_files={unique_files} applied={jar_applied} skipped={jar_skipped} missed={jar_missed}"
         )
         for sp in overflow_splits:
             lines.append(
@@ -1936,13 +2095,11 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
                     f"    - {rel_name}: applied={r.patches_applied} skipped={r.already_patched}"
                 )
 
-    active_freeform_summaries = [fs for fs in freeform_summaries if fs.get("status") != "SKIPPED"]
-    if active_freeform_summaries and not freeform_hit:
+    if freeform_missed:
         searched_jars = ", ".join(Path(str(fs.get("jar", ""))).name for fs in active_freeform_summaries)
         lines.append(
             f"[MISS] MiuiFreeForm.getMaxMiuiFreeFormStackCount* -> NOT FOUND in {searched_jars}"
         )
-        total_misses += 1
         if combined_ff_candidates:
             lines.append(
                 f"  [CANDIDATES] Top {len(combined_ff_candidates)} int-returning FreeForm/StackCount/MaxMiui "
@@ -1951,9 +2108,16 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
             for cand in combined_ff_candidates[:MAX_FREEFORM_CANDIDATES]:
                 lines.append(f"    - {cand}")
 
+    if any(s.get("target_kind") == "services" for s in summaries):
+        lines.append(
+            "[NOTE] App-hide scope: AppsFilterBase.shouldFilterApplication covers package visibility; "
+            "LauncherAppsService/AppPrediction (GoogleRecommendApp) are intentionally unhooked for stability "
+            "(disable launcher app suggestions in Settings if needed)."
+        )
+
     lines.append(
         f"Summary: jars={len(summaries)} smali_files={total_smali_files} "
-        f"applied={total_applied} skipped={total_skipped} "
+        f"applied={total_applied} skipped={total_skipped} missed={total_misses} "
         f"hit={total_hit_groups} skip={total_skip_groups} miss={total_misses}"
     )
     return "\n".join(lines) + "\n"

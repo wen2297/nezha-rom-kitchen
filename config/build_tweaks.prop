@@ -13,9 +13,10 @@
 ro.nezha.rom.edition=PlanB-CustomStock
 ro.nezha.rom.device=nezha
 ro.nezha.rom.platform=SM8850
-ro.nezha.rom.version=2.3.0
+ro.nezha.rom.version=2.4.0
 
 # --- Nezha 框架補丁預設值（全部預設關閉，可於 NezhaControl App 即時切換）---
+persist.sys.nezha.safe_mode=0
 persist.sys.nezha.allow_downgrade=0
 persist.sys.nezha.disable_sig_verify=0
 persist.sys.nezha.allow_sig_mismatch=0

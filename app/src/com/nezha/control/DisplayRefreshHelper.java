@@ -43,14 +43,14 @@ public final class DisplayRefreshHelper {
         String cmd = "settings put system min_refresh_rate 1.0\n"
                 + "settings put system peak_refresh_rate 120.0\n"
                 + "setprop " + NezhaProps.PROP_LOCK_120HZ + " 0\n";
-        return PrivilegedHelper.execRoot(cmd).ok;
+        return SuExecutor.execRoot(cmd).ok;
     }
 
     public static boolean enableGameHighRefreshMode(Context ctx) {
         String cmd = "settings put system min_refresh_rate 120.0\n"
                 + "settings put system peak_refresh_rate 120.0\n"
                 + "setprop " + NezhaProps.PROP_LOCK_120HZ + " 1\n";
-        return PrivilegedHelper.execRoot(cmd).ok;
+        return SuExecutor.execRoot(cmd).ok;
     }
 
     public static boolean setRefreshMode(Context ctx, boolean gameHighRefresh) {
@@ -76,7 +76,7 @@ public final class DisplayRefreshHelper {
             peakHz = PrivilegedHelper.getSetting(ctx, "system", "peak_refresh_rate", "未設定");
             lock120 = isGameHighRefreshEnabled();
 
-            PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+            SuExecutor.Result res = SuExecutor.execRoot(
                     "cat " + MI_DISPLAY_DYNAMIC_FPS_PATH + " 2>/dev/null"
             );
             if (res.ok && res.stdout != null && !res.stdout.trim().isEmpty()) {

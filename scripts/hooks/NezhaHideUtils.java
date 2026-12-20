@@ -3,6 +3,7 @@ package com.nezha.util;
 import android.app.ActivityThread;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.os.SystemProperties;
 import android.provider.Settings;
 
@@ -24,27 +25,30 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * 100% ROM-Native App Visibility Filter Hook Bridge for services.jar
  * ({@code com.android.server.pm.AppsFilterBase.shouldFilterApplication}).
  *
- * Placed in bootclasspath (framework.jar via nezha_hooks.dex) and references
- * ONLY public Android SDK + SystemProperties + ActivityThread APIs so it
- * can never raise NoClassDefFoundError inside system_server.
- *
- * Anti-Bootloop / Anti-Deadlock Guarantees:
- *   1. Hot-path instant bypass: if hide_apps_enable=="0" or hide_apps_ver is empty/"0",
- *      returns false immediately with ZERO Binder / SettingsProvider calls.
- *   2. ThreadLocal re-entrancy guard prevents infinite recursion if SettingsProvider
- *      itself triggers a package visibility lookup.
- *   3. Hardcoded immutable pass-through for root (0), system core (1000 / Settings /
- *      SystemUI / PermissionController / PackageInstaller / Providers / Control Center),
- *      self-queries (callingAppId == targetAppId), and null isolatedProcess callers.
- *   4. All external entry points wrapped in try-catch(Throwable) returning false on error.
+ * Hot-Path Design (Wave 1):
+ *   1. Immutable volatile {@link Snapshot} cache holding enabled flag, hidden package set,
+ *      pre-resolved integer appId array, and caller scope booleans.
+ *   2. Re-reads/decodes Settings.Secure["nezha_hide_apps_config"] ONLY when
+ *      {@code persist.sys.nezha.hide_apps_ver} changes. Steady-state hot path performs
+ *      ZERO I/O, ZERO Base64 decode, ZERO JSON parse, and ZERO heavy locks.
+ *   3. Fast early-exit order:
+ *        safe_mode=1 -> target==null -> hide_apps_enable=0 -> empty/0 ver ->
+ *        !snapshot.enabled || snapshot.hiddenPkgs.isEmpty() ->
+ *        hardcoded core pass-through (UID 0 / <10000 non-1000 / self-query) ->
+ *        integer appId array fast check -> package name check -> caller scope check.
+ *   4. LauncherAppsService inherits AppsFilterBase filtering. AppPrediction /
+ *      GoogleRecommendApp cached recommendation feeds are NOT blind-patched here to
+ *      preserve stability (disable launcher app suggestions if desired).
  */
 public final class NezhaHideUtils {
 
+    public static final String PROP_SAFE_MODE = "persist.sys.nezha.safe_mode";
     public static final String PROP_HIDE_APPS_ENABLE = "persist.sys.nezha.hide_apps_enable";
     public static final String PROP_HIDE_APPS_VER = "persist.sys.nezha.hide_apps_ver";
     public static final String SECURE_KEY_HIDE_CONFIG = "nezha_hide_apps_config";
@@ -56,6 +60,7 @@ public final class NezhaHideUtils {
     private static final int SYSTEM_UID = 1000;
     private static final int FIRST_APPLICATION_UID = 10000;
     private static final int PER_USER_RANGE = 100000;
+    private static final int[] EMPTY_INT_ARRAY = new int[0];
 
     public static final Set<String> LAUNCHER_PKGS = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList(
@@ -153,8 +158,40 @@ public final class NezhaHideUtils {
         }
     }
 
-    private static volatile String sCachedVer = null;
-    private static volatile HideConfig sCachedConfig = null;
+    /**
+     * Immutable hot-path state snapshot swapped atomically via a volatile reference.
+     */
+    public static final class Snapshot {
+        public final String ver;
+        public final boolean enabled;
+        public final Set<String> hiddenPkgs;
+        public final int[] hiddenAppIds;
+        public final boolean allAppIdsResolved;
+        public final HideConfig config;
+
+        public Snapshot(
+                String ver,
+                boolean enabled,
+                HideConfig config,
+                int[] hiddenAppIds,
+                boolean allAppIdsResolved
+        ) {
+            this.ver = ver != null ? ver : "";
+            this.config = config;
+            this.hiddenPkgs = config != null ? config.hiddenPkgs : Collections.emptySet();
+            this.enabled = enabled && !this.hiddenPkgs.isEmpty();
+            this.hiddenAppIds = hiddenAppIds != null ? hiddenAppIds : EMPTY_INT_ARRAY;
+            this.allAppIdsResolved = allAppIdsResolved;
+        }
+    }
+
+    private static final HideConfig EMPTY_CONFIG = new HideConfig(
+            Collections.emptySet(), true, true, true, true, false
+    );
+    private static final Snapshot EMPTY_SNAPSHOT = new Snapshot("", false, EMPTY_CONFIG, EMPTY_INT_ARRAY, true);
+
+    private static volatile Snapshot sSnapshot = EMPTY_SNAPSHOT;
+    private static final AtomicInteger sReloadCount = new AtomicInteger(0);
     private static final ThreadLocal<Boolean> sInLoad = new ThreadLocal<>();
 
     private static final Object NO_METHOD_SENTINEL = new Object();
@@ -163,8 +200,26 @@ public final class NezhaHideUtils {
     private NezhaHideUtils() {
     }
 
+    public static int getReloadCount() {
+        return sReloadCount.get();
+    }
+
+    public static void resetCache() {
+        sSnapshot = EMPTY_SNAPSHOT;
+        sReloadCount.set(0);
+    }
+
     public static boolean isProtectedTarget(String packageName) {
         return packageName == null || packageName.isEmpty() || CORE_PROTECTED_TARGETS.contains(packageName);
+    }
+
+    private static boolean containsInt(int[] arr, int target) {
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] == target) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -181,6 +236,10 @@ public final class NezhaHideUtils {
             int userId
     ) {
         try {
+            // 0. Global Safe Mode Fuse (zero extra work when safe_mode=1)
+            if ("1".equals(SystemProperties.get(PROP_SAFE_MODE, "0"))) {
+                return false;
+            }
             if (targetPkgSetting == null) {
                 return false;
             }
@@ -192,21 +251,48 @@ public final class NezhaHideUtils {
                 return false;
             }
 
+            // 1. Immutable volatile snapshot lookup (reloads ONLY when hide_apps_ver changes)
+            Snapshot snap = sSnapshot;
+            if (!ver.equals(snap.ver)) {
+                snap = reloadSnapshot(ver);
+            }
+            // Two-field early exit when disabled or empty
+            if (!snap.enabled || snap.hiddenPkgs.isEmpty()) {
+                return false;
+            }
+
+            // 2. Fast integer UID/appId pass-through before any reflection on caller
+            final int callingAppId = callingUid >= 0 ? (callingUid % PER_USER_RANGE) : -1;
+            if (callingAppId == 0) {
+                return false;
+            }
+            if (callingAppId > 0 && callingAppId < FIRST_APPLICATION_UID && callingAppId != SYSTEM_UID) {
+                return false;
+            }
+
+            final int rawTargetUid = extractAppId(targetPkgSetting);
+            final int targetAppId = rawTargetUid >= 0 ? (rawTargetUid % PER_USER_RANGE) : -1;
+            if (callingAppId > 0 && targetAppId > 0 && callingAppId == targetAppId) {
+                return false;
+            }
+
+            // 3. Fast integer appId membership check when snapshot UID map is complete
+            if (snap.allAppIdsResolved && snap.hiddenAppIds.length > 0 && targetAppId > 0) {
+                if (!containsInt(snap.hiddenAppIds, targetAppId)) {
+                    return false;
+                }
+            }
+
+            // 4. Target package check
             final String targetPkg = extractPackageName(targetPkgSetting);
-            if (isProtectedTarget(targetPkg)) {
+            if (isProtectedTarget(targetPkg) || !snap.hiddenPkgs.contains(targetPkg)) {
                 return false;
             }
 
-            final HideConfig cfg = loadConfigCached(ver);
-            if (cfg == null || cfg.hiddenPkgs.isEmpty() || !cfg.hiddenPkgs.contains(targetPkg)) {
-                return false;
-            }
-
-            final int targetUid = extractAppId(targetPkgSetting);
+            // 5. Caller metadata & scope check
             final Set<String> callingPackages = extractCallingPackages(callingSetting);
             final boolean callingIsSystem = extractIsSystem(callingSetting);
-
-            return evaluateFilter(callingUid, callingPackages, callingIsSystem, targetUid, targetPkg, cfg);
+            return evaluateFilter(callingUid, callingPackages, callingIsSystem, rawTargetUid, targetPkg, snap.config);
         } catch (Throwable ignored) {
             return false;
         }
@@ -233,7 +319,7 @@ public final class NezhaHideUtils {
         final int callingAppId = callingUid >= 0 ? (callingUid % PER_USER_RANGE) : -1;
         final int targetAppId = targetUid >= 0 ? (targetUid % PER_USER_RANGE) : -1;
 
-        // 3. Always allow self-queries (callingAppId == targetAppId or caller contains targetPkg)
+        // Always allow self-queries
         if (callingAppId > 0 && targetAppId > 0 && callingAppId == targetAppId) {
             return false;
         }
@@ -242,17 +328,17 @@ public final class NezhaHideUtils {
             return false;
         }
 
-        // 4. Always allow NezhaControl (so user can launch hidden apps from Hidden Space)
+        // Always allow NezhaControl (so user can launch hidden apps from Hidden Space)
         if (callers.contains(NEZHA_CONTROL_PKG)) {
             return false;
         }
 
-        // 5. Always allow root
+        // Always allow root
         if (callingAppId == 0) {
             return false;
         }
 
-        // 6. Hardened system UID 1000 pass-through
+        // Hardened system UID 1000 pass-through
         if (callingAppId == SYSTEM_UID) {
             if (callers.isEmpty() || callers.contains("android")) {
                 return false;
@@ -271,43 +357,43 @@ public final class NezhaHideUtils {
             return false;
         }
 
-        // 7. Always allow other fixed core system daemon UIDs (< 10000)
+        // Always allow other fixed core system daemon UIDs (< 10000)
         if (callingAppId >= 0 && callingAppId < FIRST_APPLICATION_UID) {
             return false;
         }
 
-        // 8. isolatedProcess / null callingPackages protection (never NPE, never misfilter)
+        // isolatedProcess / null callingPackages protection (never NPE, never misfilter)
         if (callers.isEmpty()) {
             return false;
         }
 
-        // 9. Always allow core system UI / installer / permission / media callers
+        // Always allow core system UI / installer / permission / media callers
         for (String caller : callers) {
             if (CORE_ALWAYS_ALLOW_CALLERS.contains(caller)) {
                 return false;
             }
         }
 
-        // 10. Play Store visibility toggle
+        // Play Store visibility toggle
         if (callers.contains(PLAY_STORE_PKG)) {
             return cfg.hideFromPlayStore;
         }
 
-        // 11. Launchers visibility toggle
+        // Launchers visibility toggle
         for (String launcher : LAUNCHER_PKGS) {
             if (callers.contains(launcher)) {
                 return cfg.hideFromLauncher;
             }
         }
 
-        // 12. GMS / GSF visibility toggle (optional, default false)
+        // GMS / GSF visibility toggle (optional, default false)
         for (String gms : GMS_PKGS) {
             if (callers.contains(gms)) {
                 return cfg.hideFromGms;
             }
         }
 
-        // 13. Non-core system preinstalled apps / Xiaomi scanners
+        // Non-core system preinstalled apps / Xiaomi scanners
         if (callingIsSystem) {
             return cfg.hideFromSystemApps;
         }
@@ -317,7 +403,7 @@ public final class NezhaHideUtils {
             }
         }
 
-        // 14. General third-party apps (callingAppId >= 10000)
+        // General third-party apps (callingAppId >= 10000)
         return cfg.hideFromThirdParty;
     }
 
@@ -366,17 +452,20 @@ public final class NezhaHideUtils {
         }
     }
 
-    private static HideConfig loadConfigCached(String ver) {
-        if (ver.equals(sCachedVer) && sCachedConfig != null) {
-            return sCachedConfig;
+    private static Snapshot reloadSnapshot(String ver) {
+        Snapshot current = sSnapshot;
+        if (ver.equals(current.ver)) {
+            return current;
         }
         if (Boolean.TRUE.equals(sInLoad.get())) {
-            return sCachedConfig;
+            return current;
         }
         sInLoad.set(Boolean.TRUE);
         try {
+            sReloadCount.incrementAndGet();
             String raw = null;
-            ContentResolver cr = getSystemContentResolver();
+            Context sysCtx = getSystemContext();
+            ContentResolver cr = sysCtx != null ? sysCtx.getContentResolver() : null;
             if (cr != null) {
                 try {
                     raw = Settings.Secure.getString(cr, SECURE_KEY_HIDE_CONFIG);
@@ -387,28 +476,53 @@ public final class NezhaHideUtils {
                 raw = readMirrorFile();
             }
             HideConfig parsed = parseConfig(raw);
-            if (parsed != null) {
-                sCachedConfig = parsed;
-                sCachedVer = ver;
-                return parsed;
+            if (parsed == null) {
+                Snapshot emptySnap = new Snapshot(ver, false, EMPTY_CONFIG, EMPTY_INT_ARRAY, true);
+                sSnapshot = emptySnap;
+                return emptySnap;
             }
-            HideConfig emptyCfg = new HideConfig(Collections.emptySet(), true, true, true, true, false);
-            sCachedConfig = emptyCfg;
-            sCachedVer = ver;
-            return emptyCfg;
+            int[] resolvedAppIds = EMPTY_INT_ARRAY;
+            boolean allResolved = false;
+            if (sysCtx != null && !parsed.hiddenPkgs.isEmpty()) {
+                try {
+                    PackageManager pm = sysCtx.getPackageManager();
+                    if (pm != null) {
+                        int[] tmp = new int[parsed.hiddenPkgs.size()];
+                        int idx = 0;
+                        boolean okAll = true;
+                        for (String pkg : parsed.hiddenPkgs) {
+                            try {
+                                int uid = pm.getPackageUid(pkg, 0);
+                                if (uid > 0) {
+                                    tmp[idx++] = uid % PER_USER_RANGE;
+                                } else {
+                                    okAll = false;
+                                }
+                            } catch (Throwable ignored) {
+                                okAll = false;
+                            }
+                        }
+                        resolvedAppIds = idx == tmp.length ? tmp : Arrays.copyOf(tmp, idx);
+                        allResolved = okAll && idx == parsed.hiddenPkgs.size();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            Snapshot next = new Snapshot(ver, !parsed.hiddenPkgs.isEmpty(), parsed, resolvedAppIds, allResolved);
+            sSnapshot = next;
+            return next;
         } catch (Throwable ignored) {
-            return sCachedConfig;
+            return current;
         } finally {
             sInLoad.remove();
         }
     }
 
-    private static ContentResolver getSystemContentResolver() {
+    private static Context getSystemContext() {
         try {
             Object app = ActivityThread.currentApplication();
             if (app instanceof Context) {
-                ContentResolver cr = ((Context) app).getContentResolver();
-                if (cr != null) return cr;
+                return (Context) app;
             }
         } catch (Throwable ignored) {
         }
@@ -419,7 +533,7 @@ public final class NezhaHideUtils {
                 Method mSysCtx = at.getClass().getMethod("getSystemContext");
                 Object ctx = mSysCtx.invoke(at);
                 if (ctx instanceof Context) {
-                    return ((Context) ctx).getContentResolver();
+                    return (Context) ctx;
                 }
             }
         } catch (Throwable ignored) {
@@ -506,7 +620,6 @@ public final class NezhaHideUtils {
         if (res instanceof Boolean) {
             return (Boolean) res;
         }
-        // For SharedUserSetting: check contained PackageStates (supports Iterable, Map, WatchedArraySet)
         Object pkgStates = invokeNoArg(setting, "getPackageStates");
         if (pkgStates == null) {
             pkgStates = invokeNoArg(setting, "getPackages");
@@ -537,7 +650,6 @@ public final class NezhaHideUtils {
             return out;
         }
 
-        // Check SharedUserSetting.getPackageStates() or getPackages() (ArrayMap / WatchedArraySet / Iterable)
         Object pkgStates = invokeNoArg(callingSetting, "getPackageStates");
         if (pkgStates == null) {
             pkgStates = invokeNoArg(callingSetting, "getPackages");
@@ -583,13 +695,11 @@ public final class NezhaHideUtils {
             out.addAll(((Map<?, ?>) obj).values());
             return;
         }
-        // WatchedArraySet / WatchedArrayMap: try untrackedStorage() first
         Object untracked = invokeNoArg(obj, "untrackedStorage");
         if (untracked != null && untracked != obj) {
             collectContainerItems(untracked, out);
             return;
         }
-        // ArraySet / ArrayMap fallback via size() + valueAt(int)
         Object szObj = invokeNoArg(obj, "size");
         if (szObj instanceof Number) {
             int sz = ((Number) szObj).intValue();

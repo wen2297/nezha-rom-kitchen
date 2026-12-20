@@ -86,7 +86,7 @@ public final class GameBoostHelper {
     }
 
     public static int readCurrentMaxCachedProcesses() {
-        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+        SuExecutor.Result res = SuExecutor.execRoot(
                 "device_config get activity_manager max_cached_processes 2>/dev/null"
         );
         if (res.ok && res.stdout != null) {
@@ -108,13 +108,13 @@ public final class GameBoostHelper {
         String cmd = "device_config set_sync_disabled_for_tests persistent\n"
                 + "device_config put activity_manager max_cached_processes " + limit + "\n"
                 + "setprop " + NezhaProps.PROP_MAX_CACHED_PROCS + " " + limit + "\n";
-        return PrivilegedHelper.execRoot(cmd).ok;
+        return SuExecutor.execRoot(cmd).ok;
     }
 
     public static boolean resetMaxCachedProcesses() {
         String cmd = "device_config delete activity_manager max_cached_processes 2>/dev/null || true\n"
                 + "setprop " + NezhaProps.PROP_MAX_CACHED_PROCS + " 0\n";
-        return PrivilegedHelper.execRoot(cmd).ok;
+        return SuExecutor.execRoot(cmd).ok;
     }
 
     /**
@@ -122,7 +122,7 @@ public final class GameBoostHelper {
      * Returns true ONLY when the module directory exists AND neither `disable` nor `remove` flag is set.
      */
     public static boolean isNezhaTunerModuleActive() {
-        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+        SuExecutor.Result res = SuExecutor.execRoot(
                 "[ -d '" + NEZHA_TUNER_MODULE_DIR + "' ] "
                         + "&& [ ! -f '" + NEZHA_TUNER_MODULE_DIR + "/disable' ] "
                         + "&& [ ! -f '" + NEZHA_TUNER_MODULE_DIR + "/remove' ] "
@@ -132,7 +132,7 @@ public final class GameBoostHelper {
     }
 
     public static int readCurrentVfsCachePressure() {
-        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+        SuExecutor.Result res = SuExecutor.execRoot(
                 "cat /proc/sys/vm/vfs_cache_pressure 2>/dev/null"
         );
         if (res.ok && res.stdout != null) {
@@ -157,7 +157,7 @@ public final class GameBoostHelper {
         String cmd = "(sysctl -w vm.vfs_cache_pressure=" + pressure + " 2>/dev/null || echo "
                 + pressure + " > /proc/sys/vm/vfs_cache_pressure) && setprop "
                 + NezhaProps.PROP_VFS_CACHE_PRESSURE + " " + pressure;
-        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(cmd);
+        SuExecutor.Result res = SuExecutor.execRoot(cmd);
         if (res.ok) {
             return new IntegrityHelper.OpResult(true, "已套用 Page Cache 保留調校：vm.vfs_cache_pressure=" + pressure);
         }
@@ -165,7 +165,7 @@ public final class GameBoostHelper {
     }
 
     public static int readCurrentUfsReadAheadKb() {
-        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+        SuExecutor.Result res = SuExecutor.execRoot(
                 "for f in /sys/block/sda/queue/read_ahead_kb /sys/block/sd*/queue/read_ahead_kb; do "
                         + "if [ -r \"$f\" ]; then cat \"$f\"; break; fi; done"
         );
@@ -196,7 +196,7 @@ public final class GameBoostHelper {
                 + "done\n"
                 + "setprop " + NezhaProps.PROP_UFS_READ_AHEAD + " " + kb + "\n"
                 + "echo \"$applied\"\n";
-        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(cmd);
+        SuExecutor.Result res = SuExecutor.execRoot(cmd);
         int cnt = 0;
         try {
             cnt = Integer.parseInt(res.stdout.trim());
@@ -280,7 +280,7 @@ public final class GameBoostHelper {
 
             String modeCmd = "cmd game mode performance " + pkg;
             if (listener != null) listener.onLog("$ " + modeCmd);
-            PrivilegedHelper.ExecResult modeRes = PrivilegedHelper.execRoot(modeCmd);
+            SuExecutor.Result modeRes = SuExecutor.execRoot(modeCmd);
             boolean pkgOk = modeRes.ok;
             if (modeRes.ok) {
                 if (listener != null) listener.onLog("[OK] cmd game mode performance -> " + pkg);
@@ -291,7 +291,7 @@ public final class GameBoostHelper {
             if (setFps120) {
                 String fpsCmd = "cmd game set --fps 120 " + pkg + " 2>/dev/null || true";
                 if (listener != null) listener.onLog("$ cmd game set --fps 120 " + pkg);
-                PrivilegedHelper.execRoot(fpsCmd);
+                SuExecutor.execRoot(fpsCmd);
             }
 
             if (runSpeedProfileCompile) {
@@ -338,7 +338,7 @@ public final class GameBoostHelper {
         if (count == 0) {
             return new IntegrityHelper.OpResult(false, "無有效套件可還原");
         }
-        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(sb.toString());
+        SuExecutor.Result res = SuExecutor.execRoot(sb.toString());
         return new IntegrityHelper.OpResult(
                 res.ok,
                 res.ok ? ("已還原 " + count + " 個套件為標準模式 (cmd game mode standard)") : ("還原失敗：" + res.stderr)
@@ -370,7 +370,7 @@ public final class GameBoostHelper {
 
     public static MemoryExtStatus inspectMemoryExtensionStatus() {
         try {
-            PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(
+            SuExecutor.Result res = SuExecutor.execRoot(
                     "echo \"prop=$(getprop persist.miui.extm.enable 2>/dev/null)\"\n"
                             + "echo \"swap=$(grep -qi 'extm' /proc/swaps 2>/dev/null && echo 1 || echo 0)\"\n"
             );

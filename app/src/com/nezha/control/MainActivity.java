@@ -3,6 +3,7 @@ package com.nezha.control;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -29,7 +30,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * NezhaControl v2.3 - 100% ROM-Native 4-Tab Control Center for Xiaomi 17 Ultra (nezha).
+ * NezhaControl v2.4 - 100% ROM-Native 4-Tab Control Center for Xiaomi 17 Ultra (nezha).
  *
  * Zero LSPosed, zero Zygisk, zero TrickyStore/PIF modules, zero third-party installer app,
  * zero background polling. Installed as a normal system app at
@@ -54,15 +55,19 @@ public class MainActivity extends Activity {
     private boolean mSyncingUi = false;
     private boolean mRootGranted = false;
 
-    // Header & Root read-only banner
+    // Header, Root read-only banner & package_cache version mismatch banner
+    private TextView mHeaderSubTv;
     private TextView mRootBadgeTv;
     private LinearLayout mReadOnlyBanner;
+    private LinearLayout mPkgCacheBanner;
+    private TextView mPkgCacheMsgTv;
 
     // 4-Tab navigation
     private final Button[] mTabButtons = new Button[4];
     private final ScrollView[] mTabPages = new ScrollView[4];
 
-    // Tab 1: System, Framework, Hidden Space, Per-App Spoof, Native Install Bypass
+    // Tab 1: Safe Mode Fuse, System, Framework, Hidden Space, Per-App Spoof, Native Install Bypass
+    private Switch mSwSafeMode;
     private Switch mSwDowngrade, mSwDisableSig, mSwSigMismatch;
     private final Button[] mSsModeButtons = new Button[4];
     private Button mManageSsAppsBtn;
@@ -110,6 +115,7 @@ public class MainActivity extends Activity {
 
         root.addView(buildTopHeader());
         root.addView(buildReadOnlyBanner());
+        root.addView(buildPkgCacheBanner());
 
         FrameLayout tabHost = new FrameLayout(this);
         tabHost.setLayoutParams(new LinearLayout.LayoutParams(
@@ -167,7 +173,7 @@ public class MainActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NezhaControl v2.3");
+        title.setText("NezhaControl v2.4");
         title.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
         title.setTextSize(19f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -179,14 +185,12 @@ public class MainActivity extends Activity {
         topRow.addView(refreshBtn);
         bar.addView(topRow);
 
-        String slot = PrivilegedHelper.getProp("ro.boot.slot_suffix", "");
-        String slotTxt = slot.isEmpty() ? "" : (" · Slot " + slot.replace("_", "").toUpperCase(Locale.US));
-        TextView sub = new TextView(this);
-        sub.setText(Build.MODEL + " (" + Build.DEVICE + ")" + slotTxt + " · ROM 原生零外掛版");
-        sub.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        sub.setTextSize(11.5f);
-        sub.setPadding(0, UiKit.dp(this, 2), 0, UiKit.dp(this, 4));
-        bar.addView(sub);
+        mHeaderSubTv = new TextView(this);
+        mHeaderSubTv.setText(Build.MODEL + " (" + Build.DEVICE + ") · ROM 原生零外掛版");
+        mHeaderSubTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mHeaderSubTv.setTextSize(11.5f);
+        mHeaderSubTv.setPadding(0, UiKit.dp(this, 2), 0, UiKit.dp(this, 4));
+        bar.addView(mHeaderSubTv);
 
         mRootBadgeTv = new TextView(this);
         mRootBadgeTv.setText("正在檢查 KernelSU Root 狀態...");
@@ -212,6 +216,31 @@ public class MainActivity extends Activity {
         tv.setTextSize(12f);
         mReadOnlyBanner.addView(tv);
         return mReadOnlyBanner;
+    }
+
+    private LinearLayout buildPkgCacheBanner() {
+        mPkgCacheBanner = new LinearLayout(this);
+        mPkgCacheBanner.setOrientation(LinearLayout.VERTICAL);
+        mPkgCacheBanner.setBackgroundColor(Color.parseColor("#3B2E12"));
+        int p = UiKit.dp(this, 12);
+        mPkgCacheBanner.setPadding(p, UiKit.dp(this, 8), p, UiKit.dp(this, 8));
+        mPkgCacheBanner.setVisibility(View.GONE);
+
+        mPkgCacheMsgTv = new TextView(this);
+        mPkgCacheMsgTv.setText("⚠ 偵測到 NezhaControl 版本與 ROM 內建標記不符，可能為系統 package_cache 殘留。");
+        mPkgCacheMsgTv.setTextColor(Color.parseColor("#FDE68A"));
+        mPkgCacheMsgTv.setTextSize(12f);
+        mPkgCacheBanner.addView(mPkgCacheMsgTv);
+
+        Button fixCacheBtn = UiKit.makePillButton(this, "一鍵清除 package_cache 並重啟", UiKit.COLOR_AMBER, Color.BLACK);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.topMargin = UiKit.dp(this, 6);
+        fixCacheBtn.setLayoutParams(lp);
+        fixCacheBtn.setOnClickListener(v -> confirmClearPackageCacheAndReboot());
+        mPkgCacheBanner.addView(fixCacheBtn);
+        return mPkgCacheBanner;
     }
 
     private LinearLayout buildBottomTabBar() {
@@ -262,6 +291,29 @@ public class MainActivity extends Activity {
     private LinearLayout buildTab1Framework() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
+
+        // Safe Mode Fuse Card (global bypass for all Nezha framework hooks)
+        LinearLayout fuseCard = UiKit.makeCard(this);
+        fuseCard.addView(UiKit.makeSectionHeader(this, "全域安全熔斷開關 (Safe Mode Fuse)"));
+
+        mSwSafeMode = UiKit.addSwitchRow(
+                this, fuseCard,
+                "啟用全域安全熔斷 (persist.sys.nezha.safe_mode)",
+                "開啟後立刻旁路所有框架 Hook（簽章繞過、降級、截圖、隱藏應用、機型模擬、Keybox、毛玻璃）並回傳原廠行為",
+                false
+        );
+        mSwSafeMode.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) toggleSafeModeAsync(checked);
+        });
+
+        TextView fuseHint = new TextView(this);
+        fuseHint.setText("緊急一行恢復指令 (Termux / KSU)：\nsu -c \"setprop persist.sys.nezha.safe_mode 1 && reboot\"");
+        fuseHint.setTextColor(UiKit.COLOR_AMBER);
+        fuseHint.setTextSize(11.5f);
+        fuseHint.setPadding(0, UiKit.dp(this, 6), 0, 0);
+        fuseHint.setTextIsSelectable(true);
+        fuseCard.addView(fuseHint);
+        page.addView(fuseCard);
 
         // Card 0: ROM-Native Hidden App Space (Zero LSPosed)
         LinearLayout hideCard = UiKit.makeCard(this);
@@ -951,17 +1003,17 @@ public class MainActivity extends Activity {
         page.addView(pwrCard);
 
         LinearLayout logCard = UiKit.makeCard(this);
-        logCard.addView(UiKit.makeSectionHeader(this, "一鍵匯出排錯日誌"));
+        logCard.addView(UiKit.makeSectionHeader(this, "一鍵匯出脫敏除錯包 (ZIP)"));
 
         TextView logDesc = new TextView(this);
-        logDesc.setText("擷取最近 500 行 logcat、SELinux 狀態與 persist.sys.nezha.* 屬性，輸出至：\n"
-                + RescueHelper.DEBUG_LOG_PATH);
+        logDesc.setText("打包 summary.txt、logs.txt 與 display_snapshot.txt 至 /sdcard/Download/nezha_debug_<時間>.zip（失敗回退 .txt），"
+                + "並自動將 Keybox XML、PEM 私鑰/憑證、敏感設定 Base64、信箱與帳號 ID 替換為 [REDACTED]。");
         logDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         logDesc.setTextSize(12f);
         logDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
         logCard.addView(logDesc);
 
-        Button exportBtn = UiKit.makePillButton(this, "立即匯出排錯日誌", UiKit.COLOR_GREEN, Color.WHITE);
+        Button exportBtn = UiKit.makePillButton(this, "立即匯出脫敏除錯包", UiKit.COLOR_GREEN, Color.WHITE);
         exportBtn.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         exportBtn.setOnClickListener(v -> exportDebugLogAsync());
         logCard.addView(exportBtn);
@@ -1018,6 +1070,20 @@ public class MainActivity extends Activity {
     private void refreshAllStatesAsync() {
         mExecutor.execute(() -> {
             final boolean rootOk = PrivilegedHelper.isRootAvailable();
+            final String slot = PrivilegedHelper.getProp("ro.boot.slot_suffix", "");
+            final boolean safeMode = PrivilegedHelper.getPropBool(NezhaProps.PROP_SAFE_MODE, false);
+            final int expectedCtrlCode = PrivilegedHelper.getPropInt(NezhaProps.PROP_RO_CTRL_VERSION_CODE, 0);
+            final String expectedCtrlName = PrivilegedHelper.getProp(NezhaProps.PROP_RO_CTRL_VERSION_NAME, "");
+            long tmpActualCode = 0L;
+            String tmpActualName = "";
+            try {
+                PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+                tmpActualCode = pi.getLongVersionCode();
+                tmpActualName = pi.versionName == null ? "" : pi.versionName;
+            } catch (Throwable ignored) {
+            }
+            final long actualCtrlCode = tmpActualCode;
+            final String actualCtrlName = tmpActualName;
 
             // Tab 1 state
             final boolean downgrade = PrivilegedHelper.getPropBool(NezhaProps.PROP_ALLOW_DOWNGRADE, false);
@@ -1054,6 +1120,11 @@ public class MainActivity extends Activity {
                 mSyncingUi = true;
                 mRootGranted = rootOk;
                 try {
+                    String slotTxt = slot.isEmpty() ? "" : (" · Slot " + slot.replace("_", "").toUpperCase(Locale.US));
+                    if (mHeaderSubTv != null) {
+                        mHeaderSubTv.setText(Build.MODEL + " (" + Build.DEVICE + ")" + slotTxt + " · ROM 原生零外掛版");
+                    }
+
                     if (rootOk) {
                         mRootBadgeTv.setText("● KernelSU Root 已授權（ROM 原生一般系統 App 模式）");
                         mRootBadgeTv.setTextColor(UiKit.COLOR_GREEN);
@@ -1064,7 +1135,24 @@ public class MainActivity extends Activity {
                         mReadOnlyBanner.setVisibility(View.VISIBLE);
                     }
 
+                    if (mPkgCacheBanner != null && mPkgCacheMsgTv != null) {
+                        if (expectedCtrlCode > 0 && actualCtrlCode > 0 && actualCtrlCode != expectedCtrlCode) {
+                            mPkgCacheMsgTv.setText(
+                                    "⚠ 偵測到 NezhaControl 版本不符：ROM 內建 "
+                                            + expectedCtrlName + " (code=" + expectedCtrlCode + ")，目前載入 "
+                                            + actualCtrlName + " (code=" + actualCtrlCode + ")。"
+                                            + "可能是升級後 /data/system/package_cache 殘留舊版資訊。"
+                            );
+                            mPkgCacheBanner.setVisibility(View.VISIBLE);
+                        } else {
+                            mPkgCacheBanner.setVisibility(View.GONE);
+                        }
+                    }
+
                     // Tab 1 UI
+                    if (mSwSafeMode != null) {
+                        mSwSafeMode.setChecked(safeMode);
+                    }
                     mHiddenAppsBtn.setText("開啟隱藏應用空間（已隱藏 " + hiddenCnt + " 個 · 引擎：" + (hideEnabled ? "啟用" : "暫停") + "）");
                     mSwPhotosPixelXl.setChecked(photosPixelXl);
                     mManageSpoofBtn.setText("自訂 App 模擬清單 (" + spoofCnt + ")");
@@ -1209,6 +1297,39 @@ public class MainActivity extends Activity {
     // =========================================================================
     // Tab 1 Actions
     // =========================================================================
+    private void toggleSafeModeAsync(boolean enable) {
+        if (!requireRootOrWarn()) {
+            refreshAllStatesAsync();
+            return;
+        }
+        mExecutor.execute(() -> {
+            boolean ok = PrivilegedHelper.setProp(NezhaProps.PROP_SAFE_MODE, enable ? "1" : "0");
+            mMainHandler.post(() -> {
+                Toast.makeText(
+                        this,
+                        ok ? (enable ? "已開啟全域安全熔斷：所有框架 Hook 已旁路" : "已關閉全域安全熔斷：恢復框架 Hook") : "切換失敗",
+                        Toast.LENGTH_LONG
+                ).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private void confirmClearPackageCacheAndReboot() {
+        if (!requireRootOrWarn()) return;
+        new AlertDialog.Builder(this)
+                .setTitle("清除 package_cache 並重啟")
+                .setMessage("將刪除 /data/system/package_cache/* 並立即重啟系統重建套件快取（不會清除使用者資料），確定繼續？")
+                .setPositiveButton("確定清除並重啟", (d, w) -> mExecutor.execute(() -> {
+                    boolean ok = RescueHelper.clearPackageCacheAndReboot();
+                    if (!ok) {
+                        mMainHandler.post(() -> Toast.makeText(this, "清除 package_cache 失敗", Toast.LENGTH_LONG).show());
+                    }
+                }))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void togglePhotosPixelXlAsync(boolean enable) {
         if (!requireRootOrWarn()) {
             refreshAllStatesAsync();
@@ -1568,9 +1689,9 @@ public class MainActivity extends Activity {
 
     private void exportDebugLogAsync() {
         if (!requireRootOrWarn()) return;
-        Toast.makeText(this, "正在擷取最近 500 行日誌與系統狀態...", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "正在打包脫敏除錯 ZIP（自動遮罩金鑰與個資）...", Toast.LENGTH_SHORT).show();
         mExecutor.execute(() -> {
-            IntegrityHelper.OpResult res = RescueHelper.exportDebugLog();
+            IntegrityHelper.OpResult res = RescueHelper.exportDebugLog(this);
             mMainHandler.post(() -> Toast.makeText(this, res.message, Toast.LENGTH_LONG).show());
         });
     }

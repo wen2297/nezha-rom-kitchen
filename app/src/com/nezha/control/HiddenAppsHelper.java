@@ -112,7 +112,7 @@ public final class HiddenAppsHelper {
         try {
             String raw = PrivilegedHelper.getSetting(ctx, "secure", SECURE_KEY_HIDE_CONFIG, "");
             if (raw == null || raw.trim().isEmpty()) {
-                PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot("cat " + MIRROR_CONFIG_PATH + " 2>/dev/null");
+                SuExecutor.Result res = SuExecutor.execRoot("cat " + MIRROR_CONFIG_PATH + " 2>/dev/null");
                 if (res.ok && res.stdout != null) {
                     raw = res.stdout.trim();
                 }
@@ -171,7 +171,7 @@ public final class HiddenAppsHelper {
             String b64 = Base64.encodeToString(json.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
             String nextVer = validCount > 0 ? String.valueOf(System.currentTimeMillis()) : "0";
 
-            String cmd = "settings put secure " + SECURE_KEY_HIDE_CONFIG + " " + PrivilegedHelper.shellQuote(b64) + "\n"
+            String cmd = "settings put secure " + SECURE_KEY_HIDE_CONFIG + " " + SuExecutor.shellQuote(b64) + "\n"
                     + "mkdir -p /data/system\n"
                     + "cat << 'NEZHA_HIDE_EOF' > " + MIRROR_CONFIG_PATH + "\n"
                     + json + "\n"
@@ -179,7 +179,7 @@ public final class HiddenAppsHelper {
                     + "chmod 0644 " + MIRROR_CONFIG_PATH + " 2>/dev/null || true\n"
                     + "chown system:system " + MIRROR_CONFIG_PATH + " 2>/dev/null || true\n"
                     + "setprop " + NezhaProps.PROP_HIDE_APPS_VER + " " + nextVer + "\n";
-            return PrivilegedHelper.execRoot(cmd).ok;
+            return SuExecutor.execRoot(cmd).ok;
         } catch (Throwable ignored) {
             return false;
         }
@@ -215,7 +215,7 @@ public final class HiddenAppsHelper {
         String cmd = "am force-stop com.android.vending 2>/dev/null || true\n"
                 + "am force-stop com.miui.home 2>/dev/null || true\n"
                 + "am force-stop com.mi.android.globallauncher 2>/dev/null || true\n";
-        return PrivilegedHelper.execRoot(cmd).ok;
+        return SuExecutor.execRoot(cmd).ok;
     }
 
     public static boolean unhideAllAndRefresh(Context ctx) {

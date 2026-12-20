@@ -44,6 +44,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
  */
 public final class NezhaKeyboxProvider {
 
+    public static final String PROP_SAFE_MODE = "persist.sys.nezha.safe_mode";
     public static final String PROP_KEYBOX_ENABLE = "persist.sys.nezha.keybox_enable";
     public static final String SECURE_KEY_KEYBOX_XML = "nezha_keybox_xml";
     public static final String SECURE_KEY_KEYBOX_TARGETS = "nezha_keybox_targets";
@@ -69,6 +70,9 @@ public final class NezhaKeyboxProvider {
      */
     public static Certificate[] interceptCertificateChain(String alias, Certificate[] origChain) {
         try {
+            if ("1".equals(SystemProperties.get(PROP_SAFE_MODE, "0"))) {
+                return origChain;
+            }
             if (origChain == null || origChain.length == 0) {
                 return origChain;
             }

@@ -4,6 +4,7 @@ import android.app.Application;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.os.Build;
+import android.os.SystemProperties;
 import android.provider.Settings;
 
 import org.json.JSONObject;
@@ -34,6 +35,7 @@ import java.util.Set;
  */
 public final class NezhaPropsUtils {
 
+    public static final String PROP_SAFE_MODE = "persist.sys.nezha.safe_mode";
     public static final String SECURE_KEY_SPOOF = "nezha_spoof_config";
     public static final String SECURE_KEY_PIF = "nezha_pif_config";
     public static final String CONFIG_PATH = "/data/system/nezha_spoof.json";
@@ -88,6 +90,14 @@ public final class NezhaPropsUtils {
     private NezhaPropsUtils() {
     }
 
+    private static boolean isSafeModeEnabled() {
+        try {
+            return "1".equals(SystemProperties.get(PROP_SAFE_MODE, "0"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     public static boolean isProtectedPackage(String packageName) {
         if (packageName == null || packageName.isEmpty()) {
             return true;
@@ -102,6 +112,9 @@ public final class NezhaPropsUtils {
      */
     public static void setProps(Context context) {
         try {
+            if (isSafeModeEnabled()) {
+                return;
+            }
             if (context == null) {
                 return;
             }
@@ -174,6 +187,9 @@ public final class NezhaPropsUtils {
      */
     public static int checkSystemFeatureOverride(String featureName) {
         try {
+            if (isSafeModeEnabled()) {
+                return -1;
+            }
             if (!sPhotosPixelXlActive || featureName == null || featureName.isEmpty()) {
                 return -1;
             }

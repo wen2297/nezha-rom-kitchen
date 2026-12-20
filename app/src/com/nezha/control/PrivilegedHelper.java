@@ -4,10 +4,7 @@ import android.content.ContentResolver;
 import android.content.Context;
 import android.provider.Settings;
 
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
 import java.lang.reflect.Method;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Unified root-backed execution helper for NezhaControl (normal system app).
@@ -35,8 +32,7 @@ public final class PrivilegedHelper {
     }
 
     public static String shellQuote(String value) {
-        if (value == null) return "''";
-        return "'" + value.replace("'", "'\\''") + "'";
+        return SuExecutor.shellQuote(value);
     }
 
     public static String getProp(String key, String defVal) {
@@ -49,6 +45,9 @@ public final class PrivilegedHelper {
                 if (!s.isEmpty()) return s;
             }
         } catch (Throwable ignored) {
+        }
+        if (SuExecutor.isMainThread()) {
+            return defVal;
         }
         ExecResult res = execShell("getprop " + shellQuote(key));
         if (res.ok && !res.stdout.trim().isEmpty()) {
@@ -88,6 +87,9 @@ public final class PrivilegedHelper {
             if (v != null) return v;
         } catch (Throwable ignored) {
         }
+        if (SuExecutor.isMainThread()) {
+            return defVal;
+        }
         ExecResult res = execRoot("settings get " + namespace + " " + shellQuote(key));
         if (res.ok) {
             String out = res.stdout.trim();
@@ -112,65 +114,12 @@ public final class PrivilegedHelper {
     }
 
     public static ExecResult execRoot(String command) {
-        return runProcess(new String[]{"su", "-c", command});
+        SuExecutor.Result r = SuExecutor.execRoot(command);
+        return new ExecResult(r.ok, r.exitCode, r.stdout, r.stderr);
     }
 
     public static ExecResult execShell(String command) {
-        return runProcess(new String[]{"sh", "-c", command});
-    }
-
-    private static ExecResult runProcess(String[] argv) {
-        Process proc = null;
-        try {
-            proc = new ProcessBuilder(argv).start();
-            final Process pRef = proc;
-            final StringBuilder out = new StringBuilder();
-            final StringBuilder err = new StringBuilder();
-
-            Thread errThread = new Thread(() -> {
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(pRef.getErrorStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        if (err.length() > 0) err.append('\n');
-                        err.append(line);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }, "nezha-stderr-drain");
-            errThread.setDaemon(true);
-            errThread.start();
-
-            Thread outThread = new Thread(() -> {
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(pRef.getInputStream()))) {
-                    String line;
-                    while ((line = br.readLine()) != null) {
-                        if (out.length() > 0) out.append('\n');
-                        out.append(line);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }, "nezha-stdout-drain");
-            outThread.setDaemon(true);
-            outThread.start();
-
-            boolean finished = proc.waitFor(20, TimeUnit.SECONDS);
-            if (!finished) {
-                proc.destroyForcibly();
-                outThread.join(500);
-                errThread.join(500);
-                String errMsg = err.length() > 0 ? (err.toString() + "\ncommand timed out (20s)") : "command timed out (20s)";
-                return new ExecResult(false, -1, out.toString(), errMsg);
-            }
-            outThread.join(2000);
-            errThread.join(2000);
-            int code = proc.exitValue();
-            return new ExecResult(code == 0, code, out.toString(), err.toString());
-        } catch (Throwable t) {
-            return new ExecResult(false, -1, "", t.getMessage() != null ? t.getMessage() : "exec error");
-        } finally {
-            if (proc != null) {
-                proc.destroyForcibly();
-            }
-        }
+        SuExecutor.Result r = SuExecutor.execShell(command);
+        return new ExecResult(r.ok, r.exitCode, r.stdout, r.stderr);
     }
 }

@@ -9,9 +9,13 @@ import android.os.SystemProperties;
  * which maps bionic's shared memory property area with zero Binder IPC and zero locks.
  * Safe to invoke on WindowManagerService ({@code WindowManagerGlobalLock}) and
  * PackageManagerService hot paths.
+ *
+ * <p>Global Safe Mode Fuse: setting {@code persist.sys.nezha.safe_mode=1} immediately
+ * bypasses EVERY hook back to stock Android/HyperOS behavior with zero extra computation.
  */
 public final class NezhaHooks {
 
+    public static final String PROP_SAFE_MODE = "persist.sys.nezha.safe_mode";
     public static final String PROP_ALLOW_DOWNGRADE = "persist.sys.nezha.allow_downgrade";
     public static final String PROP_DISABLE_SIG_VERIFY = "persist.sys.nezha.disable_sig_verify";
     public static final String PROP_ALLOW_SIG_MISMATCH = "persist.sys.nezha.allow_sig_mismatch";
@@ -34,10 +38,25 @@ public final class NezhaHooks {
     }
 
     /**
+     * Global Safe Mode Fuse: when {@code persist.sys.nezha.safe_mode=1}, every hook
+     * immediately returns stock behavior without reading any other config or state.
+     */
+    public static boolean isSafeModeEnabled() {
+        try {
+            return "1".equals(SystemProperties.get(PROP_SAFE_MODE, "0"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * Core Patch #1: Allow APK version downgrade installation.
      */
     public static boolean isAllowDowngrade() {
         try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
             return "1".equals(SystemProperties.get(PROP_ALLOW_DOWNGRADE, "0"));
         } catch (Throwable ignored) {
             return false;
@@ -49,6 +68,9 @@ public final class NezhaHooks {
      */
     public static boolean isDisableSigVerify() {
         try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
             return "1".equals(SystemProperties.get(PROP_DISABLE_SIG_VERIFY, "0"));
         } catch (Throwable ignored) {
             return false;
@@ -60,6 +82,9 @@ public final class NezhaHooks {
      */
     public static boolean isAllowSigMismatch() {
         try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
             return "1".equals(SystemProperties.get(PROP_ALLOW_SIG_MISMATCH, "0"));
         } catch (Throwable ignored) {
             return false;
@@ -71,6 +96,9 @@ public final class NezhaHooks {
      */
     public static boolean isUnlockFreeformLimit() {
         try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
             return "1".equals(SystemProperties.get(PROP_FREEFORM_UNLIMITED, "0"));
         } catch (Throwable ignored) {
             return false;
@@ -82,6 +110,9 @@ public final class NezhaHooks {
      */
     public static boolean isForceHighBlur() {
         try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
             return "1".equals(SystemProperties.get(PROP_FORCE_HIGH_BLUR, "0"));
         } catch (Throwable ignored) {
             return false;
@@ -93,6 +124,9 @@ public final class NezhaHooks {
      */
     public static boolean isSkipInstallScan() {
         try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
             return !"0".equals(SystemProperties.get(PROP_SKIP_INSTALL_SCAN, "1"));
         } catch (Throwable ignored) {
             return false;
@@ -107,6 +141,9 @@ public final class NezhaHooks {
      */
     public static boolean shouldBypassSecureFlag(String packageName) {
         try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
             final int mode = SystemProperties.getInt(PROP_SCREENSHOT_MODE, SCREENSHOT_MODE_OFF);
             switch (mode) {
                 case SCREENSHOT_MODE_GLOBAL:
@@ -133,6 +170,9 @@ public final class NezhaHooks {
             return false;
         }
         try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
             final int count = SystemProperties.getInt(PROP_SS_LIST_CNT, 0);
             if (count > 0) {
                 final int limit = count > MAX_LIST_CHUNKS ? MAX_LIST_CHUNKS : count;

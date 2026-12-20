@@ -362,7 +362,7 @@ def test_compiled_nezha_hooks_dex_is_valid():
     dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
     if dexdump.is_file():
         out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
-        assert "class_defs_size     : 7" in out
+        assert "class_defs_size     : 8" in out
         full = subprocess.check_output([str(dexdump), str(dex_path)], text=True)
         assert "Class descriptor  : 'Landroid/os/SystemProperties;'" not in full
         assert "Class descriptor  : 'Landroid/app/ActivityThread;'" not in full
@@ -519,7 +519,8 @@ def test_prebuilt_nezha_control_system_app_apk():
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
-        assert "versionName='2.3.0'" in badging
+        assert "versionCode='240'" in badging
+        assert "versionName='2.4.0'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -1641,9 +1642,10 @@ def test_patch_framework_transparent_hook_report():
     ]
     report = pf.format_hook_report(summaries)
     assert "[MISS]" not in report
-    assert "smali_files=6 applied=7 skipped=0" in report
-    assert "smali_files=5 applied=7 skipped=0" in report
-    assert "Summary: jars=2 smali_files=11 applied=14 skipped=0 hit=14 skip=0 miss=0" in report
+    assert "smali_files=6 applied=7 skipped=0 missed=0" in report
+    assert "smali_files=5 applied=7 skipped=0 missed=0" in report
+    assert "[NOTE] App-hide scope:" in report
+    assert "Summary: jars=2 smali_files=11 applied=14 skipped=0 missed=0 hit=14 skip=0 miss=0" in report
     for expected in (
         "[HIT ] ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk",
         "[HIT ] ApkSignatureVerifier.verify",
@@ -1781,8 +1783,11 @@ def test_final_release_app_and_oneclick_hardening():
     ), "disallow-doctype-decl must be wrapped in try/catch for Android Harmony/Expat XML parser"
 
     priv_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "PrivilegedHelper.java").read_text(encoding="utf-8")
-    assert "waitFor(20, TimeUnit.SECONDS)" in priv_txt
-    assert "destroyForcibly()" in priv_txt
+    assert "SuExecutor.execRoot" in priv_txt
+    su_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SuExecutor.java").read_text(encoding="utf-8")
+    assert "DEFAULT_TIMEOUT_MS = 20_000L" in su_txt
+    assert "waitFor(timeoutMs, TimeUnit.MILLISECONDS)" in su_txt
+    assert "destroyForcibly()" in su_txt
 
     rescue_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "RescueHelper.java").read_text(encoding="utf-8")
     assert "pkill -f com.android.systemui" not in rescue_txt
@@ -2329,7 +2334,7 @@ def test_build_rom_skip_art_tweaks_flag_and_dedup(tmp_path: Path):
     build_sh_txt = (REPO_ROOT / "build_rom.sh").read_text(encoding="utf-8")
     assert '--skip-art-tweaks' in build_sh_txt
     m = re.search(
-        r'"\$\{PYTHON3_BIN\}" - "\$\{TWEAKS_PROP\}" "\$\{TARGET_PROP\}" "\$\{SKIP_ART_TWEAKS\}" << \'PYEOF\'\n(.*?)\nPYEOF',
+        r'"\$\{PYTHON3_BIN\}" - "\$\{TWEAKS_PROP\}" "\$\{TARGET_PROP\}" "\$\{SKIP_ART_TWEAKS\}"[^\n]*<< \'PYEOF\'\n(.*?)\nPYEOF',
         build_sh_txt,
         re.DOTALL,
     )
@@ -2408,7 +2413,7 @@ def test_art_optimizer_and_animation_native_implementation():
     assert "FastLaunchActivity.class" in main_act
     assert "HiddenAppsActivity.class" in main_act
     assert "NezhaProps.PROP_FORCE_HIGH_BLUR" in main_act
-    assert "NezhaControl v2.3" in main_act
+    assert "NezhaControl v2.4" in main_act
 
 
 def test_manifest_covers_all_activities_and_intent_targets():
@@ -2471,6 +2476,8 @@ def test_art_optimizer_dumpsys_empty_section_boundary(tmp_path: Path):
         ("android/content/pm/ApplicationInfo.java", "package android.content.pm; public class ApplicationInfo { public static final int FLAG_SYSTEM = 1; public String packageName; public int flags; }"),
         ("android/content/pm/PackageManager.java", "package android.content.pm; import java.util.*; public class PackageManager { public static final int GET_META_DATA = 128; public List<ApplicationInfo> getInstalledApplications(int f) { return Collections.emptyList(); } public CharSequence getApplicationLabel(ApplicationInfo ai) { return ai.packageName; } }"),
         ("android/provider/Settings.java", "package android.provider; import android.content.ContentResolver; public final class Settings { public static final class System { public static String getString(ContentResolver c, String k) { return null; } } public static final class Secure { public static String getString(ContentResolver c, String k) { return null; } } public static final class Global { public static String getString(ContentResolver c, String k) { return null; } } }"),
+        ("android/os/Looper.java", "package android.os; public class Looper { private static final Looper MAIN = new Looper(); public static Looper getMainLooper() { return MAIN; } public static Looper myLooper() { return null; } }"),
+        ("android/util/Log.java", "package android.util; public final class Log { public static int w(String t, String m) { return 0; } public static int e(String t, String m) { return 0; } public static int i(String t, String m) { return 0; } }"),
     ):
         p = src_dir / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -2556,7 +2563,10 @@ public class TestArtParser {
         str(src_dir / "android" / "content" / "pm" / "ApplicationInfo.java"),
         str(src_dir / "android" / "content" / "pm" / "PackageManager.java"),
         str(src_dir / "android" / "provider" / "Settings.java"),
+        str(src_dir / "android" / "os" / "Looper.java"),
+        str(src_dir / "android" / "util" / "Log.java"),
         str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "NezhaProps.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SuExecutor.java"),
         str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "PrivilegedHelper.java"),
         str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ArtOptimizerHelper.java"),
         str(harness),
@@ -2584,10 +2594,16 @@ public final class SystemProperties {
     public static String get(String k) { return MAP.getOrDefault(k, ""); }
 }"""),
         ("android/content/ContentResolver.java", "package android.content; public class ContentResolver {}"),
+        ("android/content/pm/PackageManager.java", """package android.content.pm;
+public class PackageManager {
+    public int getPackageUid(String pkg, int flags) throws NameNotFoundException { throw new NameNotFoundException(pkg); }
+    public static class NameNotFoundException extends Exception { public NameNotFoundException(String s) { super(s); } }
+}"""),
         ("android/content/Context.java", """package android.content;
 public class Context {
     private final ContentResolver cr = new ContentResolver();
     public ContentResolver getContentResolver() { return cr; }
+    public android.content.pm.PackageManager getPackageManager() { return null; }
 }"""),
         ("android/app/Application.java", "package android.app; public class Application extends android.content.Context {}"),
         ("android/app/ActivityThread.java", """package android.app;
@@ -2736,7 +2752,13 @@ public class TestNezhaHide {
         mustEq("protected_target", NezhaHideUtils.shouldFilterApplication(10299, new FakePkgSetting("com.bank.detector", 10299, false), coreSettings, 0), false);
         mustEq("non_hidden_target", NezhaHideUtils.shouldFilterApplication(10299, new FakePkgSetting("com.bank.detector", 10299, false), normalOther, 0), false);
 
-        // 13. Toggle hide_from_gms=true & update hide_apps_ver cache invalidation without reboot
+        // 13. Verify immutable snapshot cache: repeated calls with same ver must NOT trigger extra reloads
+        long reloadsAfter101 = NezhaHideUtils.getReloadCount();
+        if (reloadsAfter101 != 1L) {
+            throw new AssertionError("Expected 1 snapshot reload for ver=101, got=" + reloadsAfter101);
+        }
+
+        // 14. Toggle hide_from_gms=true & update hide_apps_ver cache invalidation without reboot
         String gmsOnJson = "{"
             + "\\"hidden_pkgs\\":[\\"com.secret.wallet\\"],"
             + "\\"hide_from_play_store\\":true,"
@@ -2748,12 +2770,20 @@ public class TestNezhaHide {
         Settings.Secure.DATA.put(NezhaHideUtils.SECURE_KEY_HIDE_CONFIG, Base64.getEncoder().encodeToString(gmsOnJson.getBytes(StandardCharsets.UTF_8)));
         SystemProperties.MAP.put(NezhaHideUtils.PROP_HIDE_APPS_VER, "102");
         mustEq("gms_enabled", NezhaHideUtils.shouldFilterApplication(10150, gmsCaller, secretTarget, 0), true);
+        if (NezhaHideUtils.getReloadCount() != 2L) {
+            throw new AssertionError("Expected 2 snapshot reloads after ver=102, got=" + NezhaHideUtils.getReloadCount());
+        }
 
-        // 14. Master disable persist.sys.nezha.hide_apps_enable=0 -> passes everything through
+        // 15. Safe mode fuse (persist.sys.nezha.safe_mode=1) immediately bypasses filtering
+        SystemProperties.MAP.put(NezhaHideUtils.PROP_SAFE_MODE, "1");
+        mustEq("safe_mode_fuse", NezhaHideUtils.shouldFilterApplication(10130, new FakePkgSetting("com.android.vending", 10130, true), secretTarget, 0), false);
+        SystemProperties.MAP.put(NezhaHideUtils.PROP_SAFE_MODE, "0");
+
+        // 16. Master disable persist.sys.nezha.hide_apps_enable=0 -> passes everything through
         SystemProperties.MAP.put(NezhaHideUtils.PROP_HIDE_APPS_ENABLE, "0");
         mustEq("master_off", NezhaHideUtils.shouldFilterApplication(10130, new FakePkgSetting("com.android.vending", 10130, true), secretTarget, 0), false);
 
-        System.out.println("NEZHA_HIDE_UTILS_ALL_14_CASES_OK");
+        System.out.println("NEZHA_HIDE_UTILS_ALL_16_CASES_OK");
     }
 }
 """,
@@ -2768,7 +2798,7 @@ public class TestNezhaHide {
         str(REPO_ROOT / "scripts" / "hooks" / "NezhaHideUtils.java"),
     ])
     out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestNezhaHide"], text=True)
-    assert "NEZHA_HIDE_UTILS_ALL_14_CASES_OK" in out
+    assert "NEZHA_HIDE_UTILS_ALL_16_CASES_OK" in out
 
 
 def test_apps_filter_base_smali_hook_and_skip_flag(tmp_path: Path):
@@ -2981,7 +3011,8 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
 
     # 5. Version aligned in build_tweaks.prop
     prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
-    assert "ro.nezha.rom.version=2.3.0" in prop_txt
+    assert "ro.nezha.rom.version=2.4.0" in prop_txt
+    assert "persist.sys.nezha.safe_mode=0" in prop_txt
 
 
 def test_miui_services_freeform_hook_and_candidates(tmp_path: Path):
@@ -3052,7 +3083,7 @@ def test_miui_services_freeform_hook_and_candidates(tmp_path: Path):
     ])
     assert "[MISS] MiuiFreeForm.getMaxMiuiFreeFormStackCount* -> NOT FOUND in services.jar, miui-services.jar" in miss_report
     assert "[CANDIDATES] Top 10 int-returning FreeForm/StackCount/MaxMiui candidates" in miss_report
-    assert "Summary: jars=2 smali_files=0 applied=0 skipped=0 hit=0 skip=0 miss=1" in miss_report
+    assert "Summary: jars=2 smali_files=0 applied=0 skipped=0 missed=1 hit=0 skip=0 miss=1" in miss_report
 
 
 def test_multidex_overflow_split_zero_dup_and_skip_fallback(tmp_path: Path):
@@ -3249,7 +3280,211 @@ def test_multidex_overflow_split_zero_dup_and_skip_fallback(tmp_path: Path):
     assert fb_jar.read_bytes() == orig_bytes
     fb_report = pf.format_hook_report([fb_sum])
     assert "[SKIP] miui-services-fb.jar -> SKIPPED" in fb_report
-    assert "Summary: jars=1 smali_files=0 applied=0 skipped=0 hit=0 skip=1 miss=0" in fb_report
+    assert "Summary: jars=1 smali_files=0 applied=0 skipped=0 missed=0 hit=0 skip=1 miss=0" in fb_report
+
+
+def test_wave1_safe_mode_fuse_across_all_hooks():
+    hooks_dir = REPO_ROOT / "scripts" / "hooks"
+    for fname in ("NezhaHooks.java", "NezhaPropsUtils.java", "NezhaKeyboxProvider.java", "NezhaHideUtils.java"):
+        txt = (hooks_dir / fname).read_text(encoding="utf-8")
+        assert "persist.sys.nezha.safe_mode" in txt, f"{fname} missing PROP_SAFE_MODE"
+        assert (
+            "isSafeModeEnabled()" in txt or "SystemProperties.get(PROP_SAFE_MODE" in txt
+        ), f"{fname} missing safe_mode check"
+
+    main_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "NezhaProps.PROP_SAFE_MODE" in main_txt
+    assert 'su -c \\"setprop persist.sys.nezha.safe_mode 1 && reboot\\"' in main_txt
+
+
+def test_wave1_hook_rules_ssot_and_report_consistency():
+    assert len(pf.HOOK_RULES) >= 10
+    seen_ids = set()
+    for rule in pf.HOOK_RULES:
+        assert rule.rule_id not in seen_ids
+        seen_ids.add(rule.rule_id)
+        assert rule.candidate_jars
+        assert rule.dex_markers
+        assert rule.fallback_policy
+
+    # _dex_may_contain_targets and get_rules_for_target derive cleanly from HOOK_RULES skip flags
+    assert pf._dex_may_contain_targets(b"Landroid/app/Instrumentation;", "framework", skip_spoof=False)
+    assert not pf._dex_may_contain_targets(b"Landroid/app/Instrumentation;", "framework", skip_spoof=True)
+    assert pf._dex_may_contain_targets(b"Landroid/security/keystore2/AndroidKeyStoreSpi;", "framework", skip_keybox=False)
+    assert not pf._dex_may_contain_targets(b"Landroid/security/keystore2/AndroidKeyStoreSpi;", "framework", skip_keybox=True)
+    assert "services.apps_filter_hide" in {r.rule_id for r in pf.get_rules_for_target("services", skip_app_hide=False)}
+    assert "services.apps_filter_hide" not in {r.rule_id for r in pf.get_rules_for_target("services", skip_app_hide=True)}
+    assert not pf._dex_may_contain_targets(b"shouldFilterApplication", "services", skip_app_hide=True)
+
+    # verify_rom_package.py regex accepts both new (missed=) and legacy Summary formats
+    vrp_txt = (REPO_ROOT / "scripts" / "verify_rom_package.py").read_text(encoding="utf-8")
+    assert r"(?:\s+missed=(\d+))?" in vrp_txt
+
+
+def test_wave1_diff_base_rom_signatures_apks_kmi(tmp_path: Path):
+    import zipfile
+    import diff_base_rom as dbr
+
+    old_dir = tmp_path / "old_rom"
+    new_dir = tmp_path / "new_rom"
+    for base, include_hide_method, apk_dir, vermagic in (
+        (old_dir, True, "product/priv-app/BloatApp", b"vermagic=6.12.23-android16-5-g123456 SMP preempt mod_unload aarch64\x00"),
+        (new_dir, False, "product/app/BloatApp", b"vermagic=6.12.30-android17-1-gabcdef SMP preempt mod_unload aarch64\x00"),
+    ):
+        fw_dir = base / "system" / "system" / "framework"
+        fw_dir.mkdir(parents=True)
+        with zipfile.ZipFile(fw_dir / "services.jar", "w") as zf:
+            body = b"Lcom/android/server/pm/AppsFilterBase;\x00"
+            if include_hide_method:
+                body += b"shouldFilterApplication\x00"
+            zf.writestr("classes.dex", body)
+
+        apk_path = base / apk_dir / "BloatApp.apk"
+        apk_path.parent.mkdir(parents=True)
+        apk_path.write_bytes(b"PK\x03\x04fake")
+
+        ko_path = base / "vendor_dlkm" / "lib" / "modules" / "sample.ko"
+        ko_path.parent.mkdir(parents=True)
+        ko_path.write_bytes(b"\x7fELFfake" + vermagic)
+
+    # Purely added APK in new ROM
+    added_apk = new_dir / "product" / "priv-app" / "NewApp" / "NewApp.apk"
+    added_apk.parent.mkdir(parents=True)
+    added_apk.write_bytes(b"PK\x03\x04new")
+
+    old_snap = dbr.scan_rom_source(old_dir)
+    new_snap = dbr.scan_rom_source(new_dir)
+    report = dbr.format_diff_report(old_snap, new_snap)
+
+    assert "[REGR] services.apps_filter_hide: HIT -> MISS" in report
+    assert "[MOVED]   BloatApp.apk: product/priv-app/BloatApp -> product/app/BloatApp" in report
+    assert "[ADDED]   product/priv-app/NewApp/NewApp.apk" in report
+    assert "KMI JUMP!" in report
+    assert "hook_regressed=1" in report
+    assert "apk_moved=1" in report
+    assert "apk_added=1" in report
+    assert "ko_changed=1" in report
+
+
+def test_wave1_su_executor_no_ui_sys_probes_and_package_cache_wiring():
+    app_dir = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control"
+    su_txt = (app_dir / "SuExecutor.java").read_text(encoding="utf-8")
+    assert "isMainThread()" in su_txt
+    assert "execBatch(" in su_txt
+    assert "timedOut" in su_txt
+
+    # Helpers must route through SuExecutor
+    for helper in (
+        "PrivilegedHelper.java",
+        "RescueHelper.java",
+        "ArtOptimizerHelper.java",
+        "GameBoostHelper.java",
+        "HiddenAppsHelper.java",
+        "DisplayRefreshHelper.java",
+    ):
+        htxt = (app_dir / helper).read_text(encoding="utf-8")
+        assert "SuExecutor" in htxt, f"{helper} must delegate through SuExecutor"
+
+    # Zero direct Java File/FileInputStream/FileReader("/sys...") probes anywhere in app/src/
+    for jfile in app_dir.rglob("*.java"):
+        jtxt = jfile.read_text(encoding="utf-8")
+        assert 'File("/sys' not in jtxt, f"{jfile.name} must not open /sys directly via File"
+        assert 'FileInputStream("/sys' not in jtxt, f"{jfile.name} must not read /sys directly"
+        assert 'FileReader("/sys' not in jtxt, f"{jfile.name} must not read /sys directly"
+
+    # MainActivity.buildTopHeader() must not call PrivilegedHelper.getProp on UI thread
+    main_txt = (app_dir / "MainActivity.java").read_text(encoding="utf-8")
+    header_part = main_txt.split("private LinearLayout buildTopHeader()", 1)[1].split("private LinearLayout buildReadOnlyBanner()", 1)[0]
+    assert "PrivilegedHelper.getProp(" not in header_part, "buildTopHeader must not call getProp on UI thread"
+
+    # package_cache version mismatch banner & build_rom.sh prop injection
+    assert "PROP_RO_CTRL_VERSION_CODE" in main_txt
+    assert "getLongVersionCode()" in main_txt
+    assert "confirmClearPackageCacheAndReboot()" in main_txt
+    build_sh = (REPO_ROOT / "build_rom.sh").read_text(encoding="utf-8")
+    assert "ro.nezha.control.version_code" in build_sh
+    assert "ro.nezha.control.version_name" in build_sh
+
+
+def test_wave1_debug_bundle_redaction(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/content/ContentResolver.java", "package android.content; public class ContentResolver {}"),
+        ("android/content/Context.java", "package android.content; import java.io.File; public class Context { public ContentResolver getContentResolver() { return null; } public android.content.pm.PackageManager getPackageManager() { return null; } public String getPackageName() { return \"com.nezha.control\"; } public File getCacheDir() { return new File(\"/tmp\"); } }"),
+        ("android/content/pm/ApplicationInfo.java", "package android.content.pm; public class ApplicationInfo { public String packageName; }"),
+        ("android/content/pm/PackageManager.java", "package android.content.pm; public class PackageManager { public static class NameNotFoundException extends Exception {} public PackageInfo getPackageInfo(String p, int f) throws NameNotFoundException { throw new NameNotFoundException(); } }"),
+        ("android/content/pm/PackageInfo.java", "package android.content.pm; public class PackageInfo { public String versionName; public long getLongVersionCode() { return 240L; } }"),
+        ("android/provider/Settings.java", "package android.provider; import android.content.ContentResolver; public final class Settings { public static final class System { public static String getString(ContentResolver c, String k) { return null; } } public static final class Secure { public static String getString(ContentResolver c, String k) { return null; } } public static final class Global { public static String getString(ContentResolver c, String k) { return null; } } }"),
+        ("android/os/Looper.java", "package android.os; public class Looper { private static final Looper MAIN = new Looper(); public static Looper getMainLooper() { return MAIN; } public static Looper myLooper() { return null; } }"),
+        ("android/util/Log.java", "package android.util; public final class Log { public static int w(String t, String m) { return 0; } public static int e(String t, String m) { return 0; } public static int i(String t, String m) { return 0; } }"),
+        ("android/os/Build.java", "package android.os; public class Build { public static String MODEL = \"X\"; public static String DEVICE = \"nezha\"; public static String DISPLAY = \"OS4\"; public static final class VERSION { public static String RELEASE = \"17\"; } }"),
+        ("com/nezha/control/IntegrityHelper.java", "package com.nezha.control; public final class IntegrityHelper { public static final class OpResult { public final boolean ok; public final String message; public OpResult(boolean ok, String m) { this.ok = ok; this.message = m; } } }"),
+        ("com/nezha/control/DisplayRefreshHelper.java", "package com.nezha.control; import android.content.Context; public final class DisplayRefreshHelper { public static final class DisplayRefreshStatus { public boolean lock120Hz; public String minRefreshRate = \"1.0\"; public String peakRefreshRate = \"120.0\"; public String dynamicFps = \"1\"; } public static DisplayRefreshStatus inspectStatus(Context c) { return new DisplayRefreshStatus(); } }"),
+        ("com/nezha/control/BatteryChargeHelper.java", "package com.nezha.control; import android.content.Context; public final class BatteryChargeHelper { public static final class BatteryStats { public int level; public String statusText = \"\"; public float tempC; public float currentMa; public float watts; public int cycleCount = -1; } public static BatteryStats readStats(Context c) { return new BatteryStats(); } }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestRedact.java"
+    harness.write_text(
+        """
+import com.nezha.control.DebugBundleHelper;
+
+public class TestRedact {
+    public static void main(String[] args) {
+        String sample = String.join("\\n",
+            "line1=ok",
+            "<AndroidAttestation><NumberOfKeyboxes>1</NumberOfKeyboxes><PrivateKey>SECRETKEY</PrivateKey></AndroidAttestation>",
+            "-----BEGIN EC PRIVATE KEY-----\\nMHcCAQEEIAbcdef123456\\n-----END EC PRIVATE KEY-----",
+            "-----BEGIN CERTIFICATE-----\\nMIIBSECRET==\\n-----END CERTIFICATE-----",
+            "nezha_keybox_xml=PD94bWw+c2VjcmV0PC94bWw+",
+            "nezha_pif_config=eyJGSU5HRVJQUklOVCI6InNlY3JldCJ9",
+            "user_email=player.one@example.com",
+            "xiaomi_account_id=1234567890",
+            "safe_tail=hello"
+        );
+        String out = DebugBundleHelper.redactSensitive(sample);
+        String[] leaks = {
+            "SECRETKEY",
+            "MHcCAQEEIAbcdef123456",
+            "MIIBSECRET==",
+            "PD94bWw+c2VjcmV0PC94bWw+",
+            "eyJGSU5HRVJQUklOVCI6InNlY3JldCJ9",
+            "player.one@example.com",
+            "1234567890"
+        };
+        for (String leak : leaks) {
+            if (out.contains(leak)) {
+                throw new AssertionError("Sensitive value leaked in debug bundle: " + leak + "\\nOUTPUT:\\n" + out);
+            }
+        }
+        if (!out.contains("[REDACTED]") || !out.contains("safe_tail=hello")) {
+            throw new AssertionError("Redaction marker missing or safe text stripped:\\n" + out);
+        }
+        System.out.println("DEBUG_REDACT_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11",
+        "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "NezhaProps.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SuExecutor.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "PrivilegedHelper.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DebugBundleHelper.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestRedact"], text=True)
+    assert "DEBUG_REDACT_OK" in out
+
 
 
 

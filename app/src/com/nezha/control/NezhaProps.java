@@ -10,6 +10,9 @@ import java.util.Set;
  */
 public final class NezhaProps {
 
+    public static final String PROP_SAFE_MODE = "persist.sys.nezha.safe_mode";
+    public static final String PROP_RO_CTRL_VERSION_CODE = "ro.nezha.control.version_code";
+    public static final String PROP_RO_CTRL_VERSION_NAME = "ro.nezha.control.version_name";
     public static final String PROP_ALLOW_DOWNGRADE = "persist.sys.nezha.allow_downgrade";
     public static final String PROP_DISABLE_SIG_VERIFY = "persist.sys.nezha.disable_sig_verify";
     public static final String PROP_ALLOW_SIG_MISMATCH = "persist.sys.nezha.allow_sig_mismatch";
