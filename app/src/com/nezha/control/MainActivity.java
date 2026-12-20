@@ -185,7 +185,7 @@ public class MainActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NezhaControl v2.5");
+        title.setText("NezhaControl v2.6");
         title.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
         title.setTextSize(19f);
         title.setTypeface(Typeface.DEFAULT_BOLD);

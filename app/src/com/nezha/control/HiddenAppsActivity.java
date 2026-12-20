@@ -169,6 +169,30 @@ public class HiddenAppsActivity extends Activity {
 
         body.addView(ctrlCard);
 
+        // Card 1.5: Wave 3 Selective Caller Rules (HMA-style per-caller hiding)
+        LinearLayout callerCard = UiKit.makeCard(this);
+        callerCard.addView(UiKit.makeSectionHeader(this, "選擇性隱藏規則組（類 HMA · 依查詢方隱藏）"));
+
+        TextView boundaryTv = new TextView(this);
+        boundaryTv.setText(
+                "例：讓 KernelSU / Termux 照常顯示在桌面，但當指定銀行或遊戲 App 查詢時隱藏。\n"
+                        + "⚠ 技術邊界：純 Java AppsFilterBase 過濾僅遮蔽套件管理查詢；"
+                        + "若對方改用底層 syscall 或掃描 /sdcard/Android/data/ 目錄名稱，純 ROM Java 層無法攔截。\n"
+                        + "提示：儲存後會自動遞增 hide_apps_ver 即時生效，建議同時清除受限 App 快取。"
+        );
+        boundaryTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        boundaryTv.setTextSize(11.5f);
+        boundaryTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        callerCard.addView(boundaryTv);
+
+        Button callerBtn = UiKit.makePillButton(this, "新增／管理選擇性隱藏規則組", UiKit.COLOR_BLUE, Color.WHITE);
+        callerBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        callerBtn.setOnClickListener(v -> showCallerRuleEditorDialog());
+        callerCard.addView(callerBtn);
+        body.addView(callerCard);
+
         // Card 2: Third-party User Apps Selection & Direct Launch
         LinearLayout listCard = UiKit.makeCard(this);
         listCard.addView(UiKit.makeSectionHeader(this, "已下載第三方 App 空間（系統核心永不可隱藏）"));
@@ -446,9 +470,74 @@ public class HiddenAppsActivity extends Activity {
         });
     }
 
+    private void showCallerRuleEditorDialog() {
+        if (mUserApps.isEmpty()) {
+            Toast.makeText(this, "尚未載入第三方 App 清單", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String[] callerLabels = new String[mUserApps.size()];
+        for (int i = 0; i < mUserApps.size(); i++) {
+            HiddenAppsHelper.UserAppItem it = mUserApps.get(i);
+            int cnt = mConfig.callerRules.containsKey(it.packageName)
+                    ? mConfig.callerRules.get(it.packageName).size()
+                    : 0;
+            callerLabels[i] = it.label + " (" + it.packageName + ")" + (cnt > 0 ? (" [" + cnt + "條]") : "");
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("選擇受限的查詢方 App（銀行／遊戲）")
+                .setItems(callerLabels, (d, idx) -> showTargetsForCallerDialog(mUserApps.get(idx)))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void showTargetsForCallerDialog(HiddenAppsHelper.UserAppItem caller) {
+        java.util.LinkedHashSet<String> candidatePkgs = new java.util.LinkedHashSet<>(HiddenAppsHelper.DEFAULT_ROOT_TOOL_PKGS);
+        for (HiddenAppsHelper.UserAppItem it : mUserApps) {
+            if (!it.packageName.equals(caller.packageName)) {
+                candidatePkgs.add(it.packageName);
+            }
+        }
+        final String[] targetArr = candidatePkgs.toArray(new String[0]);
+        final boolean[] checked = new boolean[targetArr.length];
+        java.util.Set<String> existing = mConfig.callerRules.get(caller.packageName);
+        for (int i = 0; i < targetArr.length; i++) {
+            checked[i] = existing != null && existing.contains(targetArr[i]);
+        }
+
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("對「" + caller.label + "」隱藏以下目標")
+                .setMultiChoiceItems(targetArr, checked, (d, which, isChecked) -> checked[which] = isChecked)
+                .setNeutralButton("一鍵帶入常用 Root 工具鏈", (d, w) -> {
+                    java.util.Set<String> next = mConfig.callerRules.computeIfAbsent(
+                            caller.packageName, k -> new java.util.LinkedHashSet<>()
+                    );
+                    for (String rootPkg : HiddenAppsHelper.DEFAULT_ROOT_TOOL_PKGS) {
+                        if (!rootPkg.equals(caller.packageName)) {
+                            next.add(rootPkg);
+                        }
+                    }
+                    saveConfigAsync();
+                    Toast.makeText(this, "已為 " + caller.label + " 帶入常用 Root 工具鏈並即時重載", Toast.LENGTH_LONG).show();
+                })
+                .setPositiveButton("儲存規則", (d, w) -> {
+                    java.util.Set<String> next = new java.util.LinkedHashSet<>();
+                    for (int i = 0; i < targetArr.length; i++) {
+                        if (checked[i]) next.add(targetArr[i]);
+                    }
+                    if (next.isEmpty()) mConfig.callerRules.remove(caller.packageName);
+                    else mConfig.callerRules.put(caller.packageName, next);
+                    saveConfigAsync();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private static HiddenAppsHelper.HideConfig copyConfig(HiddenAppsHelper.HideConfig src) {
         HiddenAppsHelper.HideConfig copy = new HiddenAppsHelper.HideConfig();
         copy.hiddenPkgs.addAll(src.hiddenPkgs);
+        for (java.util.Map.Entry<String, java.util.Set<String>> e : src.callerRules.entrySet()) {
+            copy.callerRules.put(e.getKey(), new java.util.LinkedHashSet<>(e.getValue()));
+        }
         copy.hideFromPlayStore = src.hideFromPlayStore;
         copy.hideFromLauncher = src.hideFromLauncher;
         copy.hideFromSystemApps = src.hideFromSystemApps;

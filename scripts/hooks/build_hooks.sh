@@ -96,6 +96,7 @@ javac --release 11 -cp "${CP}" -d "${CLASSES_DIR}" \
     "${SCRIPT_DIR}/NezhaHooks.java" \
     "${SCRIPT_DIR}/NezhaPropsUtils.java" \
     "${SCRIPT_DIR}/NezhaHideUtils.java" \
+    "${SCRIPT_DIR}/NezhaSceneHook.java" \
     "${SCRIPT_DIR}/NezhaKeyboxChainGenerator.java" \
     "${SCRIPT_DIR}/NezhaKeyboxProvider.java"
 

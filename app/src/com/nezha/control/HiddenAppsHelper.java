@@ -65,8 +65,16 @@ public final class HiddenAppsHelper {
             ))
     );
 
+    public static final List<String> DEFAULT_ROOT_TOOL_PKGS = Arrays.asList(
+            "me.weishu.kernelsu",
+            "com.termux",
+            "xzr.hkf",
+            "com.topjohnwu.magisk"
+    );
+
     public static final class HideConfig {
         public final Set<String> hiddenPkgs = new LinkedHashSet<>();
+        public final java.util.Map<String, Set<String>> callerRules = new java.util.LinkedHashMap<>();
         public boolean hideFromPlayStore = true;
         public boolean hideFromLauncher = true;
         public boolean hideFromSystemApps = true;
@@ -138,6 +146,26 @@ public final class HiddenAppsHelper {
                     }
                 }
             }
+            JSONObject crObj = obj.optJSONObject("caller_rules");
+            if (crObj != null) {
+                java.util.Iterator<String> it = crObj.keys();
+                while (it.hasNext()) {
+                    String caller = it.next().trim();
+                    if (caller.isEmpty() || CORE_LOCKED_PACKAGES.contains(caller)) continue;
+                    JSONArray targets = crObj.optJSONArray(caller);
+                    if (targets == null) continue;
+                    Set<String> tSet = new LinkedHashSet<>();
+                    for (int i = 0; i < targets.length(); i++) {
+                        String tp = targets.optString(i, "").trim();
+                        if (!isProtectedTarget(tp) && ArtOptimizerHelper.isSafePackageName(tp)) {
+                            tSet.add(tp);
+                        }
+                    }
+                    if (!tSet.isEmpty()) {
+                        cfg.callerRules.put(caller, tSet);
+                    }
+                }
+            }
             cfg.hideFromPlayStore = obj.optBoolean("hide_from_play_store", true);
             cfg.hideFromLauncher = obj.optBoolean("hide_from_launcher", true);
             cfg.hideFromSystemApps = obj.optBoolean("hide_from_system_apps", true);
@@ -161,6 +189,26 @@ public final class HiddenAppsHelper {
                 }
             }
             root.put("hidden_pkgs", arr);
+
+            JSONObject crObj = new JSONObject();
+            int ruleTargets = 0;
+            for (java.util.Map.Entry<String, Set<String>> e : safe.callerRules.entrySet()) {
+                String caller = e.getKey() != null ? e.getKey().trim() : "";
+                if (caller.isEmpty() || CORE_LOCKED_PACKAGES.contains(caller) || e.getValue() == null) {
+                    continue;
+                }
+                JSONArray tArr = new JSONArray();
+                for (String tp : e.getValue()) {
+                    if (!isProtectedTarget(tp) && ArtOptimizerHelper.isSafePackageName(tp)) {
+                        tArr.put(tp);
+                        ruleTargets++;
+                    }
+                }
+                if (tArr.length() > 0) {
+                    crObj.put(caller, tArr);
+                }
+            }
+            root.put("caller_rules", crObj);
             root.put("hide_from_play_store", safe.hideFromPlayStore);
             root.put("hide_from_launcher", safe.hideFromLauncher);
             root.put("hide_from_system_apps", safe.hideFromSystemApps);
@@ -169,7 +217,7 @@ public final class HiddenAppsHelper {
 
             String json = root.toString();
             String b64 = Base64.encodeToString(json.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
-            String nextVer = validCount > 0 ? String.valueOf(System.currentTimeMillis()) : "0";
+            String nextVer = (validCount > 0 || ruleTargets > 0) ? String.valueOf(System.currentTimeMillis()) : "0";
 
             String cmd = "settings put secure " + SECURE_KEY_HIDE_CONFIG + " " + SuExecutor.shellQuote(b64) + "\n"
                     + "mkdir -p /data/system\n"

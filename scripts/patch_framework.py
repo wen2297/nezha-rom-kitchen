@@ -45,6 +45,7 @@ HOOK_CLASS = "Lcom/nezha/hooks/NezhaHooks;"
 SPOOF_CLASS = "Lcom/nezha/util/NezhaPropsUtils;"
 KEYBOX_CLASS = "Lcom/nezha/attest/NezhaKeyboxProvider;"
 HIDE_CLASS = "Lcom/nezha/util/NezhaHideUtils;"
+SCENE_CLASS = "Lcom/nezha/util/NezhaSceneHook;"
 MARKER_PREFIX = "# NEZHA_HOOK:"
 
 
@@ -210,6 +211,23 @@ HOOK_RULES: Tuple[HookRule, ...] = (
         dex_markers=(b"PackageManagerServiceStubImpl",),
         description="Bypass HyperOS pre-install security scan trigger",
     ),
+    HookRule(
+        rule_id="services.scene_switch_hook",
+        target_class="Lcom/android/server/wm/ActivityTaskSupervisor;",
+        candidate_jars=("services",),
+        method_pattern=r"^(setResumedActivityUncheckLocked|onTopResumedActivityChanged|setFocusedApp|updateTopResumedPackage)$",
+        return_type="V",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_emit_candidates",
+        skip_flag="skip_scene_hook",
+        dex_markers=(
+            b"Lcom/android/server/wm/ActivityTaskSupervisor;",
+            b"Lcom/android/server/wm/ActivityTaskManagerService;",
+            b"setResumedActivityUncheckLocked",
+            b"onTopResumedActivityChanged",
+        ),
+        description="Event-driven top-activity scene switch hook (NezhaSceneHook)",
+    ),
 )
 
 
@@ -219,12 +237,14 @@ def get_rules_for_target(
     skip_keybox: bool = False,
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
+    skip_scene_hook: bool = False,
 ) -> List[HookRule]:
     skip_state = {
         "skip_spoof": skip_spoof,
         "skip_keybox": skip_keybox,
         "skip_install_bypass": skip_install_bypass,
         "skip_app_hide": skip_app_hide,
+        "skip_scene_hook": skip_scene_hook,
     }
     return [
         rule
@@ -1221,6 +1241,132 @@ def _patch_freeform_in_smali_dir(
     return hit_any
 
 
+SCENE_TARGET_METHODS = (
+    "setResumedActivityUncheckLocked",
+    "onTopResumedActivityChanged",
+    "updateTopResumedPackage",
+    "setFocusedApp",
+)
+SCENE_CANDIDATE_KEYWORDS = ("TopResumed", "ResumedActivity", "FocusedApp", "FocusedActivity")
+MAX_SCENE_CANDIDATES = 10
+
+
+def patch_scene_switch_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Safely hook top-resumed activity transitions in services.jar to notify
+    NezhaSceneHook without holding any lock or blocking.
+
+    Matches ONLY explicit void-returning methods taking an ActivityRecord or String
+    package parameter as p1. Never blind-guesses ambiguous signatures.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker_obj = f"{MARKER_PREFIX} NezhaSceneHook.onTopResumedActivityChanged"
+    marker_str = f"{MARKER_PREFIX} NezhaSceneHook.onTopResumedPackageChanged"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        name = m.group("name")
+        if name not in SCENE_TARGET_METHODS or m.group("ret") != "V":
+            return method_lines
+        flags = set(m.group("access").split())
+        if "static" in flags or "abstract" in flags or "native" in flags:
+            return method_lines
+        params_desc = m.group("params")
+        param_types = parse_param_types(params_desc)
+        if not param_types:
+            return method_lines
+
+        first_param = param_types[0]
+        is_activity_rec = first_param.endswith("/ActivityRecord;")
+        is_pkg_str = first_param == "Ljava/lang/String;"
+        if not (is_activity_rec or is_pkg_str):
+            return method_lines
+
+        sig = f"{name}({params_desc})V"
+        marker = marker_obj if is_activity_rec else marker_str
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        target_call = (
+            f"{SCENE_CLASS}->onTopResumedActivityChanged(Ljava/lang/Object;)V"
+            if is_activity_rec
+            else f"{SCENE_CLASS}->onTopResumedPackageChanged(Ljava/lang/String;)V"
+        )
+        snippet = [
+            f"    {marker}",
+            "    invoke-static/range {p1 .. p1}, " + target_call,
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def _collect_scene_candidates_from_text(
+    smali_path: Path,
+    smali_dir: Path,
+    text: str,
+    candidates_out: List[str],
+    max_candidates: int = MAX_SCENE_CANDIDATES,
+) -> None:
+    if len(candidates_out) >= max_candidates:
+        return
+    if not any(kw in text for kw in SCENE_CANDIDATE_KEYWORDS):
+        return
+    rel_cls = smali_path.relative_to(smali_dir).with_suffix("").as_posix()
+    for raw_line in text.splitlines():
+        m = METHOD_HEADER_RE.match(raw_line)
+        if not m:
+            continue
+        access_tokens = set(m.group("access").split())
+        if "abstract" in access_tokens or "native" in access_tokens:
+            continue
+        name = m.group("name")
+        if m.group("ret") != "V":
+            continue
+        if not any(kw in name for kw in SCENE_CANDIDATE_KEYWORDS):
+            continue
+        cand = f"{rel_cls}.{name}({m.group('params')})V"
+        if cand not in candidates_out:
+            candidates_out.append(cand)
+            if len(candidates_out) >= max_candidates:
+                return
+
+
+def _patch_scene_in_smali_dir(
+    smali_dir: Path,
+    results: List[PatchResult],
+    candidates_out: Optional[List[str]] = None,
+    max_candidates: int = MAX_SCENE_CANDIDATES,
+) -> bool:
+    hit_any = False
+    for smali_path in sorted(smali_dir.rglob("*.smali")):
+        if not any(tok in smali_path.name for tok in ("ActivityTaskSupervisor", "ActivityTaskManagerService", "RootWindowContainer")):
+            continue
+        text = smali_path.read_text(encoding="utf-8")
+        if any(name in text for name in SCENE_TARGET_METHODS):
+            patched, applied, skipped = patch_scene_switch_smali(text)
+            if applied:
+                smali_path.write_text(patched, encoding="utf-8")
+                text = patched
+            if applied or skipped:
+                results.append(PatchResult(str(smali_path), applied, skipped))
+                hit_any = True
+                continue
+        if candidates_out is not None and len(candidates_out) < max_candidates:
+            _collect_scene_candidates_from_text(
+                smali_path, smali_dir, text, candidates_out, max_candidates=max_candidates
+            )
+    return hit_any
+
+
 def _dex_may_contain_targets(
     dex_bytes: bytes,
     target_kind: str,
@@ -1228,6 +1374,7 @@ def _dex_may_contain_targets(
     skip_keybox: bool = False,
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
+    skip_scene_hook: bool = False,
 ) -> bool:
     """Fast raw-byte pre-filter derived directly from HOOK_RULES Single Source of Truth."""
     rules = get_rules_for_target(
@@ -1236,6 +1383,7 @@ def _dex_may_contain_targets(
         skip_keybox=skip_keybox,
         skip_install_bypass=skip_install_bypass,
         skip_app_hide=skip_app_hide,
+        skip_scene_hook=skip_scene_hook,
     )
     if not rules:
         return target_kind not in ("framework", "services", "miui-services")
@@ -1249,7 +1397,9 @@ def _apply_smali_dir_patches(
     skip_keybox: bool = False,
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
+    skip_scene_hook: bool = False,
     freeform_candidates_out: Optional[List[str]] = None,
+    scene_candidates_out: Optional[List[str]] = None,
 ) -> List[PatchResult]:
     """Apply all relevant patches for target_kind ('services', 'miui-services', or 'framework') inside smali_dir."""
     results: List[PatchResult] = []
@@ -1313,6 +1463,10 @@ def _apply_smali_dir_patches(
                     LOG.warning(
                         "services.jar: AppsFilterBase.smali found without matching shouldFilterApplication signature; safely skipped."
                     )
+
+        # 4. Event-driven Scene Switch hook (NezhaSceneHook; strictly zero blind guessing)
+        if not skip_scene_hook:
+            _patch_scene_in_smali_dir(smali_dir, results, candidates_out=scene_candidates_out)
 
     elif target_kind == "miui-services":
         # 1. HyperOS Freeform simultaneous window limit unlock + candidate diagnostics
@@ -1760,6 +1914,7 @@ def patch_jar(
     skip_keybox: bool = False,
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
+    skip_scene_hook: bool = False,
 ) -> Dict[str, object]:
     """
     Unpack multi-dex JAR, patch target smali files, optionally inject nezha_hooks.dex,
@@ -1787,11 +1942,13 @@ def patch_jar(
         "hooks_injected_as": None,
         "results": [],
         "freeform_candidates": [],
+        "scene_candidates": [],
         "overflow_splits": [],
         "status": "OK",
         "skipped_reason": None,
     }
     freeform_candidates: List[str] = []
+    scene_candidates: List[str] = []
 
     with tempfile.TemporaryDirectory(prefix=f"nezha_patch_{target_kind}_") as tmp:
         tmp_dir = Path(tmp)
@@ -1822,6 +1979,7 @@ def patch_jar(
                     skip_keybox=skip_keybox,
                     skip_install_bypass=skip_install_bypass,
                     skip_app_hide=skip_app_hide,
+                    skip_scene_hook=skip_scene_hook,
                 ):
                     LOG.debug("Skipping unrelated %s in %s", dex_name, jar_path.name)
                     continue
@@ -1852,7 +2010,9 @@ def patch_jar(
                     skip_keybox=skip_keybox,
                     skip_install_bypass=skip_install_bypass,
                     skip_app_hide=skip_app_hide,
+                    skip_scene_hook=skip_scene_hook,
                     freeform_candidates_out=freeform_candidates if target_kind in ("services", "miui-services") else None,
+                    scene_candidates_out=scene_candidates if target_kind == "services" else None,
                 )
                 if results:
                     summary["results"].extend(results)
@@ -1965,10 +2125,20 @@ def patch_jar(
             shutil.move(str(staged_jar), str(dest_jar))
 
     summary["freeform_candidates"] = freeform_candidates[:MAX_FREEFORM_CANDIDATES]
+    summary["scene_candidates"] = scene_candidates[:MAX_SCENE_CANDIDATES]
     if target_kind == "services" and not skip_app_hide:
         if not any("AppsFilter" in str(r.file_path) for r in summary["results"]):
             LOG.warning(
                 "services.jar: no matching AppsFilterBase.shouldFilterApplication signature found; app-hide hook safely skipped."
+            )
+    if target_kind == "services" and not skip_scene_hook:
+        if not any(
+            any(tok in str(r.file_path) for tok in ("ActivityTaskSupervisor", "ActivityTaskManagerService", "RootWindowContainer"))
+            for r in summary["results"]
+        ):
+            LOG.warning(
+                "services.jar: no matching top-activity scene switch signature found; scene hook safely skipped (%d candidate(s) recorded).",
+                len(summary["scene_candidates"]),
             )
 
     return summary
@@ -2109,6 +2279,19 @@ def format_hook_report(summaries: List[Dict[str, object]]) -> str:
                 lines.append(f"    - {cand}")
 
     if any(s.get("target_kind") == "services" for s in summaries):
+        scene_cands: List[str] = []
+        for s in summaries:
+            if s.get("target_kind") == "services":
+                for c in list(s.get("scene_candidates") or []):
+                    if c not in scene_cands and len(scene_cands) < MAX_SCENE_CANDIDATES:
+                        scene_cands.append(c)
+        if scene_cands:
+            lines.append(
+                f"  [CANDIDATES] Top {len(scene_cands)} void top-activity scene switch candidates "
+                "(diagnostic only, NOT patched):"
+            )
+            for c in scene_cands:
+                lines.append(f"    - {c}")
         lines.append(
             "[NOTE] App-hide scope: AppsFilterBase.shouldFilterApplication covers package visibility; "
             "LauncherAppsService/AppPrediction (GoogleRecommendApp) are intentionally unhooked for stability "
@@ -2185,6 +2368,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--skip-app-hide",
         action="store_true",
         help="Skip ROM-native hidden app visibility hook in services.jar (AppsFilterBase).",
+    )
+    parser.add_argument(
+        "--skip-scene-hook",
+        action="store_true",
+        help="Skip event-driven top-activity scene switch hook in services.jar (NezhaSceneHook).",
     )
     parser.add_argument(
         "--report-out",
@@ -2278,6 +2466,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             skip_keybox=args.skip_keybox,
             skip_install_bypass=args.skip_install_bypass,
             skip_app_hide=args.skip_app_hide,
+            skip_scene_hook=args.skip_scene_hook,
         )
         summaries.append(svc_summary)
         LOG.info(

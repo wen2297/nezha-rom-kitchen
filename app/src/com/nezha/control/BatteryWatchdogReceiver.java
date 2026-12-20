@@ -40,6 +40,12 @@ public class BatteryWatchdogReceiver extends BroadcastReceiver {
                 // 1. Always restore normal charging on boot to clear any stale bypass lock
                 BatteryChargeHelper.releaseChargingVoteOnUnplug();
 
+                // 1b. Clear any stale temporary scene-applied 120Hz lock left from abnormal shutdown
+                if (PrivilegedHelper.getPropBool(NezhaProps.PROP_SCENE_ACTIVE_LOCK, false)) {
+                    DisplayRefreshHelper.setRefreshMode(appCtx, false);
+                    PrivilegedHelper.setProp(NezhaProps.PROP_SCENE_ACTIVE_LOCK, "0");
+                }
+
                 // 2. Re-arm event-driven charge limit watchdog only if user enabled a charge limit
                 int lim = PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0);
                 if (lim >= 60) {

@@ -44,6 +44,7 @@ SKIP_SPOOF=0
 SKIP_KEYBOX=0
 SKIP_INSTALL_BYPASS=0
 SKIP_APP_HIDE=0
+SKIP_SCENE_HOOK=0
 SKIP_ART_TWEAKS=0
 SKIP_KSU=0
 SKIP_APP=0
@@ -95,6 +96,7 @@ Options:
   --skip-keybox             Skip ROM-native Keybox attestation hook in framework.jar
   --skip-install-bypass     Skip APK install security scan bypass hooks in services/miui-services
   --skip-app-hide           Skip ROM-native hidden app visibility hook in services.jar (AppsFilterBase)
+  --skip-scene-hook         Skip event-driven top-activity scene switch hook in services.jar (NezhaSceneHook)
   --skip-art-tweaks         Skip Android 17 ART Service & USAP properties from build_tweaks.prop
   --skip-ksu                Skip KernelSU init_boot.img patching
   --skip-vendor-boot        Skip vendor_boot.img fstab AVB stripping (for synthetic tests only)
@@ -124,6 +126,7 @@ while [[ $# -gt 0 ]]; do
         --skip-keybox)        SKIP_KEYBOX=1; shift ;;
         --skip-install-bypass) SKIP_INSTALL_BYPASS=1; shift ;;
         --skip-app-hide)      SKIP_APP_HIDE=1; shift ;;
+        --skip-scene-hook)    SKIP_SCENE_HOOK=1; shift ;;
         --skip-art-tweaks)    SKIP_ART_TWEAKS=1; shift ;;
         --skip-ksu)           SKIP_KSU=1; shift ;;
         --skip-vendor-boot)   SKIP_VENDOR_BOOT=1; shift ;;
@@ -184,6 +187,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "Debloat         : $([[ ${SKIP_DEBLOAT} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "Framework Patch : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "App Hide Hook   : $([[ ${SKIP_APP_HIDE} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    log_info "Scene Auto Hook : $([[ ${SKIP_SCENE_HOOK} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "NezhaControl    : $([[ ${SKIP_APP} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "ART/USAP Tweaks : $([[ ${SKIP_ART_TWEAKS} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "KernelSU LKM    : $([[ ${SKIP_KSU} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
@@ -775,6 +779,7 @@ if [[ "${SKIP_FRAMEWORK}" -eq 0 ]]; then
         [[ "${SKIP_KEYBOX}" -eq 1 ]] && PF_ARGS+=(--skip-keybox)
         [[ "${SKIP_INSTALL_BYPASS}" -eq 1 ]] && PF_ARGS+=(--skip-install-bypass)
         [[ "${SKIP_APP_HIDE}" -eq 1 ]] && PF_ARGS+=(--skip-app-hide)
+        [[ "${SKIP_SCENE_HOOK}" -eq 1 ]] && PF_ARGS+=(--skip-scene-hook)
         "${PYTHON3_BIN}" "${SCRIPTS_DIR}/patch_framework.py" "${PF_ARGS[@]}"
         log_ok "Framework & services patched and stale ART/fsv_meta caches cleared."
     else

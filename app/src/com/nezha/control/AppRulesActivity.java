@@ -85,6 +85,27 @@ public class AppRulesActivity extends Activity {
         mCountTv.setPadding(0, UiKit.dp(this, 2), 0, UiKit.dp(this, 8));
         root.addView(mCountTv);
 
+        LinearLayout sceneBar = UiKit.makeCard(this);
+        Switch swSceneMaster = UiKit.addSwitchRow(
+                this, sceneBar,
+                "事件驅動場景自動檔位 (scene_auto_enable)",
+                "預設關閉；設好遊戲／相機規則後再開啟，離開自動還原 LTPO 1Hz 與 standard（零輪詢）",
+                false
+        );
+        mExecutor.execute(() -> {
+            final boolean on = SceneRulesHelper.isSceneAutoEnabled();
+            mMain.post(() -> swSceneMaster.setChecked(on));
+        });
+        swSceneMaster.setOnCheckedChangeListener((b, checked) -> mExecutor.execute(() -> {
+            SceneRulesHelper.setSceneAutoEnabled(checked);
+            mMain.post(() -> Toast.makeText(
+                    this,
+                    checked ? "已啟用場景自動檔位" : "已關閉場景自動檔位",
+                    Toast.LENGTH_SHORT
+            ).show());
+        }));
+        root.addView(sceneBar);
+
         EditText search = new EditText(this);
         search.setHint("搜尋 App 名稱或套件名稱...");
         search.setSingleLine(true);
@@ -183,13 +204,16 @@ public class AppRulesActivity extends Activity {
         mExecutor.execute(() -> {
             final HiddenAppsHelper.HideConfig hideCfg = HiddenAppsHelper.readConfig(this);
             final boolean isHidden = hideCfg.hiddenPkgs.contains(entry.pkg);
+            final boolean hasCallerRootHide = hideCfg.callerRules.containsKey(entry.pkg)
+                    && !hideCfg.callerRules.get(entry.pkg).isEmpty();
             final Set<String> ssList = NezhaProps.readScreenshotPackageList();
             final boolean isSsWhite = ssList.contains(entry.pkg);
             final Set<String> gameList = GameBoostHelper.readGameList(this);
             final boolean isGamePerf = gameList.contains(entry.pkg);
+            final SceneRulesHelper.SceneRule sceneRule = SceneRulesHelper.getRuleForPackage(this, entry.pkg);
             final ArtOptimizerHelper.CoreArtStatus artStatus = readSingleAppArt(entry.pkg);
 
-            mMain.post(() -> showRuleEditorDialog(entry, isHidden, isSsWhite, isGamePerf, artStatus));
+            mMain.post(() -> showRuleEditorDialog(entry, isHidden, hasCallerRootHide, isSsWhite, isGamePerf, sceneRule, artStatus));
         });
     }
 
@@ -204,8 +228,10 @@ public class AppRulesActivity extends Activity {
     private void showRuleEditorDialog(
             AppEntry entry,
             boolean isHidden,
+            boolean hasCallerRootHide,
             boolean isSsWhite,
             boolean isGamePerf,
+            SceneRulesHelper.SceneRule sceneRule,
             ArtOptimizerHelper.CoreArtStatus artStatus
     ) {
         ScrollView sv = new ScrollView(this);
@@ -222,9 +248,23 @@ public class AppRulesActivity extends Activity {
         artTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
         body.addView(artTv);
 
-        Switch swHide = UiKit.addSwitchRow(this, body, "原生隱藏（預留對接選擇性規則組）", "從桌面／商店／第三方隱藏", isHidden);
+        Switch swHide = UiKit.addSwitchRow(this, body, "全域隱藏（桌面／商店／第三方）", "加入 hidden_pkgs", isHidden);
+        Switch swCallerHide = UiKit.addSwitchRow(this, body, "選擇性隱藏常用 Root 工具鏈", "此 App 查詢時隱藏 KernelSU / Termux / hkf / Magisk", hasCallerRootHide);
         Switch swSs = UiKit.addSwitchRow(this, body, "允許截圖白名單 (ss_list)", "同步更新 persist.sys.nezha.ss_list_*", isSsWhite);
-        Switch swGame = UiKit.addSwitchRow(this, body, "遊戲效能模式 + 高刷清單", "cmd game mode performance（退出即還原）", isGamePerf);
+        Switch swGame = UiKit.addSwitchRow(this, body, "遊戲效能模式清單", "cmd game mode performance（退出即還原）", isGamePerf);
+
+        body.addView(UiKit.makeDivider(this));
+        TextView scHdr = new TextView(this);
+        scHdr.setText("進入時自動套用場景檔位（離開自動還原 LTPO 1Hz / standard）");
+        scHdr.setTextColor(UiKit.COLOR_CYAN);
+        scHdr.setTextSize(12f);
+        scHdr.setPadding(0, UiKit.dp(this, 6), 0, UiKit.dp(this, 4));
+        body.addView(scHdr);
+
+        Switch swSc120 = UiKit.addSwitchRow(this, body, "自動切換 120Hz 防降幀", "離開自動切回 LTPO 1Hz", sceneRule.high120);
+        Switch swScPerf = UiKit.addSwitchRow(this, body, "自動啟用 game mode performance", "離開自動切回 standard", sceneRule.gamePerf);
+        Switch swScBypass = UiKit.addSwitchRow(this, body, "插電時自動開啟旁路供電", "僅於插電且有硬體節點時生效", sceneRule.bypassCharge);
+        Switch swScCreative = UiKit.addSwitchRow(this, body, "自動啟用創作拍攝模式", "勿擾＋常亮 10 分鐘（離開還原）", sceneRule.creativeMode);
 
         Button spoofBtn = UiKit.makePillButton(this, "開啟機型模擬管理 (SpoofManager)", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
         LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -260,12 +300,29 @@ public class AppRulesActivity extends Activity {
                 .setView(sv)
                 .setPositiveButton("儲存規則", (d, w) -> mExecutor.execute(() -> {
                     boolean nextHide = swHide.isChecked();
+                    boolean nextCallerHide = swCallerHide.isChecked();
                     boolean nextSs = swSs.isChecked();
                     boolean nextGame = swGame.isChecked();
+                    SceneRulesHelper.SceneRule nextScene = new SceneRulesHelper.SceneRule(
+                            swSc120.isChecked(),
+                            swScPerf.isChecked(),
+                            swScBypass.isChecked(),
+                            swScCreative.isChecked()
+                    );
 
                     HiddenAppsHelper.HideConfig hc = HiddenAppsHelper.readConfig(this);
                     if (nextHide) hc.hiddenPkgs.add(entry.pkg);
                     else hc.hiddenPkgs.remove(entry.pkg);
+                    if (nextCallerHide) {
+                        java.util.Set<String> t = hc.callerRules.computeIfAbsent(
+                                entry.pkg, k -> new java.util.LinkedHashSet<>()
+                        );
+                        for (String rp : HiddenAppsHelper.DEFAULT_ROOT_TOOL_PKGS) {
+                            if (!rp.equals(entry.pkg)) t.add(rp);
+                        }
+                    } else {
+                        hc.callerRules.remove(entry.pkg);
+                    }
                     HiddenAppsHelper.saveConfig(this, hc);
 
                     Set<String> ss = NezhaProps.readScreenshotPackageList();
@@ -278,6 +335,8 @@ public class AppRulesActivity extends Activity {
                     else gl.remove(entry.pkg);
                     GameBoostHelper.saveGameList(this, gl);
                     SuExecutor.execRoot("cmd game mode " + (nextGame ? "performance " : "standard ") + SuExecutor.shellQuote(entry.pkg));
+
+                    SceneRulesHelper.setRuleForPackage(this, entry.pkg, nextScene);
 
                     mMain.post(() -> Toast.makeText(this, "已儲存 " + entry.label + " 的整合規則", Toast.LENGTH_SHORT).show());
                 }))

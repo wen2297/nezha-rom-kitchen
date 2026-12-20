@@ -135,7 +135,8 @@ public final class ConfigBackupHelper {
         int changed = 0;
         String[] keys = {
                 "screenshot_mode", "screenshot_packages", "hide_apps_enable",
-                "hide_apps_config", "game_boost_pkgs", "spoof_config",
+                "hide_apps_config", "caller_rules", "scene_auto_enable",
+                "scene_rules", "game_boost_pkgs", "spoof_config",
                 "lock_120hz", "force_high_blur", "freeform_unlimited",
                 "charge_limit", "hw_touch_300hz", "hw_camera_map",
                 "keybox_enable", "keybox_targets"
@@ -171,11 +172,26 @@ public final class ConfigBackupHelper {
             }
             root.put("screenshot_packages", ssArr);
 
-            // Hidden apps
+            // Hidden apps + Wave 3 caller_rules
             root.put("hide_apps_enable", PrivilegedHelper.getProp(NezhaProps.PROP_HIDE_APPS_ENABLE, "1"));
             String hideB64 = PrivilegedHelper.getSetting(ctx, "secure", HiddenAppsHelper.SECURE_KEY_HIDE_CONFIG, "");
             if (hideB64 != null && !hideB64.trim().isEmpty()) {
                 root.put("hide_apps_config", hideB64.trim());
+            }
+            HiddenAppsHelper.HideConfig hc = HiddenAppsHelper.readConfig(ctx);
+            JSONObject crJson = new JSONObject();
+            for (java.util.Map.Entry<String, Set<String>> e : hc.callerRules.entrySet()) {
+                JSONArray tArr = new JSONArray();
+                for (String tp : e.getValue()) tArr.put(tp);
+                crJson.put(e.getKey(), tArr);
+            }
+            root.put("caller_rules", crJson);
+
+            // Wave 3 Scene Auto-Profile rules
+            root.put("scene_auto_enable", PrivilegedHelper.getProp(NezhaProps.PROP_SCENE_AUTO_ENABLE, "0"));
+            String sceneB64 = PrivilegedHelper.getSetting(ctx, "secure", SceneRulesHelper.SECURE_KEY_SCENE_RULES, "");
+            if (sceneB64 != null && !sceneB64.trim().isEmpty()) {
+                root.put("scene_rules", sceneB64.trim());
             }
 
             // Game boost list
@@ -268,6 +284,33 @@ public final class ConfigBackupHelper {
             if (!hideB64.isEmpty()) {
                 PrivilegedHelper.putSetting(ctx, "secure", HiddenAppsHelper.SECURE_KEY_HIDE_CONFIG, hideB64);
                 HiddenAppsHelper.saveConfig(ctx, HiddenAppsHelper.readConfig(ctx));
+            }
+            JSONObject crObj = cfg.optJSONObject("caller_rules");
+            if (crObj != null) {
+                HiddenAppsHelper.HideConfig hc = HiddenAppsHelper.readConfig(ctx);
+                Iterator<String> it = crObj.keys();
+                while (it.hasNext()) {
+                    String caller = it.next().trim();
+                    JSONArray tArr = crObj.optJSONArray(caller);
+                    if (caller.isEmpty() || tArr == null) continue;
+                    Set<String> targets = new LinkedHashSet<>();
+                    for (int i = 0; i < tArr.length(); i++) {
+                        String tp = tArr.optString(i, "").trim();
+                        if (!HiddenAppsHelper.isProtectedTarget(tp) && ArtOptimizerHelper.isSafePackageName(tp)) {
+                            targets.add(tp);
+                        }
+                    }
+                    if (!targets.isEmpty()) hc.callerRules.put(caller, targets);
+                }
+                HiddenAppsHelper.saveConfig(ctx, hc);
+            }
+            if (cfg.has("scene_auto_enable")) {
+                SceneRulesHelper.setSceneAutoEnabled("1".equals(cfg.optString("scene_auto_enable", "0")));
+            }
+            String sceneB64 = cfg.optString("scene_rules", "");
+            if (!sceneB64.isEmpty()) {
+                PrivilegedHelper.putSetting(ctx, "secure", SceneRulesHelper.SECURE_KEY_SCENE_RULES, sceneB64);
+                SceneRulesHelper.saveRules(ctx, SceneRulesHelper.readRules(ctx));
             }
             JSONArray gArr = cfg.optJSONArray("game_boost_pkgs");
             if (gArr != null) {

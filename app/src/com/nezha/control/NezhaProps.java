@@ -44,6 +44,9 @@ public final class NezhaProps {
     public static final String PROP_HW_TOUCH_300HZ = "persist.sys.nezha.hw_touch_300hz";
     public static final String PROP_HW_CAMERA_MAP = "persist.sys.nezha.hw_camera_map";
     public static final String PROP_CREATIVE_MODE = "persist.sys.nezha.creative_mode";
+    public static final String PROP_SCENE_AUTO_ENABLE = "persist.sys.nezha.scene_auto_enable";
+    public static final String PROP_SCENE_RULES_VER = "persist.sys.nezha.scene_rules_ver";
+    public static final String PROP_SCENE_ACTIVE_LOCK = "persist.sys.nezha.scene_active_lock";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;

@@ -362,7 +362,7 @@ def test_compiled_nezha_hooks_dex_is_valid():
     dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
     if dexdump.is_file():
         out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
-        assert "class_defs_size     : 8" in out
+        assert "class_defs_size     : 15" in out
         full = subprocess.check_output([str(dexdump), str(dex_path)], text=True)
         assert "Class descriptor  : 'Landroid/os/SystemProperties;'" not in full
         assert "Class descriptor  : 'Landroid/app/ActivityThread;'" not in full
@@ -503,7 +503,7 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert apk_path.is_file(), "extras/apks/NezhaControl.apk must be prebuilt"
 
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert "WRITE_SECURE_SETTINGS" not in manifest_txt, "Normal system app must not require privapp WRITE_SECURE_SETTINGS"
+    assert 'uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"' not in manifest_txt, "Normal system app must not request privapp WRITE_SECURE_SETTINGS"
     assert "android.permission.REBOOT" not in manifest_txt, "Normal system app must not require privapp REBOOT"
     assert "BatteryWatchdogReceiver" in manifest_txt
     assert "TargetListActivity" in manifest_txt
@@ -517,6 +517,7 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "DcDimmingTileService" in manifest_txt
     assert "BypassChargeTileService" in manifest_txt
     assert "ScreenshotBypassTileService" in manifest_txt
+    assert "SceneSwitchReceiver" in manifest_txt
     assert manifest_txt.count("<service") == 9, "Expected 2 existing FGS + 7 QS TileServices (zero new resident polling services)"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
@@ -524,8 +525,8 @@ def test_prebuilt_nezha_control_system_app_apk():
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
-        assert "versionCode='250'" in badging
-        assert "versionName='2.5.0'" in badging
+        assert "versionCode='260'" in badging
+        assert "versionName='2.6.0'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -2418,7 +2419,7 @@ def test_art_optimizer_and_animation_native_implementation():
     assert "FastLaunchActivity.class" in main_act
     assert "HiddenAppsActivity.class" in main_act
     assert "NezhaProps.PROP_FORCE_HIGH_BLUR" in main_act
-    assert "NezhaControl v2.5" in main_act
+    assert "NezhaControl v2.6" in main_act
 
 
 def test_manifest_covers_all_activities_and_intent_targets():
@@ -2637,6 +2638,7 @@ public class JSONArray {
     public JSONArray(List<String> list) { items.addAll(list); }
     public int length() { return items.size(); }
     public String optString(int idx, String def) { return (idx >= 0 && idx < items.size()) ? items.get(idx) : def; }
+    public JSONObject optJSONObject(int idx) { return null; }
 }"""),
         ("org/json/JSONObject.java", r"""package org.json;
 import java.util.*;
@@ -2654,6 +2656,9 @@ public class JSONObject {
         while (mb.find()) bools.put(mb.group(1), Boolean.parseBoolean(mb.group(2)));
     }
     public JSONArray optJSONArray(String k) { return "hidden_pkgs".equals(k) ? new JSONArray(hidden) : null; }
+    public JSONObject optJSONObject(String k) { return null; }
+    public Iterator<String> keys() { return Collections.<String>emptyList().iterator(); }
+    public String optString(String k, String def) { return def; }
     public boolean optBoolean(String k, boolean def) { return bools.containsKey(k) ? bools.get(k) : def; }
 }"""),
     ):
@@ -3019,8 +3024,9 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
 
     # 5. Version aligned in build_tweaks.prop
     prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
-    assert "ro.nezha.rom.version=2.5.0" in prop_txt
+    assert "ro.nezha.rom.version=2.6.0" in prop_txt
     assert "persist.sys.nezha.safe_mode=0" in prop_txt
+    assert "persist.sys.nezha.scene_auto_enable=0" in prop_txt
 
 
 def test_miui_services_freeform_hook_and_candidates(tmp_path: Path):
@@ -3497,8 +3503,8 @@ public class TestRedact {
 def test_wave2_manifest_full_coverage_and_qs_tiles():
     import re
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert 'android:versionCode="250"' in manifest_txt
-    assert 'android:versionName="2.5.0"' in manifest_txt
+    assert 'android:versionCode="260"' in manifest_txt
+    assert 'android:versionName="2.6.0"' in manifest_txt
 
     for act in ("IntegrityManagerActivity", "AppRulesActivity"):
         assert f'android:name=".{act}"' in manifest_txt, f"Missing Manifest activity {act}"
@@ -3703,6 +3709,223 @@ def test_wave2_zero_deviceidle_whitelist_and_zero_polling():
         txt = (app_dir / fname).read_text(encoding="utf-8")
         for forbidden in ("deviceidle whitelist", "while (true)", "while(true)", "Thread.sleep(", "scheduleAtFixedRate", "WakeLock"):
             assert forbidden not in txt, f"{fname} must not contain polling/wake token: {forbidden}"
+
+
+def test_wave3_selective_caller_rules_jvm(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/os/SystemProperties.java", "package android.os; public final class SystemProperties { public static String get(String k, String d) { return d; } }"),
+        ("android/content/ContentResolver.java", "package android.content; public class ContentResolver {}"),
+        ("android/content/pm/PackageManager.java", "package android.content.pm; public class PackageManager { public int getPackageUid(String p, int f) { return -1; } }"),
+        ("android/content/Context.java", "package android.content; public class Context { public ContentResolver getContentResolver() { return null; } public android.content.pm.PackageManager getPackageManager() { return null; } }"),
+        ("android/app/Application.java", "package android.app; public class Application extends android.content.Context {}"),
+        ("android/app/ActivityThread.java", "package android.app; public final class ActivityThread { public static Application currentApplication() { return null; } public static ActivityThread currentActivityThread() { return null; } public android.content.Context getSystemContext() { return null; } }"),
+        ("android/provider/Settings.java", "package android.provider; import android.content.ContentResolver; public final class Settings { public static final class Secure { public static String getString(ContentResolver c, String k) { return null; } } }"),
+        ("org/json/JSONArray.java", "package org.json; import java.util.*; public class JSONArray { public int length(){return 0;} public String optString(int i, String d){return d;} public JSONObject optJSONObject(int i){return null;} }"),
+        ("org/json/JSONObject.java", "package org.json; import java.util.*; public class JSONObject { public JSONObject(String s){} public JSONArray optJSONArray(String k){return null;} public JSONObject optJSONObject(String k){return null;} public Iterator<String> keys(){return Collections.<String>emptyList().iterator();} public String optString(String k, String d){return d;} public boolean optBoolean(String k, boolean d){return d;} }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestCallerRules.java"
+    harness.write_text(
+        """
+import com.nezha.util.NezhaHideUtils;
+import java.util.*;
+
+public class TestCallerRules {
+    private static void eq(String n, boolean got, boolean exp) {
+        if (got != exp) throw new AssertionError(n + ": got=" + got + " exp=" + exp);
+    }
+    public static void main(String[] args) {
+        Map<String, Set<String>> rules = new HashMap<>();
+        rules.put("com.bank.app", new HashSet<>(Arrays.asList("me.weishu.kernelsu", "com.termux")));
+        // Note: hiddenPkgs is EMPTY so KernelSU & Termux stay visible on launcher!
+        NezhaHideUtils.HideConfig cfg = new NezhaHideUtils.HideConfig(
+            Collections.emptySet(), rules, true, true, true, true, false
+        );
+
+        // Bank app CANNOT see KernelSU or Termux
+        eq("bank_hides_ksu", NezhaHideUtils.evaluateFilter(10200, Collections.singleton("com.bank.app"), false, 10300, "me.weishu.kernelsu", cfg), true);
+        eq("bank_hides_termux", NezhaHideUtils.evaluateFilter(10200, Collections.singleton("com.bank.app"), false, 10301, "com.termux", cfg), true);
+
+        // Launcher STILL sees KernelSU & Termux!
+        eq("launcher_sees_ksu", NezhaHideUtils.evaluateFilter(10131, Collections.singleton("com.miui.home"), true, 10300, "me.weishu.kernelsu", cfg), false);
+        eq("launcher_sees_termux", NezhaHideUtils.evaluateFilter(10131, Collections.singleton("com.miui.home"), true, 10301, "com.termux", cfg), false);
+
+        // Unrelated third-party app STILL sees KernelSU
+        eq("other_app_sees_ksu", NezhaHideUtils.evaluateFilter(10255, Collections.singleton("com.chat.app"), false, 10300, "me.weishu.kernelsu", cfg), false);
+
+        // Core exemptions ALWAYS allowed (UID 0, UID 1000, com.nezha.control, null callers)
+        eq("uid0_allowed", NezhaHideUtils.evaluateFilter(0, Collections.singleton("com.bank.app"), false, 10300, "me.weishu.kernelsu", cfg), false);
+        eq("uid1000_allowed", NezhaHideUtils.evaluateFilter(1000, Collections.singleton("android"), true, 10300, "me.weishu.kernelsu", cfg), false);
+        eq("nezha_control_allowed", NezhaHideUtils.evaluateFilter(10120, Collections.singleton("com.nezha.control"), true, 10300, "me.weishu.kernelsu", cfg), false);
+        eq("null_caller_safe", NezhaHideUtils.evaluateFilter(99001, null, false, 10300, "me.weishu.kernelsu", cfg), false);
+        System.out.println("WAVE3_CALLER_RULES_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaHideUtils.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestCallerRules"], text=True)
+    assert "WAVE3_CALLER_RULES_OK" in out
+
+
+def test_wave3_scene_hook_transitions_and_debounce_jvm(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/os/SystemProperties.java", "package android.os; import java.util.*; public final class SystemProperties { public static final Map<String,String> MAP = new HashMap<>(); public static String get(String k, String d){ return MAP.getOrDefault(k, d); } }"),
+        ("android/os/Looper.java", "package android.os; public class Looper {}"),
+        ("android/os/Handler.java", "package android.os; public class Handler { public Handler(Looper l){} public boolean post(Runnable r){ return false; } }"),
+        ("android/os/HandlerThread.java", "package android.os; public class HandlerThread extends Thread { public HandlerThread(String n){ super(n); } public Looper getLooper(){ return new Looper(); } }"),
+        ("android/content/ContentResolver.java", "package android.content; public class ContentResolver {}"),
+        ("android/content/Intent.java", "package android.content; public class Intent { public static final int FLAG_RECEIVER_FOREGROUND=1; public static final int FLAG_INCLUDE_STOPPED_PACKAGES=2; public Intent(String a){} public Intent setClassName(String p, String c){return this;} public Intent putExtra(String k, String v){return this;} public Intent addFlags(int f){return this;} }"),
+        ("android/content/Context.java", "package android.content; public class Context { public ContentResolver getContentResolver(){ return null; } public void sendBroadcast(Intent i, String p){} }"),
+        ("android/app/Application.java", "package android.app; public class Application extends android.content.Context {}"),
+        ("android/app/ActivityThread.java", "package android.app; public final class ActivityThread { public static Application currentApplication(){ return null; } public static ActivityThread currentActivityThread(){ return null; } public android.content.Context getSystemContext(){ return null; } }"),
+        ("android/provider/Settings.java", "package android.provider; import android.content.ContentResolver; public final class Settings { public static final class Secure { public static String getString(ContentResolver c, String k){ return null; } } }"),
+        ("org/json/JSONObject.java", "package org.json; import java.util.*; public class JSONObject { public JSONObject(String s){} public Iterator<String> keys(){ return Collections.<String>emptyList().iterator(); } public JSONObject optJSONObject(String k){ return null; } public boolean optBoolean(String k, boolean d){ return d; } }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestSceneHook.java"
+    harness.write_text(
+        """
+import android.os.SystemProperties;
+import com.nezha.util.NezhaSceneHook;
+import java.util.*;
+
+public class TestSceneHook {
+    public static void main(String[] args) {
+        NezhaSceneHook.resetStateForTest();
+        List<String> events = new ArrayList<>();
+        NezhaSceneHook.Dispatcher disp = (np, pp) -> events.add(pp + "->" + np);
+        NezhaSceneHook.SceneSnapshot snap = new NezhaSceneHook.SceneSnapshot(
+            "1", new HashSet<>(Arrays.asList("com.game.genshin", "com.camera.motioncam"))
+        );
+
+        // Untracked <-> untracked: ZERO dispatches
+        if (NezhaSceneHook.evaluateTransition("com.miui.home", snap, 1000L, disp)) throw new AssertionError("home must not dispatch");
+        if (NezhaSceneHook.evaluateTransition("com.android.chrome", snap, 2000L, disp)) throw new AssertionError("home->chrome must not dispatch");
+        if (!events.isEmpty()) throw new AssertionError("Expected 0 events for untracked switches");
+
+        // Enter tracked game -> dispatches
+        if (!NezhaSceneHook.evaluateTransition("com.game.genshin", snap, 3000L, disp)) throw new AssertionError("enter game must dispatch");
+        // Duplicate same pkg -> ignored
+        if (NezhaSceneHook.evaluateTransition("com.game.genshin", snap, 3050L, disp)) throw new AssertionError("dup pkg must not dispatch");
+        // Rapid leave within debounce window -> suppressed
+        if (NezhaSceneHook.evaluateTransition("com.miui.home", snap, 3100L, disp)) throw new AssertionError("rapid leave must be debounced");
+        // Enter again then leave after debounce -> dispatches
+        NezhaSceneHook.evaluateTransition("com.game.genshin", snap, 4000L, disp);
+        if (!NezhaSceneHook.evaluateTransition("com.miui.home", snap, 4500L, disp)) throw new AssertionError("leave after debounce must dispatch");
+
+        // Safe mode fuse bypasses onTopResumedPackageChanged completely
+        int before = NezhaSceneHook.getDispatchCount();
+        SystemProperties.MAP.put(NezhaSceneHook.PROP_SAFE_MODE, "1");
+        SystemProperties.MAP.put(NezhaSceneHook.PROP_SCENE_AUTO_ENABLE, "1");
+        SystemProperties.MAP.put(NezhaSceneHook.PROP_SCENE_RULES_VER, "1");
+        NezhaSceneHook.onTopResumedPackageChanged("com.game.genshin");
+        if (NezhaSceneHook.getDispatchCount() != before) throw new AssertionError("safe_mode must bypass scene hook");
+
+        System.out.println("WAVE3_SCENE_HOOK_OK:" + events.size());
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaSceneHook.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestSceneHook"], text=True)
+    assert "WAVE3_SCENE_HOOK_OK:3" in out
+
+
+def test_wave3_scene_smali_patch_and_skip_flag(tmp_path: Path):
+    # 1. Explicit safe ActivityRecord signature gets patched cleanly
+    sample_smali = """\
+.class public Lcom/android/server/wm/ActivityTaskSupervisor;
+.super Ljava/lang/Object;
+
+.method public setResumedActivityUncheckLocked(Lcom/android/server/wm/ActivityRecord;Ljava/lang/String;)V
+    .locals 1
+    return-void
+.end method
+"""
+    patched, applied, skipped = pf.patch_scene_switch_smali(sample_smali)
+    assert applied == ["setResumedActivityUncheckLocked(Lcom/android/server/wm/ActivityRecord;Ljava/lang/String;)V"]
+    assert skipped == []
+    assert "Lcom/nezha/util/NezhaSceneHook;->onTopResumedActivityChanged(Ljava/lang/Object;)V" in patched
+    # Idempotent re-run
+    _, applied2, skipped2 = pf.patch_scene_switch_smali(patched)
+    assert applied2 == [] and len(skipped2) == 1
+
+    # 2. Ambiguous signature is NOT blind-patched and emits diagnostic candidate
+    ambig_dir = tmp_path / "ambig" / "com" / "android" / "server" / "wm"
+    ambig_dir.mkdir(parents=True)
+    ambig_file = ambig_dir / "ActivityTaskSupervisor.smali"
+    orig_ambig = """\
+.class public Lcom/android/server/wm/ActivityTaskSupervisor;
+.super Ljava/lang/Object;
+
+.method public updateTopResumedActivityCustom(I)V
+    .locals 1
+    return-void
+.end method
+"""
+    ambig_file.write_text(orig_ambig, encoding="utf-8")
+    cands: list[str] = []
+    res = pf._apply_smali_dir_patches(
+        tmp_path / "ambig", "services", skip_app_hide=True, skip_scene_hook=False, scene_candidates_out=cands
+    )
+    assert res == []
+    assert ambig_file.read_text(encoding="utf-8") == orig_ambig
+    assert len(cands) == 1 and "updateTopResumedActivityCustom(I)V" in cands[0]
+
+    # 3. build_rom.sh --skip-scene-hook --dry-run
+    dummy_in = tmp_path / "rom_in"
+    dummy_in.mkdir()
+    dry = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--skip-scene-hook", "--dry-run"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "Scene Auto Hook : SKIPPED" in dry.stdout
+
+
+def test_wave3_manifest_scene_receiver_and_config_backup():
+    import re
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    m = re.search(r'<receiver[^>]*android:name="\.SceneSwitchReceiver".*?</receiver>', manifest_txt, re.DOTALL)
+    assert m is not None, "SceneSwitchReceiver missing from AndroidManifest.xml"
+    block = m.group(0)
+    assert 'android:permission="android.permission.WRITE_SECURE_SETTINGS"' in block
+    assert "com.nezha.control.action.SCENE_SWITCH" in block
+
+    cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
+    for key in ('"caller_rules"', '"scene_rules"', '"scene_auto_enable"'):
+        assert key in cb_txt, f"ConfigBackupHelper missing Wave 3 key: {key}"
+
+    ha_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "HiddenAppsActivity.java").read_text(encoding="utf-8")
+    assert "syscall" in ha_txt and "/sdcard/Android/data/" in ha_txt
+    assert "一鍵帶入常用 Root 工具鏈" in ha_txt
+
 
 
 
