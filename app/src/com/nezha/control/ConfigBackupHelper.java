@@ -1,0 +1,316 @@
+package com.nezha.control;
+
+import android.content.Context;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.File;
+import java.text.SimpleDateFormat;
+import java.util.Arrays;
+import java.util.Date;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Timestamped configuration backup & restore helper (NezhaControl v2.5.0).
+ *
+ * Exports `/sdcard/Download/nezha_config_<yyyyMMdd_HHmmss>.json` with strict
+ * secret scrubbing (NEVER exports Keybox XML, private keys, certificates, or tokens).
+ * Provides schema validation and human-readable diff preview before importing.
+ */
+public final class ConfigBackupHelper {
+
+    public static final int SCHEMA_VERSION = 3;
+    public static final String DOWNLOAD_DIR = "/sdcard/Download";
+
+    // Hardcoded secret key blacklist stripped from both export & import validation
+    private static final Set<String> FORBIDDEN_SECRET_KEYS = new HashSet<>(Arrays.asList(
+            "nezha_keybox_xml",
+            "keybox_xml",
+            "private_key",
+            "privatekey",
+            "certificate",
+            "cert_chain",
+            "pem",
+            "api_key",
+            "auth_token",
+            "password",
+            "secret"
+    ));
+
+    public static final class ValidationResult {
+        public final boolean valid;
+        public final String message;
+        public final JSONObject json;
+
+        public ValidationResult(boolean valid, String message, JSONObject json) {
+            this.valid = valid;
+            this.message = message;
+            this.json = json;
+        }
+    }
+
+    public static final class ExportResult {
+        public final boolean ok;
+        public final String path;
+        public final String message;
+
+        public ExportResult(boolean ok, String path, String message) {
+            this.ok = ok;
+            this.path = path;
+            this.message = message;
+        }
+    }
+
+    private ConfigBackupHelper() {
+    }
+
+    /**
+     * Strip any forbidden secret/keybox/certificate fields from a JSONObject recursively.
+     */
+    public static JSONObject stripForbiddenFields(JSONObject src) {
+        JSONObject clean = new JSONObject();
+        if (src == null) return clean;
+        Iterator<String> it = src.keys();
+        while (it.hasNext()) {
+            String key = it.next();
+            String low = key.toLowerCase(Locale.US);
+            if (FORBIDDEN_SECRET_KEYS.contains(low)
+                    || low.contains("keybox_xml")
+                    || low.contains("private_key")
+                    || low.contains("certificate")) {
+                continue;
+            }
+            Object val = src.opt(key);
+            if (val instanceof String) {
+                String sv = (String) val;
+                String svLow = sv.toLowerCase(Locale.US);
+                if (svLow.contains("begin private key")
+                        || svLow.contains("begin ec private key")
+                        || svLow.contains("begin rsa private key")
+                        || svLow.contains("<androidattestation")
+                        || svLow.contains("<privatekey")) {
+                    continue;
+                }
+            }
+            try {
+                clean.put(key, val);
+            } catch (Throwable ignored) {
+            }
+        }
+        return clean;
+    }
+
+    public static ValidationResult validateImportJson(String rawJson) {
+        if (rawJson == null || rawJson.trim().isEmpty()) {
+            return new ValidationResult(false, "設定檔內容為空", null);
+        }
+        String low = rawJson.toLowerCase(Locale.US);
+        if (low.contains("private key-----") || low.contains("<privatekey") || low.contains("<androidattestation")) {
+            return new ValidationResult(false, "拒絕匯入：檔案內含疑似私鑰或 Keybox XML 機密資料", null);
+        }
+        try {
+            JSONObject obj = new JSONObject(rawJson.trim());
+            int schema = obj.optInt("schema", -1);
+            if (schema < 1 || schema > SCHEMA_VERSION + 2) {
+                return new ValidationResult(false, "不支援的備份版本 schema=" + schema, null);
+            }
+            JSONObject sanitized = stripForbiddenFields(obj);
+            return new ValidationResult(true, "格式驗證通過（schema v" + schema + "）", sanitized);
+        } catch (Throwable t) {
+            return new ValidationResult(false, "JSON 解析失敗：" + t.getMessage(), null);
+        }
+    }
+
+    /**
+     * Build a concise diff preview comparing current values against an incoming JSONObject.
+     */
+    public static String buildDiffPreview(JSONObject current, JSONObject incoming) {
+        if (incoming == null) return "(無可用資料)";
+        StringBuilder sb = new StringBuilder();
+        int changed = 0;
+        String[] keys = {
+                "screenshot_mode", "screenshot_packages", "hide_apps_enable",
+                "hide_apps_config", "game_boost_pkgs", "spoof_config",
+                "lock_120hz", "force_high_blur", "freeform_unlimited",
+                "charge_limit", "hw_touch_300hz", "hw_camera_map",
+                "keybox_enable", "keybox_targets"
+        };
+        for (String k : keys) {
+            if (!incoming.has(k)) continue;
+            String curV = current != null ? String.valueOf(current.opt(k)) : "";
+            String newV = String.valueOf(incoming.opt(k));
+            if (!curV.equals(newV)) {
+                changed++;
+                String curDisp = curV.length() > 36 ? (curV.substring(0, 36) + "...") : curV;
+                String newDisp = newV.length() > 36 ? (newV.substring(0, 36) + "...") : newV;
+                sb.append("• ").append(k).append(": ").append(curDisp).append(" -> ").append(newDisp).append('\n');
+            }
+        }
+        if (changed == 0) {
+            return "目前設定與備份檔完全相同（0 項變更）。";
+        }
+        return "預計更新 " + changed + " 項設定：\n" + sb.toString().trim();
+    }
+
+    public static JSONObject buildCurrentConfigJson(Context ctx) {
+        JSONObject root = new JSONObject();
+        try {
+            root.put("schema", SCHEMA_VERSION);
+            root.put("exported_at", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(new Date()));
+
+            // Screenshot rules
+            root.put("screenshot_mode", PrivilegedHelper.getPropInt(NezhaProps.PROP_SCREENSHOT_MODE, 0));
+            JSONArray ssArr = new JSONArray();
+            for (String p : NezhaProps.readScreenshotPackageList()) {
+                ssArr.put(p);
+            }
+            root.put("screenshot_packages", ssArr);
+
+            // Hidden apps
+            root.put("hide_apps_enable", PrivilegedHelper.getProp(NezhaProps.PROP_HIDE_APPS_ENABLE, "1"));
+            String hideB64 = PrivilegedHelper.getSetting(ctx, "secure", HiddenAppsHelper.SECURE_KEY_HIDE_CONFIG, "");
+            if (hideB64 != null && !hideB64.trim().isEmpty()) {
+                root.put("hide_apps_config", hideB64.trim());
+            }
+
+            // Game boost list
+            JSONArray gArr = new JSONArray();
+            for (String p : GameBoostHelper.readGameList(ctx)) {
+                gArr.put(p);
+            }
+            root.put("game_boost_pkgs", gArr);
+
+            // Spoof config
+            String spoof = PrivilegedHelper.getSetting(ctx, "secure", SpoofHelper.SECURE_KEY_SPOOF, "");
+            if (spoof != null && !spoof.trim().isEmpty()) {
+                root.put("spoof_config", spoof.trim());
+            }
+
+            // Display & hardware preferences
+            root.put("lock_120hz", PrivilegedHelper.getProp(NezhaProps.PROP_LOCK_120HZ, "0"));
+            root.put("force_high_blur", PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
+            root.put("freeform_unlimited", PrivilegedHelper.getProp(NezhaProps.PROP_FREEFORM_UNLIMITED, "0"));
+            root.put("charge_limit", PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0));
+            root.put("hw_touch_300hz", PrivilegedHelper.getProp(NezhaProps.PROP_HW_TOUCH_300HZ, "0"));
+            root.put("hw_camera_map", HardwareControlHelper.getCameraMapPreference());
+
+            // Keybox mode & target list ONLY (never XML / private key / certs)
+            root.put("keybox_enable", PrivilegedHelper.getProp(IntegrityHelper.PROP_KEYBOX_ENABLE, "0"));
+            String kbTargets = PrivilegedHelper.getSetting(ctx, "secure", IntegrityHelper.SECURE_KEY_KEYBOX_TARGETS, "");
+            if (kbTargets != null && !kbTargets.trim().isEmpty()) {
+                root.put("keybox_targets", kbTargets.trim());
+            }
+        } catch (Throwable ignored) {
+        }
+        return stripForbiddenFields(root);
+    }
+
+    public static ExportResult exportTimestampedBackup(Context ctx) {
+        try {
+            String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
+            String path = DOWNLOAD_DIR + "/nezha_config_" + ts + ".json";
+            JSONObject obj = buildCurrentConfigJson(ctx);
+            String json = obj.toString(2);
+            String cmd = "mkdir -p " + DOWNLOAD_DIR
+                    + " && cat << 'NEZHA_CFG_EOF' > " + SuExecutor.shellQuote(path) + "\n"
+                    + json + "\nNEZHA_CFG_EOF\n";
+            SuExecutor.Result res = SuExecutor.execRoot(cmd);
+            if (res.ok) {
+                return new ExportResult(true, path, "已匯出不含私鑰之設定備份：\n" + path);
+            }
+            return new ExportResult(false, "", "匯出失敗：" + res.stderr);
+        } catch (Throwable t) {
+            return new ExportResult(false, "", "匯出異常：" + t.getMessage());
+        }
+    }
+
+    public static String readFileUtf8(String path) {
+        if (path == null || path.trim().isEmpty()) return "";
+        SuExecutor.Result res = SuExecutor.execRoot("cat " + SuExecutor.shellQuote(path.trim()));
+        return (res.ok && res.stdout != null) ? res.stdout : "";
+    }
+
+    public static String findLatestBackupPath() {
+        SuExecutor.Result res = SuExecutor.execRoot(
+                "ls -1t " + DOWNLOAD_DIR + "/nezha_config_*.json 2>/dev/null | head -n 1"
+        );
+        if (res.ok && res.stdout != null && !res.stdout.trim().isEmpty()) {
+            return res.stdout.trim();
+        }
+        File fallback = new File(BackupRestoreHelper.BACKUP_PATH);
+        return fallback.getAbsolutePath();
+    }
+
+    public static boolean applyValidatedConfig(Context ctx, JSONObject raw) {
+        JSONObject cfg = stripForbiddenFields(raw);
+        try {
+            if (cfg.has("screenshot_mode")) {
+                PrivilegedHelper.setProp(NezhaProps.PROP_SCREENSHOT_MODE, String.valueOf(cfg.optInt("screenshot_mode", 0)));
+            }
+            JSONArray ssArr = cfg.optJSONArray("screenshot_packages");
+            if (ssArr != null) {
+                Set<String> pkgs = new LinkedHashSet<>();
+                for (int i = 0; i < ssArr.length(); i++) {
+                    String p = ssArr.optString(i, "").trim();
+                    if (!p.isEmpty()) pkgs.add(p);
+                }
+                NezhaProps.writeScreenshotPackageList(pkgs);
+            }
+            if (cfg.has("hide_apps_enable")) {
+                HiddenAppsHelper.setHideEnabled(!"0".equals(cfg.optString("hide_apps_enable", "1")));
+            }
+            String hideB64 = cfg.optString("hide_apps_config", "");
+            if (!hideB64.isEmpty()) {
+                PrivilegedHelper.putSetting(ctx, "secure", HiddenAppsHelper.SECURE_KEY_HIDE_CONFIG, hideB64);
+                HiddenAppsHelper.saveConfig(ctx, HiddenAppsHelper.readConfig(ctx));
+            }
+            JSONArray gArr = cfg.optJSONArray("game_boost_pkgs");
+            if (gArr != null) {
+                Set<String> gPkgs = new LinkedHashSet<>();
+                for (int i = 0; i < gArr.length(); i++) {
+                    String p = gArr.optString(i, "").trim();
+                    if (ArtOptimizerHelper.isSafePackageName(p)) gPkgs.add(p);
+                }
+                GameBoostHelper.saveGameList(ctx, gPkgs);
+            }
+            String spoof = cfg.optString("spoof_config", "");
+            if (!spoof.isEmpty()) {
+                PrivilegedHelper.putSetting(ctx, "secure", SpoofHelper.SECURE_KEY_SPOOF, spoof);
+            }
+            if (cfg.has("lock_120hz")) {
+                DisplayRefreshHelper.setRefreshMode(ctx, "1".equals(cfg.optString("lock_120hz", "0")));
+            }
+            if (cfg.has("force_high_blur")) {
+                PrivilegedHelper.setProp(NezhaProps.PROP_FORCE_HIGH_BLUR, cfg.optString("force_high_blur", "0"));
+            }
+            if (cfg.has("freeform_unlimited")) {
+                PrivilegedHelper.setProp(NezhaProps.PROP_FREEFORM_UNLIMITED, cfg.optString("freeform_unlimited", "0"));
+            }
+            if (cfg.has("charge_limit")) {
+                BatteryChargeHelper.setChargeLimit(cfg.optInt("charge_limit", 0));
+                BatteryWatchdogService.syncServiceState(ctx);
+            }
+            if (cfg.has("hw_touch_300hz")) {
+                HardwareControlHelper.setTouch300HzPreference("1".equals(cfg.optString("hw_touch_300hz", "0")));
+            }
+            if (cfg.has("hw_camera_map")) {
+                HardwareControlHelper.setCameraMapPreference(cfg.optString("hw_camera_map", "stock"));
+            }
+            if (cfg.has("keybox_enable")) {
+                IntegrityHelper.setKeyboxEnabled("1".equals(cfg.optString("keybox_enable", "0")));
+            }
+            String kbTargets = cfg.optString("keybox_targets", "");
+            if (!kbTargets.isEmpty()) {
+                PrivilegedHelper.putSetting(ctx, "secure", IntegrityHelper.SECURE_KEY_KEYBOX_TARGETS, kbTargets);
+            }
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+}

@@ -511,16 +511,21 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "ArtOptimizerActivity" in manifest_txt
     assert "FastLaunchActivity" in manifest_txt
     assert "HiddenAppsActivity" in manifest_txt
+    assert "IntegrityManagerActivity" in manifest_txt
+    assert "AppRulesActivity" in manifest_txt
     assert "RefreshModeTileService" in manifest_txt
-    assert manifest_txt.count("<service") == 6, "Must not add any extra resident <service> for ART/Animation/FastLaunch/Hide"
+    assert "DcDimmingTileService" in manifest_txt
+    assert "BypassChargeTileService" in manifest_txt
+    assert "ScreenshotBypassTileService" in manifest_txt
+    assert manifest_txt.count("<service") == 9, "Expected 2 existing FGS + 7 QS TileServices (zero new resident polling services)"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
-        assert "versionCode='240'" in badging
-        assert "versionName='2.4.0'" in badging
+        assert "versionCode='250'" in badging
+        assert "versionName='2.5.0'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -2413,7 +2418,7 @@ def test_art_optimizer_and_animation_native_implementation():
     assert "FastLaunchActivity.class" in main_act
     assert "HiddenAppsActivity.class" in main_act
     assert "NezhaProps.PROP_FORCE_HIGH_BLUR" in main_act
-    assert "NezhaControl v2.4" in main_act
+    assert "NezhaControl v2.5" in main_act
 
 
 def test_manifest_covers_all_activities_and_intent_targets():
@@ -2425,9 +2430,12 @@ def test_manifest_covers_all_activities_and_intent_targets():
     # 1. Every *Activity.java and *Service.java (incl. *TileService.java) under app/src must be declared
     activity_classes = sorted(p.stem for p in app_src_dir.rglob("*Activity.java"))
     service_classes = sorted(p.stem for p in app_src_dir.rglob("*Service.java"))
-    assert len(activity_classes) >= 9, f"Expected all Control activities, got: {activity_classes}"
+    assert len(activity_classes) >= 11, f"Expected all Control activities, got: {activity_classes}"
     assert "RefreshModeTileService" in service_classes
-    assert len(service_classes) == 6, f"Expected strictly 6 services (no extra polling service), got: {service_classes}"
+    assert "DcDimmingTileService" in service_classes
+    assert "BypassChargeTileService" in service_classes
+    assert "ScreenshotBypassTileService" in service_classes
+    assert len(service_classes) == 9, f"Expected 9 services (2 FGS + 7 QS TileServices, zero extra polling), got: {service_classes}"
 
     # 2. Every Intent(..., XxxActivity.class | XxxService.class) target referenced anywhere in app/src must be declared
     referenced_targets = set(activity_classes) | set(service_classes)
@@ -3001,8 +3009,8 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
     assert "nezha_keybox_xml" not in bk_txt, "Must not export plaintext keybox XML private keys"
 
     main_txt = (app_ctrl_dir / "MainActivity.java").read_text(encoding="utf-8")
-    assert "BackupRestoreHelper.exportBackup(" in main_txt
-    assert "BackupRestoreHelper.importBackup(" in main_txt
+    assert "ConfigBackupHelper.exportTimestampedBackup(" in main_txt
+    assert "ConfigBackupHelper.applyValidatedConfig(" in main_txt
 
     # 4. Post-upgrade one-shot ART notification in BatteryWatchdogReceiver
     recv_txt = (app_ctrl_dir / "BatteryWatchdogReceiver.java").read_text(encoding="utf-8")
@@ -3011,7 +3019,7 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
 
     # 5. Version aligned in build_tweaks.prop
     prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
-    assert "ro.nezha.rom.version=2.4.0" in prop_txt
+    assert "ro.nezha.rom.version=2.5.0" in prop_txt
     assert "persist.sys.nezha.safe_mode=0" in prop_txt
 
 
@@ -3484,6 +3492,218 @@ public class TestRedact {
     ])
     out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestRedact"], text=True)
     assert "DEBUG_REDACT_OK" in out
+
+
+def test_wave2_manifest_full_coverage_and_qs_tiles():
+    import re
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert 'android:versionCode="250"' in manifest_txt
+    assert 'android:versionName="2.5.0"' in manifest_txt
+
+    for act in ("IntegrityManagerActivity", "AppRulesActivity"):
+        assert f'android:name=".{act}"' in manifest_txt, f"Missing Manifest activity {act}"
+
+    for tile in ("DcDimmingTileService", "BypassChargeTileService", "ScreenshotBypassTileService", "RefreshModeTileService"):
+        m = re.search(rf'<service[^>]*android:name="\.{tile}".*?</service>', manifest_txt, re.DOTALL)
+        assert m is not None, f"Missing Manifest service block for {tile}"
+        block = m.group(0)
+        assert 'android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"' in block
+        assert "android.service.quicksettings.action.QS_TILE" in block
+        assert 'android:exported="true"' in block
+
+    setup_txt = (REPO_ROOT / "scripts" / "setup_nezha_control.sh").read_text(encoding="utf-8")
+    assert "privapp-permissions-nezha.xml" in setup_txt and "rm -f" in setup_txt
+    assert "system_ext/app/NezhaControl" in setup_txt
+
+
+def test_wave2_display_dimming_helper_no_fake_dc_and_readonly(tmp_path: Path):
+    import re
+    helper_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DisplayDimmingHelper.java").read_text(encoding="utf-8")
+    tile_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DcDimmingTileService.java").read_text(encoding="utf-8")
+    for txt in (helper_txt, tile_txt):
+        # Strip Java comments so documentation ("NEVER uses ColorMatrix") doesn't false-positive
+        code_only = re.sub(r"/\*.*?\*/", "", txt, flags=re.DOTALL)
+        code_only = re.sub(r"//[^\n]*", "", code_only)
+        for forbidden in ("ColorMatrix", "WindowManager.LayoutParams", "TYPE_APPLICATION_OVERLAY", "setAlpha(", "echo 0x"):
+            assert forbidden not in code_only, f"Fake DC / blind hex write forbidden: {forbidden}"
+
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+    for rel, code in (
+        ("android/content/SharedPreferences.java", "package android.content; public interface SharedPreferences { String getString(String k, String d); boolean getBoolean(String k, boolean d); Editor edit(); interface Editor { Editor putString(String k, String v); Editor putBoolean(String k, boolean v); void apply(); } }"),
+        ("android/content/Context.java", "package android.content; public class Context { public static final int MODE_PRIVATE = 0; public SharedPreferences getSharedPreferences(String n, int m) { return null; } public void startActivity(Intent i) {} }"),
+        ("android/content/Intent.java", "package android.content; public class Intent { public static final int FLAG_ACTIVITY_NEW_TASK = 1; public Intent(String a) {} public Intent addFlags(int f) { return this; } }"),
+        ("android/provider/Settings.java", "package android.provider; public final class Settings { public static final String ACTION_DISPLAY_SETTINGS = \"disp\"; }"),
+        ("com/nezha/control/SuExecutor.java", "package com.nezha.control; public final class SuExecutor { public static final class Result { public final boolean ok; public final String stdout; public final String stderr; public Result(boolean o, String s, String e){ ok=o; stdout=s; stderr=e; } } public static Result execRoot(String c, long t){ return new Result(false, \"\", \"\"); } public static String shellQuote(String s){ return \"'\" + s + \"'\"; } }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestDimming.java"
+    harness.write_text(
+        """
+import com.nezha.control.DisplayDimmingHelper;
+public class TestDimming {
+    public static void main(String[] args) {
+        if (DisplayDimmingHelper.isSafeCustomCommand("echo 1 > /vendor/foo")) throw new AssertionError("vendor must be blocked");
+        if (DisplayDimmingHelper.isSafeCustomCommand("echo 0x2000 > /sys/class/mi_display/disp-DSI-0/disp_param")) throw new AssertionError("disp_param must be blocked");
+        if (!DisplayDimmingHelper.isSafeCustomCommand("settings put system dc_back_light 1")) throw new AssertionError("safe settings cmd should pass");
+
+        String sampleLog = "12-20 10:00:01.123 100 100 I libsensor-boledalgo: state DC:0\\n"
+            + "12-20 10:05:12.456 100 100 I libsensor-boledalgo: updated DC:1\\n";
+        String[] ts = new String[1];
+        int dc = DisplayDimmingHelper.parseLogcatDcStatus(sampleLog, ts);
+        if (dc != 1 || !"12-20 10:05:12.456".equals(ts[0])) {
+            throw new AssertionError("Unexpected logcat DC parse: dc=" + dc + " ts=" + ts[0]);
+        }
+
+        DisplayDimmingHelper.DcStatus ro = DisplayDimmingHelper.parseProbeOutput(
+            "---SYS---\\n---SEC---\\n---NODES---\\ndynamic_fps\\n---LOGCAT---\\n" + sampleLog, false);
+        if (ro.isToggleSupported()) throw new AssertionError("Read-only probe must NOT claim toggle support");
+        if (!DisplayDimmingHelper.classifyDcTileSubtitle(ro).contains("唯讀")) {
+            throw new AssertionError("Subtitle must honestly state read-only: " + DisplayDimmingHelper.classifyDcTileSubtitle(ro));
+        }
+        System.out.println("DIMMING_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DisplayDimmingHelper.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestDimming"], text=True)
+    assert "DIMMING_OK" in out
+
+
+def test_wave2_timed_sig_bypass_and_temp_screenshot_jvm(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    sp_stub = src_dir / "android" / "os" / "SystemProperties.java"
+    sp_stub.parent.mkdir(parents=True, exist_ok=True)
+    sp_stub.write_text(
+        """package android.os;
+import java.util.*;
+public final class SystemProperties {
+    public static final Map<String, String> MAP = new HashMap<>();
+    public static String get(String k, String d) { return MAP.getOrDefault(k, d); }
+    public static int getInt(String k, int d) {
+        try { return Integer.parseInt(MAP.getOrDefault(k, String.valueOf(d))); } catch (Exception e) { return d; }
+    }
+}""",
+        encoding="utf-8",
+    )
+
+    harness = src_dir / "TestHooksWave2.java"
+    harness.write_text(
+        """
+import android.os.SystemProperties;
+import com.nezha.hooks.NezhaHooks;
+public class TestHooksWave2 {
+    private static void eq(String name, boolean got, boolean exp) {
+        if (got != exp) throw new AssertionError(name + ": got=" + got + " exp=" + exp);
+    }
+    public static void main(String[] args) {
+        long now = 1_700_000_000_000L;
+        // Default unset -> all OFF (safe)
+        eq("default_downgrade", NezhaHooks.isAllowDowngrade(), false);
+        eq("default_sig", NezhaHooks.isDisableSigVerify(), false);
+        eq("default_mismatch", NezhaHooks.isAllowSigMismatch(), false);
+        eq("default_scan", NezhaHooks.isSkipInstallScan(), false);
+        eq("default_ss", NezhaHooks.shouldBypassSecureFlag("com.bank.app"), false);
+
+        // Timed grant active (30 min window)
+        SystemProperties.MAP.put(NezhaHooks.PROP_SIG_BYPASS_UNTIL, String.valueOf(now + 1800_000L));
+        eq("timed_active_fn", NezhaHooks.isTimedSigBypassActive(now), true);
+        eq("timed_expired_fn", NezhaHooks.isTimedSigBypassActive(now + 1800_001L), false);
+
+        // Real-clock active vs expired
+        long realFuture = System.currentTimeMillis() + 60_000L;
+        long realPast = System.currentTimeMillis() - 1_000L;
+        SystemProperties.MAP.put(NezhaHooks.PROP_SIG_BYPASS_UNTIL, String.valueOf(realFuture));
+        eq("real_future_downgrade", NezhaHooks.isAllowDowngrade(), true);
+        eq("real_future_sig", NezhaHooks.isDisableSigVerify(), true);
+        eq("real_future_scan", NezhaHooks.isSkipInstallScan(), true);
+        // Safe mode fuse overrides active timed grant
+        SystemProperties.MAP.put(NezhaHooks.PROP_SAFE_MODE, "1");
+        eq("safe_mode_overrides_timed", NezhaHooks.isDisableSigVerify(), false);
+        SystemProperties.MAP.put(NezhaHooks.PROP_SAFE_MODE, "0");
+
+        // Expired -> stock enforcement immediately restored
+        SystemProperties.MAP.put(NezhaHooks.PROP_SIG_BYPASS_UNTIL, String.valueOf(realPast));
+        eq("real_past_downgrade", NezhaHooks.isAllowDowngrade(), false);
+        eq("real_past_sig", NezhaHooks.isDisableSigVerify(), false);
+        eq("real_past_mismatch", NezhaHooks.isAllowSigMismatch(), false);
+        eq("real_past_scan", NezhaHooks.isSkipInstallScan(), false);
+
+        // Reboot clears non-persistent property -> stock enforcement
+        SystemProperties.MAP.remove(NezhaHooks.PROP_SIG_BYPASS_UNTIL);
+        eq("reboot_cleared", NezhaHooks.isDisableSigVerify(), false);
+
+        // Temporary screenshot bypass works independently & obeys safe_mode
+        SystemProperties.MAP.put(NezhaHooks.PROP_TEMP_SCREENSHOT, "1");
+        eq("temp_ss_on", NezhaHooks.shouldBypassSecureFlag("com.bank.app"), true);
+        SystemProperties.MAP.put(NezhaHooks.PROP_SAFE_MODE, "1");
+        eq("temp_ss_fuse", NezhaHooks.shouldBypassSecureFlag("com.bank.app"), false);
+        SystemProperties.MAP.put(NezhaHooks.PROP_SAFE_MODE, "0");
+        SystemProperties.MAP.put(NezhaHooks.PROP_TEMP_SCREENSHOT, "0");
+        eq("temp_ss_off", NezhaHooks.shouldBypassSecureFlag("com.bank.app"), false);
+        System.out.println("WAVE2_HOOKS_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        str(sp_stub),
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaHooks.java"),
+        str(harness),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestHooksWave2"], text=True)
+    assert "WAVE2_HOOKS_OK" in out
+
+
+def test_wave2_config_backup_excludes_secrets_and_validates():
+    cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
+    for secret in ("nezha_keybox_xml", "private_key", "certificate", "stripForbiddenFields", "validateImportJson", "buildDiffPreview"):
+        assert secret in cb_txt, f"ConfigBackupHelper missing secret guard/method: {secret}"
+    assert "nezha_config_" in cb_txt
+    assert "begin private key" in cb_txt.lower()
+    assert "androidattestation" in cb_txt.lower()
+
+    # IntegrityManagerActivity must NEVER print private key material
+    im_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityManagerActivity.java").read_text(encoding="utf-8")
+    assert "getSubjectX500Principal" in im_txt
+    assert "getNotAfter" in im_txt
+    assert "getPrivateKey" not in im_txt
+
+
+def test_wave2_zero_deviceidle_whitelist_and_zero_polling():
+    app_dir = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control"
+    wave2_files = (
+        "DisplayDimmingHelper.java",
+        "DcDimmingTileService.java",
+        "BypassChargeTileService.java",
+        "ScreenshotBypassTileService.java",
+        "CreativeModeHelper.java",
+        "HardwareControlHelper.java",
+        "ConfigBackupHelper.java",
+        "IntegrityManagerActivity.java",
+        "AppRulesActivity.java",
+    )
+    for fname in wave2_files:
+        txt = (app_dir / fname).read_text(encoding="utf-8")
+        for forbidden in ("deviceidle whitelist", "while (true)", "while(true)", "Thread.sleep(", "scheduleAtFixedRate", "WakeLock"):
+            assert forbidden not in txt, f"{fname} must not contain polling/wake token: {forbidden}"
+
 
 
 

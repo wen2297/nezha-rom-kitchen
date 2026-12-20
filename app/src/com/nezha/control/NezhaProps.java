@@ -17,6 +17,8 @@ public final class NezhaProps {
     public static final String PROP_DISABLE_SIG_VERIFY = "persist.sys.nezha.disable_sig_verify";
     public static final String PROP_ALLOW_SIG_MISMATCH = "persist.sys.nezha.allow_sig_mismatch";
     public static final String PROP_SCREENSHOT_MODE = "persist.sys.nezha.screenshot_mode";
+    public static final String PROP_TEMP_SCREENSHOT = "sys.nezha.temp_screenshot";
+    public static final String PROP_SIG_BYPASS_UNTIL = "sys.nezha.sig_bypass_until";
     public static final String PROP_SS_LIST = "persist.sys.nezha.ss_list";
     public static final String PROP_SS_LIST_CNT = "persist.sys.nezha.ss_list_cnt";
     public static final String PROP_SS_LIST_PREFIX = "persist.sys.nezha.ss_list_";
@@ -39,6 +41,9 @@ public final class NezhaProps {
     public static final String PROP_UFS_READ_AHEAD = "persist.sys.nezha.ufs_read_ahead";
     public static final String PROP_VFS_CACHE_PRESSURE = "persist.sys.nezha.vfs_cache_pressure";
     public static final String PROP_FAST_BOOT_APPLY = "persist.sys.nezha.fast_boot_apply";
+    public static final String PROP_HW_TOUCH_300HZ = "persist.sys.nezha.hw_touch_300hz";
+    public static final String PROP_HW_CAMERA_MAP = "persist.sys.nezha.hw_camera_map";
+    public static final String PROP_CREATIVE_MODE = "persist.sys.nezha.creative_mode";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;

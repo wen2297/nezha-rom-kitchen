@@ -39,7 +39,7 @@ public final class InstallerHelper {
     }
 
     public static boolean isSkipInstallScanEnabled() {
-        return !"0".equals(PrivilegedHelper.getProp(PROP_SKIP_INSTALL_SCAN, "1"));
+        return "1".equals(PrivilegedHelper.getProp(PROP_SKIP_INSTALL_SCAN, "0"));
     }
 
     /**

@@ -2,6 +2,9 @@ package com.nezha.control;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.graphics.Color;
@@ -16,6 +19,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -23,6 +27,8 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import org.json.JSONObject;
 
 import java.util.Locale;
 import java.util.Set;
@@ -66,8 +72,9 @@ public class MainActivity extends Activity {
     private final Button[] mTabButtons = new Button[4];
     private final ScrollView[] mTabPages = new ScrollView[4];
 
-    // Tab 1: Safe Mode Fuse, System, Framework, Hidden Space, Per-App Spoof, Native Install Bypass
+    // Tab 1: Safe Mode Fuse, System, Framework, Hidden Space, Per-App Spoof, Native Install Bypass, Timed Sig Bypass
     private Switch mSwSafeMode;
+    private TextView mTimedSigTv;
     private Switch mSwDowngrade, mSwDisableSig, mSwSigMismatch;
     private final Button[] mSsModeButtons = new Button[4];
     private Button mManageSsAppsBtn;
@@ -83,7 +90,7 @@ public class MainActivity extends Activity {
     private Switch mSwKeyboxEnable;
     private Button mRestoreKbBtn;
 
-    // Tab 3: Battery, Display, Fast Launch, ART Optimizer, Optional Animation & System App Manager
+    // Tab 3: Battery, Display, DC Dashboard, Creative Mode, Hardware Probe, Fast Launch, ART Optimizer
     private TextView mBatteryStatsTv;
     private LinearLayout mHardwareChargeCard;
     private TextView mChargeNodeTv;
@@ -92,6 +99,11 @@ public class MainActivity extends Activity {
     private Button mBtnLtpo, mBtnLock120;
     private Switch mSwHzOverlay;
     private TextView mDisplayDiagTv;
+    private TextView mDimmingDashTv;
+    private String mLastDimmingReport = "";
+    private Switch mSwCreativeMode;
+    private TextView mHwProbeTv;
+    private Switch mSwTouch300Hz;
 
     private Button mFastLaunchBtn;
     private boolean mAnimExpanded = false;
@@ -173,7 +185,7 @@ public class MainActivity extends Activity {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NezhaControl v2.4");
+        title.setText("NezhaControl v2.5");
         title.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
         title.setTextSize(19f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
@@ -315,6 +327,17 @@ public class MainActivity extends Activity {
         fuseCard.addView(fuseHint);
         page.addView(fuseCard);
 
+        // Unified Single-App Rule Manager entry
+        LinearLayout rulesCard = UiKit.makeCard(this);
+        rulesCard.addView(UiKit.makeSectionHeader(this, "統一單一 App 規則管理（隱藏／截圖／遊戲／模擬／ART）"));
+        Button rulesBtn = UiKit.makePillButton(this, "開啟單一 App 規則管理頁", UiKit.COLOR_BLUE, Color.WHITE);
+        rulesBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        rulesBtn.setOnClickListener(v -> startActivity(new Intent(this, AppRulesActivity.class)));
+        rulesCard.addView(rulesBtn);
+        page.addView(rulesCard);
+
         // Card 0: ROM-Native Hidden App Space (Zero LSPosed)
         LinearLayout hideCard = UiKit.makeCard(this);
         hideCard.addView(UiKit.makeSectionHeader(this, "ROM 原生隱藏應用空間（防 Play 商店與系統偵測 · 零外掛）"));
@@ -418,9 +441,36 @@ public class MainActivity extends Activity {
         instCard.addView(mNativeInstallerNoteTv);
         page.addView(instCard);
 
-        // Card 3: Core Patches
+        // Card 2.5: Timed / On-Demand Signature Bypass (non-persistent sys.nezha.sig_bypass_until)
+        LinearLayout timedCard = UiKit.makeCard(this);
+        timedCard.addView(UiKit.makeSectionHeader(this, "簽章繞過「限時／按需授權」（重開機自動歸零）"));
+
+        mTimedSigTv = new TextView(this);
+        mTimedSigTv.setText("目前狀態：安全模式（預設關閉常駐繞過）");
+        mTimedSigTv.setTextColor(UiKit.COLOR_GREEN);
+        mTimedSigTv.setTextSize(12f);
+        mTimedSigTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        timedCard.addView(mTimedSigTv);
+
+        LinearLayout timedRow = new LinearLayout(this);
+        timedRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button timed30Btn = UiKit.makePillButton(this, "臨時安裝模式 30 分鐘", UiKit.COLOR_AMBER, Color.BLACK);
+        LinearLayout.LayoutParams t30Lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        t30Lp.rightMargin = UiKit.dp(this, 8);
+        timed30Btn.setLayoutParams(t30Lp);
+        timed30Btn.setOnClickListener(v -> enableTimedSigBypass30mAsync());
+        timedRow.addView(timed30Btn);
+
+        Button lockSafeBtn = UiKit.makePillButton(this, "立即鎖回安全模式", UiKit.COLOR_RED, Color.WHITE);
+        lockSafeBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        lockSafeBtn.setOnClickListener(v -> lockSigBypassNowAsync());
+        timedRow.addView(lockSafeBtn);
+        timedCard.addView(timedRow);
+        page.addView(timedCard);
+
+        // Card 3: Core Patches (Manual Persistent)
         LinearLayout coreCard = UiKit.makeCard(this);
-        coreCard.addView(UiKit.makeSectionHeader(this, "核心破解（NezhaHooks 無鎖即時生效）"));
+        coreCard.addView(UiKit.makeSectionHeader(this, "進階手動常駐破解（⚠ 常駐放行有安全風險，建議改用上方 30 分鐘限時模式）"));
 
         mSwDowngrade = UiKit.addSwitchRow(
                 this, coreCard,
@@ -624,6 +674,16 @@ public class MainActivity extends Activity {
         fixCard.addView(fixBtn);
         page.addView(fixCard);
 
+        LinearLayout singleTrackCard = UiKit.makeCard(this);
+        singleTrackCard.addView(UiKit.makeSectionHeader(this, "認證衝突偵測與單軌 Keybox 管理"));
+        Button mgrBtn = UiKit.makePillButton(this, "開啟單軌 Keybox 與模組衝突管理頁", UiKit.COLOR_BLUE, Color.WHITE);
+        mgrBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        mgrBtn.setOnClickListener(v -> startActivity(new Intent(this, IntegrityManagerActivity.class)));
+        singleTrackCard.addView(mgrBtn);
+        page.addView(singleTrackCard);
+
         return page;
     }
 
@@ -764,6 +824,75 @@ public class MainActivity extends Activity {
             if (!mSyncingUi) toggleHzOverlay(checked);
         });
         page.addView(dispCard);
+
+        // Card 4.5: Display / DC Dimming Read-Only Dashboard & Creative Mode (zero polling, zero fake DC)
+        LinearLayout dimmingCard = UiKit.makeCard(this);
+        dimmingCard.addView(UiKit.makeSectionHeader(this, "影像與顯示唯讀儀表板 · DC 調光偵測 · 創作模式"));
+
+        mDimmingDashTv = new TextView(this);
+        mDimmingDashTv.setText("點擊下方「手動刷新顯示儀表板」讀取 dynamic_fps、DBV 亮度、boledalgo DC 與溫度（絕不輪詢／絕無假黑遮罩）。");
+        mDimmingDashTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        mDimmingDashTv.setTextSize(12f);
+        mDimmingDashTv.setLineSpacing(UiKit.dp(this, 3), 1f);
+        mDimmingDashTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        dimmingCard.addView(mDimmingDashTv);
+
+        LinearLayout dimBtnRow = new LinearLayout(this);
+        dimBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button dimRefreshBtn = UiKit.makePillButton(this, "手動刷新顯示儀表板", UiKit.COLOR_BLUE, Color.WHITE);
+        LinearLayout.LayoutParams drLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        drLp.rightMargin = UiKit.dp(this, 6);
+        dimRefreshBtn.setLayoutParams(drLp);
+        dimRefreshBtn.setOnClickListener(v -> refreshDimmingDashboardAsync());
+        dimBtnRow.addView(dimRefreshBtn);
+
+        Button dimCopyBtn = UiKit.makePillButton(this, "複製診斷結果", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
+        LinearLayout.LayoutParams dcLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        dcLp.rightMargin = UiKit.dp(this, 6);
+        dimCopyBtn.setLayoutParams(dcLp);
+        dimCopyBtn.setOnClickListener(v -> copyDimmingReport());
+        dimBtnRow.addView(dimCopyBtn);
+
+        Button dimCustomBtn = UiKit.makePillButton(this, "DC 自訂指令", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        dimCustomBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        dimCustomBtn.setOnClickListener(v -> showCustomDcCommandDialog());
+        dimBtnRow.addView(dimCustomBtn);
+        dimmingCard.addView(dimBtnRow);
+
+        dimmingCard.addView(UiKit.makeDivider(this));
+
+        mSwCreativeMode = UiKit.addSwitchRow(
+                this, dimmingCard,
+                "創作拍攝模式（勿擾＋螢幕常亮 10 分鐘）",
+                "適合 RAW / MotionCam 錄影；關閉時完整還原原本勿擾與逾時設定",
+                false
+        );
+        mSwCreativeMode.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) toggleCreativeModeAsync(checked);
+        });
+        page.addView(dimmingCard);
+
+        // Card 4.6: Xiaomi 17 Ultra Hardware Probe & Safe Control
+        LinearLayout hwCard = UiKit.makeCard(this);
+        hwCard.addView(UiKit.makeSectionHeader(this, "小米 17 Ultra 硬體探測（300Hz 觸控／變焦環映射）"));
+
+        mHwProbeTv = new TextView(this);
+        mHwProbeTv.setText("正在探測觸控取樣與攝影輸入節點（若無可寫節點絕不盲寫 /sys/）...");
+        mHwProbeTv.setTextColor(UiKit.COLOR_CYAN);
+        mHwProbeTv.setTextSize(11.5f);
+        mHwProbeTv.setPadding(0, 0, 0, UiKit.dp(this, 6));
+        hwCard.addView(mHwProbeTv);
+
+        mSwTouch300Hz = UiKit.addSwitchRow(
+                this, hwCard,
+                "300Hz 高頻觸控取樣偏好",
+                "僅在實機偵測到可寫節點時寫入，否則僅保留設定",
+                false
+        );
+        mSwTouch300Hz.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) toggleTouch300HzAsync(checked);
+        });
+        page.addView(hwCard);
 
         // Card 5: Zero-Standby-Drain Game Loading & Page Cache Accelerator
         LinearLayout fastCard = UiKit.makeCard(this);
@@ -1020,11 +1149,12 @@ public class MainActivity extends Activity {
         page.addView(logCard);
 
         LinearLayout backupCard = UiKit.makeCard(this);
-        backupCard.addView(UiKit.makeSectionHeader(this, "一鍵備份與還原設定（JSON v2）"));
+        backupCard.addView(UiKit.makeSectionHeader(this, "設定備份與還原（JSON · 強制排除私鑰）"));
 
         TextView bkDesc = new TextView(this);
-        bkDesc.setText("匯出全部開關、截圖名單、隱藏應用空間、遊戲加速清單、Page Cache / UFS、動畫與機型模擬設定至：\n"
-                + BackupRestoreHelper.BACKUP_PATH + "\n（基於安全考量，不匯出 Keybox 私鑰明文）");
+        bkDesc.setText("匯出隱藏名單、截圖白名單、遊戲清單、模擬規則、顯示偏好與硬體選項至：\n"
+                + ConfigBackupHelper.DOWNLOAD_DIR + "/nezha_config_<時間>.json\n"
+                + "（強制排除 Keybox XML、私鑰、憑證；匯入前執行格式檢核與差異預覽）");
         bkDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         bkDesc.setTextSize(12f);
         bkDesc.setPadding(0, 0, 0, UiKit.dp(this, 10));
@@ -1072,6 +1202,12 @@ public class MainActivity extends Activity {
             final boolean rootOk = PrivilegedHelper.isRootAvailable();
             final String slot = PrivilegedHelper.getProp("ro.boot.slot_suffix", "");
             final boolean safeMode = PrivilegedHelper.getPropBool(NezhaProps.PROP_SAFE_MODE, false);
+            final String timedUntilRaw = PrivilegedHelper.getProp(NezhaProps.PROP_SIG_BYPASS_UNTIL, "");
+            final boolean creativeOn = CreativeModeHelper.isActive(this);
+            final boolean touch300Pref = PrivilegedHelper.getPropBool(NezhaProps.PROP_HW_TOUCH_300HZ, false);
+            final HardwareControlHelper.HardwareProbeResult hwProbe = rootOk
+                    ? HardwareControlHelper.probeHardwareNodes()
+                    : null;
             final int expectedCtrlCode = PrivilegedHelper.getPropInt(NezhaProps.PROP_RO_CTRL_VERSION_CODE, 0);
             final String expectedCtrlName = PrivilegedHelper.getProp(NezhaProps.PROP_RO_CTRL_VERSION_NAME, "");
             long tmpActualCode = 0L;
@@ -1152,6 +1288,28 @@ public class MainActivity extends Activity {
                     // Tab 1 UI
                     if (mSwSafeMode != null) {
                         mSwSafeMode.setChecked(safeMode);
+                    }
+                    updateTimedSigStatusUi(timedUntilRaw);
+                    if (mSwCreativeMode != null) {
+                        mSwCreativeMode.setChecked(creativeOn);
+                    }
+                    if (mSwTouch300Hz != null) {
+                        mSwTouch300Hz.setChecked(touch300Pref);
+                    }
+                    if (mHwProbeTv != null) {
+                        if (hwProbe == null) {
+                            mHwProbeTv.setText("未授權 Root，暫無法探測觸控與攝影輸入節點。");
+                            mHwProbeTv.setTextColor(UiKit.COLOR_AMBER);
+                        } else {
+                            String touchStr = hwProbe.touch300Writable
+                                    ? ("✓ 可寫節點：" + hwProbe.touchNodePath)
+                                    : "未偵測到支援節點（保留設定）";
+                            String camStr = hwProbe.detectedInputHints.isEmpty()
+                                    ? "未偵測到變焦環／攝影按鍵映射節點（保留設定）"
+                                    : ("偵測到 " + hwProbe.detectedInputHints.size() + " 個相關輸入節點");
+                            mHwProbeTv.setText("• 300Hz 觸控：" + touchStr + "\n• 變焦環／攝影鍵：" + camStr);
+                            mHwProbeTv.setTextColor(hwProbe.touch300Writable ? UiKit.COLOR_GREEN : UiKit.COLOR_CYAN);
+                        }
                     }
                     mHiddenAppsBtn.setText("開啟隱藏應用空間（已隱藏 " + hiddenCnt + " 個 · 引擎：" + (hideEnabled ? "啟用" : "暫停") + "）");
                     mSwPhotosPixelXl.setChecked(photosPixelXl);
@@ -1696,35 +1854,226 @@ public class MainActivity extends Activity {
         });
     }
 
+    private void updateTimedSigStatusUi(String untilRaw) {
+        if (mTimedSigTv == null) return;
+        long until = 0L;
+        if (untilRaw != null && !untilRaw.trim().isEmpty()) {
+            try {
+                until = Long.parseLong(untilRaw.trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        long now = System.currentTimeMillis();
+        if (until > now) {
+            long remSec = (until - now) / 1000L;
+            long mins = remSec / 60L;
+            long secs = remSec % 60L;
+            mTimedSigTv.setText("目前狀態：臨時安裝模式啟用中（剩餘 " + mins + " 分 " + secs + " 秒，到期／重開機自動鎖回）");
+            mTimedSigTv.setTextColor(UiKit.COLOR_AMBER);
+        } else {
+            mTimedSigTv.setText("目前狀態：安全模式（預設關閉常駐繞過；開啟 App 時才計算倒數，零背景計時器）");
+            mTimedSigTv.setTextColor(UiKit.COLOR_GREEN);
+        }
+    }
+
+    private void enableTimedSigBypass30mAsync() {
+        if (!requireRootOrWarn()) return;
+        long untilMs = System.currentTimeMillis() + (30L * 60L * 1000L);
+        mExecutor.execute(() -> {
+            boolean ok = SuExecutor.execRoot("setprop " + NezhaProps.PROP_SIG_BYPASS_UNTIL + " " + untilMs).ok;
+            mMainHandler.post(() -> {
+                Toast.makeText(
+                        this,
+                        ok ? "已開啟臨時安裝模式 30 分鐘（重開機／到期自動恢復原廠校驗）" : "設定失敗",
+                        Toast.LENGTH_LONG
+                ).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private void lockSigBypassNowAsync() {
+        if (!requireRootOrWarn()) return;
+        mExecutor.execute(() -> {
+            boolean ok = SuExecutor.execBatch(java.util.Arrays.asList(
+                    "setprop " + NezhaProps.PROP_SIG_BYPASS_UNTIL + " 0",
+                    "setprop " + NezhaProps.PROP_ALLOW_DOWNGRADE + " 0",
+                    "setprop " + NezhaProps.PROP_DISABLE_SIG_VERIFY + " 0",
+                    "setprop " + NezhaProps.PROP_ALLOW_SIG_MISMATCH + " 0",
+                    "setprop " + InstallerHelper.PROP_SKIP_INSTALL_SCAN + " 0"
+            ), SuExecutor.DEFAULT_TIMEOUT_MS).ok;
+            mMainHandler.post(() -> {
+                Toast.makeText(
+                        this,
+                        ok ? "已立即鎖回安全模式（所有簽章／降級繞過已關閉）" : "操作失敗",
+                        Toast.LENGTH_LONG
+                ).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private void refreshDimmingDashboardAsync() {
+        if (!requireRootOrWarn()) return;
+        Toast.makeText(this, "正在讀取顯示與 DC 調光唯讀狀態...", Toast.LENGTH_SHORT).show();
+        mExecutor.execute(() -> {
+            DisplayDimmingHelper.DisplayDashboard dash = DisplayDimmingHelper.readDashboard(this);
+            String report = dash.toCopyableReport();
+            mMainHandler.post(() -> {
+                mLastDimmingReport = report;
+                if (mDimmingDashTv != null) {
+                    mDimmingDashTv.setText(
+                            "• dynamic_fps：" + dash.dynamicFps + "\n"
+                                    + "• 原始 DBV 亮度：" + dash.rawDbv + " (" + dash.dbvSource + ")\n"
+                                    + "• libsensor-boledalgo：" + dash.boledDcText + "\n"
+                                    + "• 機身溫度：" + dash.thermalSummary + "\n"
+                                    + "• DC 偵測摘要：" + dash.dcStatus.summary
+                                    + "（mi_display 可讀節點 " + dash.dcStatus.readableDisplayNodes.size() + " 個）"
+                    );
+                }
+            });
+        });
+    }
+
+    private void copyDimmingReport() {
+        if (mLastDimmingReport == null || mLastDimmingReport.isEmpty()) {
+            Toast.makeText(this, "請先點擊「手動刷新顯示儀表板」", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("nezha_display_diag", mLastDimmingReport));
+            Toast.makeText(this, "已複製顯示與調光診斷結果", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void showCustomDcCommandDialog() {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        int p = UiKit.dp(this, 14);
+        body.setPadding(p, p, p, p);
+
+        TextView warn = new TextView(this);
+        warn.setText("安全提示：禁止填寫 /vendor、/dtbo 或未驗證的 disp_param 十六進位寫入。須勾選已於 Termux 實測有效後才允許套用。");
+        warn.setTextColor(UiKit.COLOR_AMBER);
+        warn.setTextSize(12f);
+        body.addView(warn);
+
+        EditText onEt = new EditText(this);
+        onEt.setHint("開啟 DC 指令（例如已驗證之 settings put ...）");
+        onEt.setText(DisplayDimmingHelper.getCustomCmdOn(this));
+        onEt.setSingleLine(true);
+        body.addView(onEt);
+
+        EditText offEt = new EditText(this);
+        offEt.setHint("關閉 DC 指令（還原 PWM 模式）");
+        offEt.setText(DisplayDimmingHelper.getCustomCmdOff(this));
+        offEt.setSingleLine(true);
+        body.addView(offEt);
+
+        CheckBox cb = new CheckBox(this);
+        cb.setText("我已在 Termux 實測有效");
+        cb.setChecked(DisplayDimmingHelper.isCustomCmdVerified(this));
+        body.addView(cb);
+
+        new AlertDialog.Builder(this)
+                .setTitle("DC 調光自訂實機驗證指令")
+                .setView(body)
+                .setPositiveButton("儲存", (d, w) -> {
+                    String cmdOn = onEt.getText().toString().trim();
+                    String cmdOff = offEt.getText().toString().trim();
+                    boolean verified = cb.isChecked();
+                    if (verified && (!DisplayDimmingHelper.isSafeCustomCommand(cmdOn)
+                            || !DisplayDimmingHelper.isSafeCustomCommand(cmdOff))) {
+                        Toast.makeText(this, "指令含禁止路徑或關鍵字（/vendor、disp_param 等），已拒絕儲存", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    DisplayDimmingHelper.saveCustomCommands(this, cmdOn, cmdOff, verified);
+                    Toast.makeText(this, verified ? "已儲存自訂驗證指令" : "已儲存（未勾選實測，維持唯讀）", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void toggleCreativeModeAsync(boolean enable) {
+        mExecutor.execute(() -> {
+            CreativeModeHelper.Result res = CreativeModeHelper.setCreativeMode(this, enable);
+            mMainHandler.post(() -> {
+                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                if (res.needsDndPermission) {
+                    CreativeModeHelper.openDndPolicySettings(this);
+                }
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private void toggleTouch300HzAsync(boolean enable) {
+        if (!requireRootOrWarn()) {
+            refreshAllStatesAsync();
+            return;
+        }
+        mExecutor.execute(() -> {
+            IntegrityHelper.OpResult res = HardwareControlHelper.setTouch300HzPreference(enable);
+            mMainHandler.post(() -> {
+                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
     private void exportSettingsBackupAsync() {
         if (!requireRootOrWarn()) return;
         mExecutor.execute(() -> {
-            boolean ok = BackupRestoreHelper.exportBackup(this);
-            mMainHandler.post(() -> Toast.makeText(
-                    this,
-                    ok ? ("已匯出設定備份至 " + BackupRestoreHelper.BACKUP_PATH) : "匯出設定備份失敗",
-                    Toast.LENGTH_LONG
-            ).show());
+            ConfigBackupHelper.ExportResult res = ConfigBackupHelper.exportTimestampedBackup(this);
+            mMainHandler.post(() -> Toast.makeText(this, res.message, Toast.LENGTH_LONG).show());
         });
     }
 
     private void confirmImportSettingsBackup() {
         if (!requireRootOrWarn()) return;
-        new AlertDialog.Builder(this)
-                .setTitle("從 JSON 備份還原設定")
-                .setMessage("將從 " + BackupRestoreHelper.BACKUP_PATH + " 還原全部 NezhaControl 設定（自動保留 NezhaTuner 避讓保護），確定繼續？")
-                .setPositiveButton("確定還原", (d, w) -> mExecutor.execute(() -> {
-                    boolean ok = BackupRestoreHelper.importBackup(this);
-                    mMainHandler.post(() -> {
-                        Toast.makeText(
-                                this,
-                                ok ? "設定已還原完成！" : "還原失敗：找不到備份檔或格式錯誤",
-                                Toast.LENGTH_LONG
-                        ).show();
-                        refreshAllStatesAsync();
-                    });
-                }))
-                .setNegativeButton("取消", null)
-                .show();
+        mExecutor.execute(() -> {
+            final String defaultPath = ConfigBackupHelper.findLatestBackupPath();
+            mMainHandler.post(() -> {
+                EditText et = new EditText(this);
+                et.setText(defaultPath);
+                et.setSingleLine(true);
+                new AlertDialog.Builder(this)
+                        .setTitle("匯入設定備份（預覽差異）")
+                        .setMessage("選擇備份 JSON 路徑（系統會先檢核格式並拒絕含私鑰檔案）：")
+                        .setView(et)
+                        .setPositiveButton("檢查並預覽差異", (d, w) -> {
+                            String chosen = et.getText().toString().trim();
+                            mExecutor.execute(() -> {
+                                String raw = ConfigBackupHelper.readFileUtf8(chosen);
+                                ConfigBackupHelper.ValidationResult vr = ConfigBackupHelper.validateImportJson(raw);
+                                if (!vr.valid) {
+                                    mMainHandler.post(() -> Toast.makeText(this, vr.message, Toast.LENGTH_LONG).show());
+                                    return;
+                                }
+                                JSONObject current = ConfigBackupHelper.buildCurrentConfigJson(this);
+                                String preview = ConfigBackupHelper.buildDiffPreview(current, vr.json);
+                                mMainHandler.post(() -> new AlertDialog.Builder(this)
+                                        .setTitle("確認還原設定（" + vr.message + "）")
+                                        .setMessage(preview)
+                                        .setPositiveButton("確定套用", (d2, w2) -> mExecutor.execute(() -> {
+                                            boolean ok = ConfigBackupHelper.applyValidatedConfig(this, vr.json);
+                                            mMainHandler.post(() -> {
+                                                Toast.makeText(
+                                                        this,
+                                                        ok ? "設定已還原完成！" : "還原套用失敗",
+                                                        Toast.LENGTH_LONG
+                                                ).show();
+                                                refreshAllStatesAsync();
+                                            });
+                                        }))
+                                        .setNegativeButton("取消", null)
+                                        .show());
+                            });
+                        })
+                        .setNegativeButton("取消", null)
+                        .show();
+            });
+        });
     }
 }

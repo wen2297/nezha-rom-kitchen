@@ -5,13 +5,19 @@ import android.os.SystemProperties;
 /**
  * Nezha ROM Framework Hook Bridge (Lock-Free / Zero-Binder).
  *
- * <p>Reads {@code persist.sys.nezha.*} directly via {@link android.os.SystemProperties},
- * which maps bionic's shared memory property area with zero Binder IPC and zero locks.
- * Safe to invoke on WindowManagerService ({@code WindowManagerGlobalLock}) and
- * PackageManagerService hot paths.
+ * <p>Reads {@code persist.sys.nezha.*} and non-persistent {@code sys.nezha.*} directly
+ * via {@link android.os.SystemProperties}, which maps bionic's shared memory property area
+ * with zero Binder IPC and zero locks. Safe to invoke on WindowManagerService
+ * ({@code WindowManagerGlobalLock}) and PackageManagerService hot paths.
  *
  * <p>Global Safe Mode Fuse: setting {@code persist.sys.nezha.safe_mode=1} immediately
  * bypasses EVERY hook back to stock Android/HyperOS behavior with zero extra computation.
+ *
+ * <p>Wave 2 additions:
+ * <ul>
+ *   <li>{@code sys.nezha.temp_screenshot}: non-persistent temporary FLAG_SECURE bypass (resets on reboot &amp; screen off).</li>
+ *   <li>{@code sys.nezha.sig_bypass_until}: non-persistent epoch-ms deadline for timed install/signature bypass (resets on reboot).</li>
+ * </ul>
  */
 public final class NezhaHooks {
 
@@ -20,6 +26,8 @@ public final class NezhaHooks {
     public static final String PROP_DISABLE_SIG_VERIFY = "persist.sys.nezha.disable_sig_verify";
     public static final String PROP_ALLOW_SIG_MISMATCH = "persist.sys.nezha.allow_sig_mismatch";
     public static final String PROP_SCREENSHOT_MODE = "persist.sys.nezha.screenshot_mode";
+    public static final String PROP_TEMP_SCREENSHOT = "sys.nezha.temp_screenshot";
+    public static final String PROP_SIG_BYPASS_UNTIL = "sys.nezha.sig_bypass_until";
     public static final String PROP_SS_LIST = "persist.sys.nezha.ss_list";
     public static final String PROP_SS_LIST_CNT = "persist.sys.nezha.ss_list_cnt";
     public static final String PROP_SS_LIST_PREFIX = "persist.sys.nezha.ss_list_";
@@ -50,12 +58,54 @@ public final class NezhaHooks {
     }
 
     /**
+     * Timed on-demand signature/downgrade/install-scan bypass check.
+     * Non-persistent property {@code sys.nezha.sig_bypass_until} holds epoch ms and
+     * automatically clears on reboot.
+     */
+    public static boolean isTimedSigBypassActive() {
+        return isTimedSigBypassActive(System.currentTimeMillis());
+    }
+
+    public static boolean isTimedSigBypassActive(long nowEpochMs) {
+        try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
+            String raw = SystemProperties.get(PROP_SIG_BYPASS_UNTIL, "");
+            if (raw == null || raw.isEmpty()) {
+                return false;
+            }
+            long untilMs = Long.parseLong(raw.trim());
+            return untilMs > 0L && nowEpochMs <= untilMs;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Temporary non-persistent screenshot bypass ({@code sys.nezha.temp_screenshot=1}).
+     */
+    public static boolean isTempScreenshotBypass() {
+        try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
+            return "1".equals(SystemProperties.get(PROP_TEMP_SCREENSHOT, "0"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
      * Core Patch #1: Allow APK version downgrade installation.
      */
     public static boolean isAllowDowngrade() {
         try {
             if (isSafeModeEnabled()) {
                 return false;
+            }
+            if (isTimedSigBypassActive()) {
+                return true;
             }
             return "1".equals(SystemProperties.get(PROP_ALLOW_DOWNGRADE, "0"));
         } catch (Throwable ignored) {
@@ -71,6 +121,9 @@ public final class NezhaHooks {
             if (isSafeModeEnabled()) {
                 return false;
             }
+            if (isTimedSigBypassActive()) {
+                return true;
+            }
             return "1".equals(SystemProperties.get(PROP_DISABLE_SIG_VERIFY, "0"));
         } catch (Throwable ignored) {
             return false;
@@ -84,6 +137,9 @@ public final class NezhaHooks {
         try {
             if (isSafeModeEnabled()) {
                 return false;
+            }
+            if (isTimedSigBypassActive()) {
+                return true;
             }
             return "1".equals(SystemProperties.get(PROP_ALLOW_SIG_MISMATCH, "0"));
         } catch (Throwable ignored) {
@@ -120,14 +176,17 @@ public final class NezhaHooks {
     }
 
     /**
-     * Native APK Install Security Scan Bypass (default ON = "1").
+     * Native APK Install Security Scan Bypass (default OFF = "0"; enabled by timed grant or manual override).
      */
     public static boolean isSkipInstallScan() {
         try {
             if (isSafeModeEnabled()) {
                 return false;
             }
-            return !"0".equals(SystemProperties.get(PROP_SKIP_INSTALL_SCAN, "1"));
+            if (isTimedSigBypassActive()) {
+                return true;
+            }
+            return "1".equals(SystemProperties.get(PROP_SKIP_INSTALL_SCAN, "0"));
         } catch (Throwable ignored) {
             return false;
         }
@@ -135,6 +194,8 @@ public final class NezhaHooks {
 
     /**
      * WindowManager FLAG_SECURE bypass hook invoked by {@code WindowState.isSecureLocked()}.
+     * Respects {@code persist.sys.nezha.safe_mode} first, then non-persistent
+     * {@code sys.nezha.temp_screenshot}, then {@code persist.sys.nezha.screenshot_mode}.
      *
      * @param packageName Owning package name of the window (may be null).
      * @return {@code true} if {@code FLAG_SECURE} should be suppressed (allowing screenshots/casting).
@@ -143,6 +204,9 @@ public final class NezhaHooks {
         try {
             if (isSafeModeEnabled()) {
                 return false;
+            }
+            if ("1".equals(SystemProperties.get(PROP_TEMP_SCREENSHOT, "0"))) {
+                return true;
             }
             final int mode = SystemProperties.getInt(PROP_SCREENSHOT_MODE, SCREENSHOT_MODE_OFF);
             switch (mode) {
