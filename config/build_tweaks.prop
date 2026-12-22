@@ -36,6 +36,7 @@ persist.vendor.audio.fluence.voicecall=true
 persist.vendor.audio.fluence.speaker=true
 ro.config.media_vol_steps=30
 ro.config.vc_call_vol_steps=15
+audio.safemedia.bypass=true
 
 # --- 系統診斷減負（保留 logcat 即時除錯日誌）---
 profiler.force_disable_err_rpt=1

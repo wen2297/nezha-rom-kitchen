@@ -229,7 +229,7 @@ function Verify-ImageBinaryHeaders([string]$ModeKind, [string[]]$FileNames) {
                 Write-Host ("[安全中止] {0} Flags byte[123]=0x{1:X2} != 0（SM8850 必須為原廠 Flags=0）！" -f $name, $buf[123]) -ForegroundColor Red
                 Pause-Exit 1
             }
-        } elseif ($name -in @("boot.img", "init_boot.img", "init_boot_stock.img")) {
+        } elseif ($name -in @("boot.img", "boot_stock.img", "init_boot.img", "init_boot_stock.img")) {
             $magic = [System.Text.Encoding]::ASCII.GetString($buf, 0, [Math]::Min($nRead, 8))
             if ($magic -cne "ANDROID!") {
                 Write-Host "[安全中止] $name 開頭魔術字非 ANDROID!！" -ForegroundColor Red
@@ -395,7 +395,7 @@ if ([string]::IsNullOrWhiteSpace($modeSel)) { $modeSel = "1" }
 function Assert-ImagesAllowlist {
     $allowed = @(
         "vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img",
-        "boot.img", "vendor_boot.img", "vendor_boot_stock.img",
+        "boot.img", "boot_stock.img", "vendor_boot.img", "vendor_boot_stock.img",
         "dtbo.img", "init_boot.img", "init_boot_stock.img", "super.img"
     )
     if (-not (Test-Path $ImagesDir)) {
@@ -404,12 +404,12 @@ function Assert-ImagesAllowlist {
     }
     foreach ($f in Get-ChildItem -Path $ImagesDir -File) {
         if ($allowed -notcontains $f.Name) {
-            Write-Host "[Gate 4 安全中止] 映像目錄混入非 10 檔高層白名單檔案：$($f.Name)" -ForegroundColor Red
+            Write-Host "[Gate 4 安全中止] 映像目錄混入非 11 檔高層白名單檔案：$($f.Name)" -ForegroundColor Red
             Write-Host "                  為杜絕 9008 死機，拒絕執行刷寫！請移除此檔案並重新檢查刷機包。" -ForegroundColor Yellow
             Pause-Exit 1
         }
     }
-    Write-Host "[Gate 4 通過] 映像目錄嚴格 10 檔高層白名單複核完成（零底層/基頻/敏感禁區檔案）。" -ForegroundColor Green
+    Write-Host "[Gate 4 通過] 映像目錄嚴格 11 檔高層白名單複核完成（零底層/基頻/敏感禁區檔案）。" -ForegroundColor Green
 }
 
 # 模式 6：透過 ADB Root 備份現有關鍵開機分區（不要求 Fastboot 模式）
@@ -589,7 +589,7 @@ if (Test-Path $buildInfoFile) {
 Write-Host "[防卡 Fastboot 提醒] 本工具僅安全寫入 vbmeta / boot / vendor_boot / dtbo / init_boot / super（絕不動底層引導鏈，100% 永不進 9008）。" -ForegroundColor Green
 Write-Host "                     若手機目前為不同地區或舊版底包（如陸版切台/國際版），請先以官方 flash_all.bat（切勿用 lock 版）刷至同底包並開機一次後再刷本包！" -ForegroundColor Yellow
 
-# Gate 4: 複核 10 檔高層白名單、PREFLASH_VERIFIED.json 體檢通行證、SHA256 與二進位魔術字/Flags=0
+# Gate 4: 複核 11 檔高層白名單、PREFLASH_VERIFIED.json 體檢通行證、SHA256 與二進位魔術字/Flags=0
 Assert-ImagesAllowlist
 Verify-PreflashPassport
 Verify-ImageChecksums @("vbmeta.img", "vbmeta_system.img", "vbmeta_vendor.img", "boot.img", "vendor_boot.img", "dtbo.img", $initName, "super.img")
@@ -692,8 +692,14 @@ Write-Host "[完成] 小米 17 Ultra (nezha) 官改 ROM 線刷完成！" -Foregr
 Write-Host "       Bootloader 維持解鎖 · 高通引導鏈零改動 · Fastboot 100% 隨時可進！" -ForegroundColor Green
 if (-not $doWipe) {
     Write-Host "       本次為「保留資料升級」：全部 App、控制台設定與 KSU 模組皆已保留！"
+    Write-Host "       如遇介面異常或版本顯示未更新，可手動清除快取："
+    Write-Host "         su -c ""rm -rf /data/system/package_cache/* && reboot"""
 } else {
     Write-Host "       本次已完成「三清全新安裝」：首次開機約需 2-3 分鐘，請耐心等候。"
+}
+if (Test-Path (Join-Path $ImagesDir "boot_stock.img")) {
+    Write-Host "       純 GKI 模式提醒：若需一鍵退回原廠內核，可執行："
+    Write-Host "         fastboot flash boot_a images/boot_stock.img"
 }
 Write-Host "       正在重啟手機..."
 Write-Host "========================================================================" -ForegroundColor Green

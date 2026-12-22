@@ -362,7 +362,7 @@ def test_compiled_nezha_hooks_dex_is_valid():
     dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
     if dexdump.is_file():
         out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
-        assert "class_defs_size     : 16" in out
+        assert "class_defs_size     : 18" in out
         full = subprocess.check_output([str(dexdump), str(dex_path)], text=True)
         assert "Class descriptor  : 'Landroid/os/SystemProperties;'" not in full
         assert "Class descriptor  : 'Landroid/app/ActivityThread;'" not in full
@@ -514,7 +514,7 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "IntegrityManagerActivity" in manifest_txt
     assert "AppRulesActivity" in manifest_txt
     assert "RefreshModeTileService" in manifest_txt
-    assert "DcDimmingTileService" in manifest_txt
+    assert "PrivateDnsTileService" in manifest_txt
     assert "BypassChargeTileService" in manifest_txt
     assert "ScreenshotBypassTileService" in manifest_txt
     assert "SceneSwitchReceiver" in manifest_txt
@@ -1567,7 +1567,7 @@ def test_verify_release_images_vendor_boot_and_optional_vbmeta_vendor(tmp_path: 
     for bad_name in ("dcp.img", "secretkeeper.img"):
         p_bad = imgs / bad_name
         p_bad.write_bytes(b"FORBIDDEN")
-        with pytest.raises(ValueError, match="10-file high-level allowlist"):
+        with pytest.raises(ValueError, match="11-file high-level allowlist"):
             sm.verify_release_images(imgs)
         p_bad.unlink()
 
@@ -2443,7 +2443,7 @@ def test_manifest_covers_all_activities_and_intent_targets():
     service_classes = sorted(p.stem for p in app_src_dir.rglob("*Service.java"))
     assert len(activity_classes) >= 11, f"Expected all Control activities, got: {activity_classes}"
     assert "RefreshModeTileService" in service_classes
-    assert "DcDimmingTileService" in service_classes
+    assert "PrivateDnsTileService" in service_classes
     assert "BypassChargeTileService" in service_classes
     assert "ScreenshotBypassTileService" in service_classes
     assert len(service_classes) == 9, f"Expected 9 services (2 FGS + 7 QS TileServices, zero extra polling), got: {service_classes}"
@@ -3318,7 +3318,7 @@ def test_multidex_overflow_split_zero_dup_and_skip_fallback(tmp_path: Path):
 
 def test_wave1_safe_mode_fuse_across_all_hooks():
     hooks_dir = REPO_ROOT / "scripts" / "hooks"
-    for fname in ("NezhaHooks.java", "NezhaPropsUtils.java", "NezhaKeyboxProvider.java", "NezhaHideUtils.java"):
+    for fname in ("NezhaHooks.java", "NezhaBiometricHook.java", "NezhaUiHook.java", "NezhaPropsUtils.java", "NezhaKeyboxProvider.java", "NezhaHideUtils.java"):
         txt = (hooks_dir / fname).read_text(encoding="utf-8")
         assert "persist.sys.nezha.safe_mode" in txt, f"{fname} missing PROP_SAFE_MODE"
         assert (
@@ -3528,7 +3528,7 @@ def test_wave2_manifest_full_coverage_and_qs_tiles():
     for act in ("IntegrityManagerActivity", "AppRulesActivity"):
         assert f'android:name=".{act}"' in manifest_txt, f"Missing Manifest activity {act}"
 
-    for tile in ("DcDimmingTileService", "BypassChargeTileService", "ScreenshotBypassTileService", "RefreshModeTileService"):
+    for tile in ("PrivateDnsTileService", "BypassChargeTileService", "ScreenshotBypassTileService", "RefreshModeTileService"):
         m = re.search(rf'<service[^>]*android:name="\.{tile}".*?</service>', manifest_txt, re.DOTALL)
         assert m is not None, f"Missing Manifest service block for {tile}"
         block = m.group(0)
@@ -3544,7 +3544,7 @@ def test_wave2_manifest_full_coverage_and_qs_tiles():
 def test_wave2_display_dimming_helper_no_fake_dc_and_readonly(tmp_path: Path):
     import re
     helper_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DisplayDimmingHelper.java").read_text(encoding="utf-8")
-    tile_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DcDimmingTileService.java").read_text(encoding="utf-8")
+    tile_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "PrivateDnsTileService.java").read_text(encoding="utf-8")
     for txt in (helper_txt, tile_txt):
         # Strip Java comments so documentation ("NEVER uses ColorMatrix") doesn't false-positive
         code_only = re.sub(r"/\*.*?\*/", "", txt, flags=re.DOTALL)
@@ -3715,7 +3715,7 @@ def test_wave2_zero_deviceidle_whitelist_and_zero_polling():
     app_dir = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control"
     wave2_files = (
         "DisplayDimmingHelper.java",
-        "DcDimmingTileService.java",
+        "PrivateDnsTileService.java",
         "BypassChargeTileService.java",
         "ScreenshotBypassTileService.java",
         "CreativeModeHelper.java",
@@ -4328,4 +4328,417 @@ def test_v270_locale_vulkan_static_safety_checks():
     cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
     assert '"app_locales"' in cb_txt
     assert '"app_angle_modes"' in cb_txt
+
+
+def _make_fake_boot_img(version: int, kmi_tag: bytes, ikconfig_text: str | None = None) -> bytes:
+    import gzip
+    import struct
+
+    hdr = bytearray(64)
+    hdr[:8] = b"ANDROID!"
+    struct.pack_into("<I", hdr, 40, version)
+    payload = kmi_tag + b"\x00"
+    if ikconfig_text is not None:
+        payload += b"IKCFG_ST" + gzip.compress(ikconfig_text.encode("utf-8")) + b"IKCFG_ED"
+    return bytes(hdr) + payload
+
+
+def test_custom_boot_gki_mode_and_verify_guard(tmp_path: Path):
+    import sys
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import selinux_merge as sm
+    import verify_rom_package as vrp
+
+    # 1. CLI --custom-boot / --skip-custom-boot dry-run
+    dummy_in = tmp_path / "rom_in"
+    dummy_in.mkdir()
+    custom_b = tmp_path / "my_gki_boot.img"
+    custom_b.write_bytes(_make_fake_boot_img(4, b"android16-6.12"))
+    dry = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--custom-boot", str(custom_b), "--dry-run"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "PURE GKI CUSTOM BOOT" in dry.stdout
+    dry_skip = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--custom-boot", str(custom_b), "--skip-custom-boot", "--dry-run"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "KernelSU LKM" in dry_skip.stdout
+
+    # 2. 11-file allowlist accepts boot_stock.img
+    assert "boot_stock.img" in sm.ALLOWED_RELEASE_IMAGES
+    assert len(sm.ALLOWED_RELEASE_IMAGES) == 11
+
+    # 3. Pure GKI verification guards: happy path, init_boot mismatch, header version mismatch, KMI mismatch, missing IKCONFIG -> WARN
+    rel = tmp_path / "rel"
+    imgs = rel / "images"
+    imgs.mkdir(parents=True)
+    ok_cfg = "CONFIG_EROFS_FS=y\nCONFIG_EROFS_FS_ZIP=y\nCONFIG_EROFS_FS_ZIP_LZ4HC=y\n"
+
+    (imgs / "boot_stock.img").write_bytes(_make_fake_boot_img(4, b"android16-6.12"))
+    (imgs / "boot.img").write_bytes(_make_fake_boot_img(4, b"android16-6.12", ok_cfg))
+    ib_bytes = _make_fake_boot_img(4, b"init_stock")
+    (imgs / "init_boot.img").write_bytes(ib_bytes)
+    (imgs / "init_boot_stock.img").write_bytes(ib_bytes)
+    rep_ok = vrp.CheckReport()
+    vrp.verify_custom_gki_kernel(rel, imgs, rep_ok, dlkm_kmi="android16-6.12")
+    assert rep_ok.failed_count == 0
+
+    # init_boot != init_boot_stock -> FAIL
+    (imgs / "init_boot.img").write_bytes(_make_fake_boot_img(4, b"init_ksu_patched"))
+    rep_ib = vrp.CheckReport()
+    vrp.verify_custom_gki_kernel(rel, imgs, rep_ib, dlkm_kmi="android16-6.12")
+    assert any(st == "FAIL" and "init_boot" in t for st, t, _ in rep_ib.items)
+    (imgs / "init_boot.img").write_bytes(ib_bytes)
+
+    # header version mismatch -> FAIL
+    (imgs / "boot.img").write_bytes(_make_fake_boot_img(3, b"android16-6.12", ok_cfg))
+    rep_hv = vrp.CheckReport()
+    vrp.verify_custom_gki_kernel(rel, imgs, rep_hv, dlkm_kmi="android16-6.12")
+    assert any(st == "FAIL" and "標頭版本" in t for st, t, _ in rep_hv.items)
+
+    # KMI mismatch -> FAIL
+    (imgs / "boot.img").write_bytes(_make_fake_boot_img(4, b"android15-6.6", ok_cfg))
+    rep_kmi = vrp.CheckReport()
+    vrp.verify_custom_gki_kernel(rel, imgs, rep_kmi, dlkm_kmi="android16-6.12")
+    assert any(st == "FAIL" and "KMI" in t for st, t, _ in rep_kmi.items)
+
+    # Unparseable KMI & IKCONFIG -> WARN (not FAIL)
+    (imgs / "boot.img").write_bytes(_make_fake_boot_img(4, b"unknown_magic_tag"))
+    rep_warn = vrp.CheckReport()
+    vrp.verify_custom_gki_kernel(rel, imgs, rep_warn, dlkm_kmi=None)
+    assert rep_warn.failed_count == 0
+    assert any(st == "WARN" and "KMI" in t for st, t, _ in rep_warn.items)
+    assert any(st == "WARN" and "IKCONFIG" in t for st, t, _ in rep_warn.items)
+
+    # super.img low margin constant (< 50 MiB) check
+    assert vrp.SUPER_LOW_MARGIN_BYTES == 50 * 1024 * 1024
+    vrp_src = (REPO_ROOT / "scripts" / "verify_rom_package.py").read_text(encoding="utf-8")
+    assert "remain_bytes < SUPER_LOW_MARGIN_BYTES" in vrp_src
+    assert "透過 framework.jar 共用 NezhaHooks (hooks_dex=none)" in vrp_src
+
+
+def test_upgrade_cleaner_same_base_version_trigger():
+    script = REPO_ROOT / "scripts" / "ksu_boot" / "nezha_upgrade_cleaner.sh"
+    subprocess.run(["sh", "-n", str(script)], check=True)
+    txt = script.read_text(encoding="utf-8")
+    assert "ro.build.version.incremental" in txt
+    assert "/data/system/package_cache/*" in txt
+    assert "ro.nezha.control.version_code" in txt
+    assert "ro.nezha.rom.build_ts" in txt
+    assert 'CURRENT_FINGERPRINT="${INC}|${CTRL_VER}|${BUILD_TS}"' in txt
+
+    build_txt = (REPO_ROOT / "build_rom.sh").read_text(encoding="utf-8")
+    assert 'tweaks["ro.nezha.rom.build_ts"] = build_ts' in build_txt
+
+
+def test_tw_region_profile_keep_and_extra_debloat():
+    keep_tw = REPO_ROOT / "config" / "keep_tw.list"
+    deb_tw = REPO_ROOT / "config" / "debloat_tw_extra.list"
+    assert keep_tw.is_file() and deb_tw.is_file()
+
+    keep_pkgs = {
+        ln.split("#", 1)[0].strip()
+        for ln in keep_tw.read_text(encoding="utf-8").splitlines()
+        if ln.split("#", 1)[0].strip()
+    }
+    deb_pkgs = [
+        ln.split("#", 1)[0].strip()
+        for ln in deb_tw.read_text(encoding="utf-8").splitlines()
+        if ln.split("#", 1)[0].strip()
+    ]
+    assert len(deb_pkgs) == 12
+    for req in (
+        "com.xiaomi.incallui",
+        "com.android.cellbroadcastreceiver",
+        "com.google.android.cellbroadcastreceiver",
+        "com.miui.cloudservice",
+        "com.xiaomi.aicr",
+        "com.google.android.as",
+    ):
+        assert req in keep_pkgs, f"keep_tw.list missing {req}"
+    assert "com.miui.yellowpage" not in keep_pkgs
+    assert "com.miui.joyose" not in deb_pkgs
+    assert "com.miui.daemon" in deb_pkgs
+
+    # Verify original 3-arg resolve_debloat_packages signature works untouched
+    import selinux_merge as sm
+    effective = sm.resolve_debloat_packages(
+        REPO_ROOT / "config" / "debloat_global.list",
+        deb_tw,
+        keep_tw,
+    )
+    assert "com.miui.yellowpage" in effective or "com.miui.yellowpage" not in keep_pkgs
+    assert "com.miui.daemon" in effective
+    for kept in keep_pkgs:
+        assert kept not in effective, f"Protected TW package leaked into effective debloat: {kept}"
+
+
+def test_scene_hook_ignores_transient_overlays_jvm(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/os/SystemProperties.java", "package android.os; import java.util.*; public final class SystemProperties { public static final Map<String,String> MAP = new HashMap<>(); public static String get(String k, String d){ return MAP.getOrDefault(k, d); } }"),
+        ("android/os/Looper.java", "package android.os; public class Looper {}"),
+        ("android/os/Handler.java", "package android.os; public class Handler { public Handler(Looper l){} public boolean post(Runnable r){ return false; } }"),
+        ("android/os/HandlerThread.java", "package android.os; public class HandlerThread extends Thread { public HandlerThread(String n){ super(n); } public Looper getLooper(){ return new Looper(); } }"),
+        ("android/content/ContentResolver.java", "package android.content; public class ContentResolver {}"),
+        ("android/content/Intent.java", "package android.content; public class Intent { public static final int FLAG_RECEIVER_FOREGROUND=1; public static final int FLAG_INCLUDE_STOPPED_PACKAGES=2; public Intent(String a){} public Intent setClassName(String p, String c){return this;} public Intent putExtra(String k, String v){return this;} public Intent addFlags(int f){return this;} }"),
+        ("android/content/Context.java", "package android.content; public class Context { public ContentResolver getContentResolver(){ return null; } public void sendBroadcast(Intent i, String p){} }"),
+        ("android/app/Application.java", "package android.app; public class Application extends android.content.Context {}"),
+        ("android/app/ActivityThread.java", "package android.app; public final class ActivityThread { public static Application currentApplication(){ return null; } public static ActivityThread currentActivityThread(){ return null; } public android.content.Context getSystemContext(){ return null; } }"),
+        ("android/provider/Settings.java", "package android.provider; import android.content.ContentResolver; public final class Settings { public static final class Secure { public static String getString(ContentResolver c, String k){ return null; } } }"),
+        ("org/json/JSONObject.java", "package org.json; import java.util.*; public class JSONObject { public JSONObject(String s){} public Iterator<String> keys(){ return Collections.<String>emptyList().iterator(); } public JSONObject optJSONObject(String k){ return null; } public boolean optBoolean(String k, boolean d){ return d; } }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestOverlayGuard.java"
+    harness.write_text(
+        """
+import com.nezha.util.NezhaSceneHook;
+import java.util.*;
+
+public class TestOverlayGuard {
+    public static void main(String[] args) {
+        NezhaSceneHook.resetStateForTest();
+        List<String> events = new ArrayList<>();
+        NezhaSceneHook.Dispatcher disp = (np, pp) -> events.add(pp + "->" + np);
+        NezhaSceneHook.SceneSnapshot snap = new NezhaSceneHook.SceneSnapshot(
+                "1", new HashSet<>(Arrays.asList("com.game.genshin"))
+        );
+
+        // Enter tracked game
+        if (!NezhaSceneHook.evaluateTransition("com.game.genshin", snap, 1000L, disp))
+            throw new AssertionError("enter game must dispatch");
+        // Transient overlays must NOT dispatch or overwrite sLastPkg
+        for (String ov : new String[]{"com.android.systemui", "com.miui.securitycenter", "com.google.android.inputmethod.latin", "com.custom.inputmethod.foo"}) {
+            if (NezhaSceneHook.evaluateTransition(ov, snap, 2000L, disp))
+                throw new AssertionError("overlay must not dispatch: " + ov);
+        }
+        // Returning to launcher MUST still dispatch exit from game
+        if (!NezhaSceneHook.evaluateTransition("com.miui.home", snap, 3000L, disp))
+            throw new AssertionError("exit to home must still dispatch");
+        if (events.size() != 2 || !"com.game.genshin->com.miui.home".equals(events.get(1)))
+            throw new AssertionError("unexpected events: " + events);
+        System.out.println("OVERLAY_GUARD_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaSceneHook.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestOverlayGuard"], text=True)
+    assert "OVERLAY_GUARD_OK" in out
+
+
+def test_biometric_face_weak_and_countdown_hooks_jvm(tmp_path: Path):
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/os/SystemProperties.java", "package android.os; import java.util.*; public final class SystemProperties { public static final Map<String,String> MAP = new HashMap<>(); public static String get(String k, String d){ return MAP.getOrDefault(k, d); } }"),
+        ("android/app/ActivityThread.java", "package android.app; public final class ActivityThread { public static String PKG = \"\"; public static String currentPackageName(){ return PKG; } }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestBioAndCd.java"
+    harness.write_text(
+        """
+import android.app.ActivityThread;
+import android.os.SystemProperties;
+import com.nezha.hooks.NezhaBiometricHook;
+import com.nezha.hooks.NezhaUiHook;
+
+public class TestBioAndCd {
+    static void eq(long a, long b, String msg) {
+        if (a != b) throw new AssertionError(msg + ": got " + a + " expected " + b);
+    }
+    public static void main(String[] args) {
+        // Default off -> face stays 4095
+        SystemProperties.MAP.clear();
+        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 4095, "default off");
+        // Enabled -> face promotes to 255 (NOT 15!), fingerprint untouched at 15
+        SystemProperties.MAP.put(NezhaBiometricHook.PROP_FACE_WEAK_ENABLE, "1");
+        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 255, "face promoted to Class 2");
+        eq(NezhaBiometricHook.maybePromoteFaceStrength(2, 15), 15, "fingerprint unchanged");
+        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 255), 255, "already weak unchanged");
+        // Safe mode fuse -> back to 4095
+        SystemProperties.MAP.put(NezhaBiometricHook.PROP_SAFE_MODE, "1");
+        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 4095, "safe mode bypass bio");
+
+        // CountDownTimer shortening
+        SystemProperties.MAP.clear();
+        ActivityThread.PKG = "com.miui.securitycenter";
+        eq(NezhaUiHook.maybeShortenWarningCountdown(10000L), 100L, "sec center 10s -> 100ms");
+        eq(NezhaUiHook.maybeShortenWarningCountdown(4000L), 100L, "sec center 4s -> 100ms");
+        eq(NezhaUiHook.maybeShortenWarningCountdown(15000L), 100L, "sec center 15s -> 100ms");
+        eq(NezhaUiHook.maybeShortenWarningCountdown(2000L), 2000L, "sec center 2s untouched");
+        ActivityThread.PKG = "com.example.other";
+        eq(NezhaUiHook.maybeShortenWarningCountdown(10000L), 10000L, "other app untouched");
+        ActivityThread.PKG = "com.miui.securitycenter";
+        SystemProperties.MAP.put(NezhaUiHook.PROP_SAFE_MODE, "1");
+        eq(NezhaUiHook.maybeShortenWarningCountdown(10000L), 10000L, "safe mode bypass countdown");
+        SystemProperties.MAP.clear();
+        SystemProperties.MAP.put(NezhaUiHook.PROP_SKIP_COUNTDOWN, "0");
+        eq(NezhaUiHook.maybeShortenWarningCountdown(10000L), 10000L, "disabled bypass countdown");
+
+        System.out.println("BIO_AND_CD_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaBiometricHook.java"),
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaUiHook.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestBioAndCd"], text=True)
+    assert "BIO_AND_CD_OK" in out
+
+    # Also verify Smali patchers for CountDownTimer and BiometricService
+    cdt_smali = ".class public Landroid/os/CountDownTimer;\n.method public constructor <init>(JJ)V\n    .locals 1\n    return-void\n.end method\n"
+    p_cdt, app_cdt, _ = pf.patch_countdown_timer_smali(cdt_smali)
+    assert app_cdt == ["<init>(JJ)V"] and "NezhaUiHook;->maybeShortenWarningCountdown(J)J" in p_cdt
+
+    bio_smali = ".class public Lcom/android/server/biometrics/BiometricService;\n.method public registerAuthenticator(IIILandroid/hardware/biometrics/IBiometricAuthenticator;)V\n    .locals 1\n    return-void\n.end method\n"
+    p_bio, app_bio, _ = pf.patch_biometric_face_strength_smali(bio_smali)
+    assert len(app_bio) == 1 and "NezhaBiometricHook;->maybePromoteFaceStrength(II)I" in p_bio
+
+
+def test_private_dns_tile_replaces_dc_tile_and_service_count_9():
+    import re
+    assert not (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DcDimmingTileService.java").exists()
+    assert (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "PrivateDnsTileService.java").is_file()
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    assert "DcDimmingTileService" not in manifest_txt
+    assert "PrivateDnsTileService" in manifest_txt
+    assert len(re.findall(r"<service\b", manifest_txt)) == 9
+    assert len(re.findall(r"<activity\b", manifest_txt)) == 11
+
+
+def test_tw_profile_locale_vulkan_appops_firewall_helpers_jvm(tmp_path: Path):
+    import re
+
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir(parents=True)
+
+    for rel, code in (
+        ("android/os/Looper.java", "package android.os; public class Looper { public static Looper getMainLooper(){ return null; } public static Looper myLooper(){ return null; } }"),
+        ("android/util/Log.java", "package android.util; public final class Log { public static int w(String t, String m){ return 0; } }"),
+        ("android/net/Uri.java", "package android.net; public class Uri { public static Uri parse(String s){ return new Uri(); } }"),
+        ("android/content/Intent.java", "package android.content; import android.net.Uri; public class Intent { public static final int FLAG_ACTIVITY_NEW_TASK=1; public Intent(String a){} public Intent setData(Uri u){ return this; } public Intent addFlags(int f){ return this; } }"),
+        ("android/content/Context.java", "package android.content; public class Context { public void startActivity(Intent i){} }"),
+        ("com/nezha/control/PrivilegedHelper.java", "package com.nezha.control; import android.content.Context; public final class PrivilegedHelper { public static String getSetting(Context c, String ns, String k, String d){ return d; } public static boolean putSetting(Context c, String ns, String k, String v){ return true; } }"),
+        ("com/nezha/control/HiddenAppsHelper.java", "package com.nezha.control; import android.content.Context; import java.util.*; public final class HiddenAppsHelper { public static final List<String> DEFAULT_ROOT_TOOL_PKGS = Arrays.asList(\"me.weishu.kernelsu\"); public static final class HideConfig { public Map<String, Set<String>> callerRules = new HashMap<>(); } public static HideConfig readConfig(Context c){ return new HideConfig(); } public static void saveConfig(Context c, HideConfig hc){} }"),
+        ("com/nezha/control/IntegrityHelper.java", "package com.nezha.control; import java.util.*; public final class IntegrityHelper { public static Set<String> readTargetPackages(){ return new HashSet<>(); } public static void writeTargetPackages(Set<String> s){} }"),
+    ):
+        p = src_dir / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(code, encoding="utf-8")
+
+    harness = src_dir / "TestAllHelpers.java"
+    harness.write_text(
+        """
+import com.nezha.control.*;
+import java.util.*;
+
+public class TestAllHelpers {
+    static void ok(boolean c, String m) { if (!c) throw new AssertionError(m); }
+    public static void main(String[] args) {
+        // AppOpsHelper whitelist & parser
+        ok(AppOpsHelper.isAllowedOp("READ_CLIPBOARD"), "READ_CLIPBOARD allowed");
+        ok(!AppOpsHelper.isAllowedOp("SYSTEM_EXEMPT"), "unknown op rejected");
+        ok(AppOpsHelper.isAllowedMode("ignore"), "ignore allowed");
+        ok(!AppOpsHelper.isAllowedMode("rm -rf"), "bad mode rejected");
+        ok("ignore".equals(AppOpsHelper.parseAppOpsOutput("READ_CLIPBOARD: ignore", "READ_CLIPBOARD")), "parse appops ignore");
+        ok("default".equals(AppOpsHelper.parseAppOpsOutput("No operations.", "WAKE_LOCK")), "no ops -> default");
+        ok(AppOpsHelper.parseAppOpsOutput("Error: Unknown operation", "WAKE_LOCK") == null, "err -> null");
+
+        // AppFirewallHelper guardrails & NEZHA_FW chain
+        ok(AppFirewallHelper.isProtectedPackage("com.android.phone"), "phone protected");
+        ok(AppFirewallHelper.isProtectedPackage("com.nezha.control"), "self protected");
+        ok(!AppFirewallHelper.isBlockableUid(1000), "uid 1000 blocked");
+        ok(!AppFirewallHelper.isBlockableUid(9999), "uid 9999 blocked");
+        ok(AppFirewallHelper.isBlockableUid(10123), "uid 10123 allowed");
+        List<String> cmds = AppFirewallHelper.buildChainApplyCommands(Arrays.asList(1000, 10123));
+        String joined = String.join("\\n", cmds);
+        ok(joined.contains("NEZHA_FW"), "uses NEZHA_FW");
+        ok(joined.contains("--uid-owner 10123 -j REJECT"), "blocks uid 10123");
+        ok(!joined.contains("--uid-owner 1000"), "never blocks uid 1000");
+
+        // TwProfileHelper dual package names (LINE Pay & PXPay Plus)
+        ok(TwProfileHelper.isTaiwanFinancePackage("com.linepaycorp.talaria"), "LINE Pay legacy");
+        ok(TwProfileHelper.isTaiwanFinancePackage("com.linecorp.linepaytw.android"), "LINE Pay TW");
+        ok(TwProfileHelper.isTaiwanFinancePackage("com.pxpayplus.app"), "PXPay+ 1");
+        ok(TwProfileHelper.isTaiwanFinancePackage("com.pxmart.pxpayplus"), "PXPay+ 2");
+        ok(TwProfileHelper.TW_KEEPALIVE_PKGS.contains("jp.naver.line.android"), "LINE keepalive");
+
+        System.out.println("ALL_V270_HELPERS_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    stub_files = [str(p) for p in sorted(src_dir.rglob("*.java"))]
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        *stub_files,
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SuExecutor.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "AppLocaleHelper.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "AppVulkanHelper.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "AppOpsHelper.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "AppFirewallHelper.java"),
+        str(REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "TwProfileHelper.java"),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestAllHelpers"], text=True)
+    assert "ALL_V270_HELPERS_OK" in out
+
+    # Static safety checks across all new helpers + ConfigBackupHelper keys
+    def strip_comments(src: str) -> str:
+        src = re.sub(r"/\*.*?\*/", "", src, flags=re.DOTALL)
+        return re.sub(r"//.*", "", src)
+
+    for rel in (
+        "TwProfileHelper.java",
+        "AppLocaleHelper.java",
+        "AppVulkanHelper.java",
+        "AppOpsHelper.java",
+        "AppFirewallHelper.java",
+        "PrivateDnsTileService.java",
+    ):
+        code = strip_comments((REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / rel).read_text(encoding="utf-8"))
+        assert "SuExecutor." in code, f"{rel} missing SuExecutor"
+        assert "while (true)" not in code and "while(true)" not in code
+        assert "deviceidle whitelist" not in code and "dumpsys deviceidle" not in code
+        assert 'File("/sys' not in code and 'File("/vendor' not in code
+
+    cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
+    for k in ('"app_locales"', '"app_angle_modes"', '"app_firewall_blocked"', '"app_ops_overrides"'):
+        assert k in cb_txt, f"ConfigBackupHelper missing {k}"
+    assert "nezha_keybox_xml" in cb_txt
+
+
+def test_art_optimizer_uses_full_flag_for_launcher():
+    txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ArtOptimizerHelper.java").read_text(encoding="utf-8")
+    assert "cmd role get-role-holders android.app.role.HOME" in txt
+    assert " -f --full " in txt
+    assert "pm art dump" in txt
+    assert ".odex" in txt
+
 

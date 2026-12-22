@@ -1,44 +1,52 @@
 #!/system/bin/sh
 # ==============================================================================
-# Nezha ROM Kitchen - Dirty-Upgrade First-Boot Cache Cleaner
+# Nezha ROM Kitchen - Dirty-Upgrade First-Boot Cache Cleaner (Composite Stamp)
 # Installed to: /data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh (chmod 0755)
 #
 # Behavior:
-#   - Compares current `ro.build.version.incremental` with last recorded build.
-#   - On normal boots (same version): exits immediately with zero overhead.
-#   - Right after a painless dirty ROM upgrade (version changed): wipes ONLY
-#     system package/resource caches so SystemUI & Settings never crash, while
-#     preserving 100% of user apps, app data, NezhaControl props, and KSU modules.
+#   - Tracks composite fingerprint:
+#       `${INC}|${CTRL_VER}|${BUILD_TS}`
+#     using `ro.build.version.incremental`, `ro.nezha.control.version_code`,
+#     and `ro.nezha.rom.build_ts`.
+#   - Even on same-base ROM rebuilds (same HyperOS incremental version), any
+#     NezhaControl version or build timestamp change wipes ONLY stale system
+#     package/resource caches so SystemUI / Settings / NezhaControl never crash.
+#   - On normal boots (identical fingerprint): exits immediately with zero overhead.
 # ==============================================================================
 
 STAMP_FILE="/data/adb/nezha_last_build.ver"
 LOG_FILE="/data/adb/nezha_upgrade_cleaner.log"
 
-CUR_VER="$(getprop ro.build.version.incremental)"
-[ -z "$CUR_VER" ] && exit 0
+INC="$(getprop ro.build.version.incremental)"
+CTRL_VER="$(getprop ro.nezha.control.version_code)"
+BUILD_TS="$(getprop ro.nezha.rom.build_ts)"
 
-LAST_VER=""
-[ -f "$STAMP_FILE" ] && LAST_VER="$(cat "$STAMP_FILE" 2>/dev/null)"
+[ -z "$INC" ] && [ -z "$CTRL_VER" ] && [ -z "$BUILD_TS" ] && exit 0
+
+CURRENT_FINGERPRINT="${INC}|${CTRL_VER}|${BUILD_TS}"
+
+LAST_FINGERPRINT=""
+[ -f "$STAMP_FILE" ] && LAST_FINGERPRINT="$(cat "$STAMP_FILE" 2>/dev/null)"
 
 # First installation: record baseline without wiping
-if [ -z "$LAST_VER" ]; then
-    printf '%s\n' "$CUR_VER" > "$STAMP_FILE"
+if [ -z "$LAST_FINGERPRINT" ]; then
+    printf '%s\n' "$CURRENT_FINGERPRINT" > "$STAMP_FILE"
     exit 0
 fi
 
-# Normal boot (no upgrade detected): exit immediately
-if [ "$CUR_VER" = "$LAST_VER" ]; then
+# Normal boot (no upgrade or rebuild detected): exit immediately
+if [ "$CURRENT_FINGERPRINT" = "$LAST_FINGERPRINT" ]; then
     exit 0
 fi
 
-# Dirty ROM upgrade detected! Clear stale system framework/package caches safely.
+# Upgrade or same-base ROM rebuild detected! Clear stale system caches safely.
 {
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Detected dirty upgrade: $LAST_VER -> $CUR_VER"
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Detected upgrade/rebuild: $LAST_FINGERPRINT -> $CURRENT_FINGERPRINT"
     rm -rf /data/system/package_cache/* 2>/dev/null || true
     rm -rf /data/resource-cache/* 2>/dev/null || true
     rm -f /data/system/users/0/package-restrictions-cache 2>/dev/null || true
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] Stale system caches cleared safely."
 } >> "$LOG_FILE" 2>&1
 
-printf '%s\n' "$CUR_VER" > "$STAMP_FILE"
+printf '%s\n' "$CURRENT_FINGERPRINT" > "$STAMP_FILE"
 exit 0

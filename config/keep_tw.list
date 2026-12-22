@@ -1,0 +1,17 @@
+# Taiwan (TWXM) mandatory protection & user-preserved components
+com.xiaomi.incallui
+com.android.incallui
+com.android.contacts
+com.android.mms
+com.android.mms.service
+com.android.cellbroadcastreceiver
+com.google.android.cellbroadcastreceiver
+com.google.android.cellbroadcastservice
+com.xiaomi.finddevice
+com.miui.cloudservice
+com.miui.cloudbackup
+com.miui.micloudsync
+com.xiaomi.aicr
+com.miui.ai.preload
+com.google.android.as
+com.google.android.as.oss

@@ -162,8 +162,57 @@ public final class ConfigBackupHelper {
                     invalidCount++;
                 }
             }
+            if (sanitized.has("app_firewall_blocked")) {
+                JSONArray fwArr = sanitized.optJSONArray("app_firewall_blocked");
+                if (fwArr != null) {
+                    JSONArray cleanFw = new JSONArray();
+                    for (int i = 0; i < fwArr.length(); i++) {
+                        String pkg = fwArr.optString(i, "").trim();
+                        if (!AppFirewallHelper.isProtectedPackage(pkg)) {
+                            cleanFw.put(pkg);
+                        } else {
+                            invalidCount++;
+                        }
+                    }
+                    sanitized.put("app_firewall_blocked", cleanFw);
+                } else {
+                    sanitized.remove("app_firewall_blocked");
+                    invalidCount++;
+                }
+            }
+            if (sanitized.has("app_ops_overrides")) {
+                JSONObject opsObj = sanitized.optJSONObject("app_ops_overrides");
+                if (opsObj != null) {
+                    JSONObject cleanOps = new JSONObject();
+                    Iterator<String> pit = opsObj.keys();
+                    while (pit.hasNext()) {
+                        String pkg = pit.next().trim();
+                        JSONObject perPkg = opsObj.optJSONObject(pkg);
+                        if (!AppLocaleHelper.isValidPackageName(pkg) || perPkg == null) {
+                            invalidCount++;
+                            continue;
+                        }
+                        JSONObject cleanPerPkg = new JSONObject();
+                        Iterator<String> oit = perPkg.keys();
+                        while (oit.hasNext()) {
+                            String op = oit.next().trim();
+                            String mode = perPkg.optString(op, "").trim();
+                            if (AppOpsHelper.isAllowedOp(op) && AppOpsHelper.isAllowedMode(mode)) {
+                                cleanPerPkg.put(op.toUpperCase(Locale.US), mode.toLowerCase(Locale.US));
+                            } else {
+                                invalidCount++;
+                            }
+                        }
+                        if (cleanPerPkg.length() > 0) cleanOps.put(pkg, cleanPerPkg);
+                    }
+                    sanitized.put("app_ops_overrides", cleanOps);
+                } else {
+                    sanitized.remove("app_ops_overrides");
+                    invalidCount++;
+                }
+            }
             String note = invalidCount > 0
-                    ? ("格式驗證通過（schema v" + schema + "，已略過 " + invalidCount + " 筆不合法語系／圖形項目）")
+                    ? ("格式驗證通過（schema v" + schema + "，已略過 " + invalidCount + " 筆不合法項目）")
                     : ("格式驗證通過（schema v" + schema + "）");
             return new ValidationResult(true, note, sanitized);
         } catch (Throwable t) {
@@ -182,7 +231,7 @@ public final class ConfigBackupHelper {
                 "screenshot_mode", "screenshot_packages", "hide_apps_enable",
                 "hide_apps_config", "caller_rules", "scene_auto_enable",
                 "scene_rules", "game_boost_pkgs", "spoof_config",
-                "app_locales", "app_angle_modes",
+                "app_locales", "app_angle_modes", "app_firewall_blocked", "app_ops_overrides",
                 "lock_120hz", "force_high_blur", "freeform_unlimited",
                 "charge_limit", "hw_touch_300hz", "hw_camera_map",
                 "keybox_enable", "keybox_targets"
@@ -287,6 +336,16 @@ public final class ConfigBackupHelper {
                     }
                 }
                 if (angJson.length() > 0) root.put("app_angle_modes", angJson);
+            }
+
+            // Per-App Firewall blocked packages (NEZHA_FW)
+            Set<String> fwBlocked = AppFirewallHelper.readBlockedPackages(ctx);
+            if (!fwBlocked.isEmpty()) {
+                JSONArray fwArr = new JSONArray();
+                for (String p : fwBlocked) {
+                    if (!AppFirewallHelper.isProtectedPackage(p)) fwArr.put(p);
+                }
+                if (fwArr.length() > 0) root.put("app_firewall_blocked", fwArr);
             }
 
             // Display & hardware preferences
@@ -454,6 +513,32 @@ public final class ConfigBackupHelper {
                     AppVulkanHelper.OpResult ar = AppVulkanHelper.setAppAngleMode(pkg, mode, false);
                     if (ar.ok) angOk++;
                     else angSkip++;
+                }
+            }
+            JSONArray fwArr = cfg.optJSONArray("app_firewall_blocked");
+            if (fwArr != null) {
+                Set<String> fwSet = new LinkedHashSet<>();
+                for (int i = 0; i < fwArr.length(); i++) {
+                    String p = fwArr.optString(i, "").trim();
+                    if (!AppFirewallHelper.isProtectedPackage(p)) fwSet.add(p);
+                }
+                AppFirewallHelper.saveAndApply(ctx, fwSet);
+            }
+            JSONObject opsObj = cfg.optJSONObject("app_ops_overrides");
+            if (opsObj != null) {
+                Iterator<String> pit = opsObj.keys();
+                while (pit.hasNext()) {
+                    String pkg = pit.next().trim();
+                    JSONObject perPkg = opsObj.optJSONObject(pkg);
+                    if (!AppLocaleHelper.isValidPackageName(pkg) || perPkg == null) continue;
+                    Iterator<String> oit = perPkg.keys();
+                    while (oit.hasNext()) {
+                        String op = oit.next().trim();
+                        String mode = perPkg.optString(op, "").trim();
+                        if (AppOpsHelper.isAllowedOp(op) && AppOpsHelper.isAllowedMode(mode)) {
+                            AppOpsHelper.setAppOpMode(pkg, op, mode);
+                        }
+                    }
                 }
             }
             if (cfg.has("lock_120hz")) {

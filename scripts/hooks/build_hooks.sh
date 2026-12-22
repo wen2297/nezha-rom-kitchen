@@ -94,6 +94,8 @@ if [[ -n "${ANDROID_JAR}" ]]; then
 fi
 javac --release 11 -cp "${CP}" -d "${CLASSES_DIR}" \
     "${SCRIPT_DIR}/NezhaHooks.java" \
+    "${SCRIPT_DIR}/NezhaBiometricHook.java" \
+    "${SCRIPT_DIR}/NezhaUiHook.java" \
     "${SCRIPT_DIR}/NezhaPropsUtils.java" \
     "${SCRIPT_DIR}/NezhaHideUtils.java" \
     "${SCRIPT_DIR}/NezhaSceneHook.java" \

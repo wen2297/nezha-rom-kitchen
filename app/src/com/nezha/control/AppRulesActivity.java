@@ -18,6 +18,7 @@ import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -30,6 +31,9 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -38,18 +42,28 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Unified Single-App Rule Manager (NezhaControl v2.7.0).
+ * Unified Single-App Rule Manager (NezhaControl v2.7.0 / UiTheme OLED Dark).
  *
- * Prioritizes user-installed apps. Tap any app to manage on one screen:
- *   1. ROM-native hide toggle (HiddenAppsHelper; ready for Wave 3 selective rules)
- *   2. Screenshot bypass whitelist toggle (NezhaProps ss_list_cnt / ss_list_0..N)
- *   3. Game Mode performance/standard + high-refresh toggle (GameBoostHelper)
- *   4. Per-App Locale (AppLocaleHelper; native LocaleManagerService)
- *   5. Per-App Graphics Driver / ANGLE Vulkan translation (AppVulkanHelper)
- *   6. Device spoof jump (SpoofManagerActivity)
- *   7. One-tap `pm compile -m speed-profile -f <pkg>` + live ART status display
+ * Horizontal quick-filter pills: 全部 / 遊戲 / 台灣金融 / 已隱藏 / 已斷網 / 已改語系 / 已改圖形
+ * Per-App editor uses 4 collapsible sections:
+ *   1. 基礎防護與保活 (default expanded)
+ *   2. 獨立斷網防火牆 NEZHA_FW (default expanded)
+ *   3. 隱私權限細管 AppOps (collapsed)
+ *   4. 進階覆寫 Per-App 語系 & Vulkan/ANGLE (collapsed)
  */
 public class AppRulesActivity extends Activity {
+
+    private static final int FILTER_ALL = 0;
+    private static final int FILTER_GAMES = 1;
+    private static final int FILTER_TW_FINANCE = 2;
+    private static final int FILTER_HIDDEN = 3;
+    private static final int FILTER_FIREWALL = 4;
+    private static final int FILTER_LOCALE = 5;
+    private static final int FILTER_ANGLE = 6;
+
+    private static final String[] FILTER_LABELS = {
+            "全部", "遊戲", "台灣金融", "已隱藏", "已斷網", "已改語系", "已改圖形"
+    };
 
     private static final class AppEntry {
         final String label;
@@ -69,9 +83,15 @@ public class AppRulesActivity extends Activity {
 
     private LinearLayout mListContainer;
     private TextView mCountTv;
-    private List<AppEntry> mAllApps = new ArrayList<>();
+    private final Button[] mFilterBtns = new Button[FILTER_LABELS.length];
+    private int mActiveFilter = FILTER_ALL;
     private String mQuery = "";
-    private boolean mOnlyCustomLocale = false;
+
+    private List<AppEntry> mAllApps = new ArrayList<>();
+    private Set<String> mGamePkgs = new HashSet<>();
+    private Set<String> mHiddenPkgs = new HashSet<>();
+    private Set<String> mBlockedPkgs = new HashSet<>();
+    private Map<String, String> mAngleModes = new HashMap<>();
     private Map<String, String> mCustomLocaleCache = new HashMap<>();
     private boolean mLocaleScanLoaded = false;
 
@@ -85,50 +105,33 @@ public class AppRulesActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(UiKit.COLOR_BG_PAGE);
+        root.setBackgroundColor(UiTheme.COLOR_BG_PAGE);
         root.setFitsSystemWindows(true);
-        int p = UiKit.dp(this, 12);
+        int p = UiTheme.dp(this, 12);
         root.setPadding(p, p, p, p);
 
         TextView header = new TextView(this);
-        header.setText("單一 App 規則管理（點選任一 App 整合設定）");
-        header.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
-        header.setTextSize(16f);
+        header.setText("單一 App 規則管理");
+        header.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
+        header.setTextSize(17f);
+        header.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
         root.addView(header);
 
         mCountTv = new TextView(this);
         mCountTv.setText("正在載入已安裝 App（優先顯示使用者下載 App）...");
-        mCountTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mCountTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         mCountTv.setTextSize(12f);
-        mCountTv.setPadding(0, UiKit.dp(this, 2), 0, UiKit.dp(this, 8));
+        mCountTv.setPadding(0, UiTheme.dp(this, 2), 0, UiTheme.dp(this, 8));
         root.addView(mCountTv);
-
-        LinearLayout sceneBar = UiKit.makeCard(this);
-        Switch swSceneMaster = UiKit.addSwitchRow(
-                this, sceneBar,
-                "事件驅動場景自動檔位 (scene_auto_enable)",
-                "預設關閉；設好遊戲／相機規則後再開啟，離開自動還原 LTPO 1Hz 與 standard（零輪詢）",
-                false
-        );
-        mExecutor.execute(() -> {
-            final boolean on = SceneRulesHelper.isSceneAutoEnabled();
-            mMain.post(() -> swSceneMaster.setChecked(on));
-        });
-        swSceneMaster.setOnCheckedChangeListener((b, checked) -> mExecutor.execute(() -> {
-            SceneRulesHelper.setSceneAutoEnabled(checked);
-            mMain.post(() -> Toast.makeText(
-                    this,
-                    checked ? "已啟用場景自動檔位" : "已關閉場景自動檔位",
-                    Toast.LENGTH_SHORT
-            ).show());
-        }));
-        root.addView(sceneBar);
 
         EditText search = new EditText(this);
         search.setHint("搜尋 App 名稱或套件名稱...");
         search.setSingleLine(true);
-        search.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
-        search.setHintTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        search.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
+        search.setHintTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        search.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_CARD, 12, UiTheme.COLOR_BORDER));
+        int sp = UiTheme.dp(this, 10);
+        search.setPadding(sp, sp, sp, sp);
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -139,26 +142,34 @@ public class AppRulesActivity extends Activity {
         });
         root.addView(search);
 
-        LinearLayout filterBar = UiKit.makeCard(this);
-        Switch swCustomLocaleOnly = UiKit.addSwitchRow(
-                this, filterBar,
-                "僅顯示已自訂語系",
-                "按需於背景批次查詢 cmd locale（未開啟時零背景掃描）",
-                false
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout.LayoutParams hsvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        swCustomLocaleOnly.setOnCheckedChangeListener((b, checked) -> {
-            mOnlyCustomLocale = checked;
-            if (!checked) {
-                renderFilteredList();
-                return;
-            }
-            if (mAllApps.isEmpty()) {
-                Toast.makeText(this, "App 清單尚未載入完成", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            scanCustomLocalesAsync(swCustomLocaleOnly);
-        });
-        root.addView(filterBar);
+        hsvLp.topMargin = UiTheme.dp(this, 8);
+        hsvLp.bottomMargin = UiTheme.dp(this, 8);
+        hsv.setLayoutParams(hsvLp);
+
+        LinearLayout pillRow = new LinearLayout(this);
+        pillRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (int i = 0; i < FILTER_LABELS.length; i++) {
+            final int idx = i;
+            Button pill = UiTheme.makePillButton(this, FILTER_LABELS[i], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
+            pill.setTextSize(12f);
+            pill.setMinHeight(UiTheme.dp(this, 34));
+            pill.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 4), UiTheme.dp(this, 12), UiTheme.dp(this, 4));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (i > 0) blp.leftMargin = UiTheme.dp(this, 6);
+            pill.setLayoutParams(blp);
+            pill.setOnClickListener(v -> selectFilter(idx));
+            mFilterBtns[i] = pill;
+            pillRow.addView(pill);
+        }
+        hsv.addView(pillRow);
+        root.addView(hsv);
 
         ScrollView sv = new ScrollView(this);
         sv.setLayoutParams(new LinearLayout.LayoutParams(
@@ -170,6 +181,7 @@ public class AppRulesActivity extends Activity {
         root.addView(sv);
 
         setContentView(root);
+        updateFilterPillStyles();
         loadAppsAsync();
     }
 
@@ -180,12 +192,31 @@ public class AppRulesActivity extends Activity {
         super.onDestroy();
     }
 
-    private void scanCustomLocalesAsync(Switch toggle) {
-        final List<String> pkgs = new ArrayList<>(mAllApps.size());
-        for (AppEntry e : mAllApps) {
-            pkgs.add(e.pkg);
+    private void selectFilter(int idx) {
+        mActiveFilter = idx;
+        updateFilterPillStyles();
+        if (idx == FILTER_LOCALE && !mLocaleScanLoaded && !mAllApps.isEmpty()) {
+            scanCustomLocalesAsync();
+            return;
         }
-        mCountTv.setText("正在背景查詢 " + pkgs.size() + " 個 App 的指定語系...");
+        renderFilteredList();
+    }
+
+    private void updateFilterPillStyles() {
+        for (int i = 0; i < mFilterBtns.length; i++) {
+            boolean on = (i == mActiveFilter);
+            mFilterBtns[i].setBackground(UiTheme.roundedRect(
+                    this, on ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 999,
+                    on ? 0 : UiTheme.COLOR_BORDER
+            ));
+            mFilterBtns[i].setTextColor(on ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
+        }
+    }
+
+    private void scanCustomLocalesAsync() {
+        final List<String> pkgs = new ArrayList<>(mAllApps.size());
+        for (AppEntry e : mAllApps) pkgs.add(e.pkg);
+        mCountTv.setText("正在按需背景查詢 " + pkgs.size() + " 個 App 的指定語系...");
         mExecutor.execute(() -> {
             final Map<String, String> found = AppLocaleHelper.getBatchAppLocales(pkgs);
             mMain.post(() -> {
@@ -221,9 +252,23 @@ public class AppRulesActivity extends Activity {
             List<AppEntry> combined = new ArrayList<>(userApps.size() + sysApps.size());
             combined.addAll(userApps);
             combined.addAll(sysApps);
+
+            final Set<String> games = GameBoostHelper.readGameList(this);
+            final HiddenAppsHelper.HideConfig hc = HiddenAppsHelper.readConfig(this);
+            final Set<String> hidden = new HashSet<>(hc.hiddenPkgs);
+            for (Map.Entry<String, Set<String>> me : hc.callerRules.entrySet()) {
+                if (me.getValue() != null && !me.getValue().isEmpty()) hidden.add(me.getKey());
+            }
+            final Set<String> blocked = AppFirewallHelper.readBlockedPackages(this);
+            final AppVulkanHelper.AngleSelectionState ang = AppVulkanHelper.readSelectionState();
+
             mMain.post(() -> {
                 if (!isUiAlive()) return;
                 mAllApps = combined;
+                mGamePkgs = games;
+                mHiddenPkgs = hidden;
+                mBlockedPkgs = blocked;
+                mAngleModes = ang.malformed ? new HashMap<>() : new HashMap<>(ang.map);
                 mCountTv.setText("使用者 App：" + userApps.size() + " · 系統 App：" + sysApps.size());
                 renderFilteredList();
             });
@@ -234,27 +279,45 @@ public class AppRulesActivity extends Activity {
         mListContainer.removeAllViews();
         int shown = 0;
         for (AppEntry e : mAllApps) {
-            if (mOnlyCustomLocale && mLocaleScanLoaded && !mCustomLocaleCache.containsKey(e.pkg)) {
-                continue;
-            }
             if (!mQuery.isEmpty()
                     && !e.label.toLowerCase(Locale.US).contains(mQuery)
                     && !e.pkg.toLowerCase(Locale.US).contains(mQuery)) {
                 continue;
             }
-            LinearLayout card = UiKit.makeCard(this);
+            if (mActiveFilter == FILTER_GAMES && !mGamePkgs.contains(e.pkg)) continue;
+            if (mActiveFilter == FILTER_TW_FINANCE && !TwProfileHelper.isTaiwanFinancePackage(e.pkg)) continue;
+            if (mActiveFilter == FILTER_HIDDEN && !mHiddenPkgs.contains(e.pkg)) continue;
+            if (mActiveFilter == FILTER_FIREWALL && !mBlockedPkgs.contains(e.pkg)) continue;
+            if (mActiveFilter == FILTER_LOCALE && mLocaleScanLoaded && !mCustomLocaleCache.containsKey(e.pkg)) continue;
+            if (mActiveFilter == FILTER_ANGLE && !mAngleModes.containsKey(e.pkg)) continue;
+
+            LinearLayout card = UiTheme.makeCard(this);
+            LinearLayout top = new LinearLayout(this);
+            top.setOrientation(LinearLayout.HORIZONTAL);
             TextView title = new TextView(this);
-            String locBadge = mCustomLocaleCache.containsKey(e.pkg)
-                    ? (" [" + mCustomLocaleCache.get(e.pkg) + "]")
-                    : "";
-            title.setText(e.label + (e.isSystem ? " [系統]" : "") + locBadge);
-            title.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+            title.setText(e.label + (e.isSystem ? " [系統]" : ""));
+            title.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
             title.setTextSize(14f);
-            card.addView(title);
+            title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            top.addView(title);
+
+            StringBuilder tags = new StringBuilder();
+            if (mBlockedPkgs.contains(e.pkg)) tags.append("斷網 ");
+            if (mHiddenPkgs.contains(e.pkg)) tags.append("隱藏 ");
+            if (mCustomLocaleCache.containsKey(e.pkg)) tags.append(mCustomLocaleCache.get(e.pkg)).append(' ');
+            if (mAngleModes.containsKey(e.pkg)) tags.append(mAngleModes.get(e.pkg)).append(' ');
+            if (TwProfileHelper.isTaiwanFinancePackage(e.pkg)) tags.append("金融");
+            if (tags.length() > 0) {
+                top.addView(UiTheme.makePillBadge(
+                        this, tags.toString().trim(), UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_ACCENT
+                ));
+            }
+            card.addView(top);
 
             TextView sub = new TextView(this);
             sub.setText(e.pkg);
-            sub.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+            sub.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
             sub.setTextSize(11.5f);
             card.addView(sub);
 
@@ -263,12 +326,12 @@ public class AppRulesActivity extends Activity {
             shown++;
             if (shown >= 120) break;
         }
-        if (shown == 0 && mOnlyCustomLocale && mLocaleScanLoaded) {
+        if (shown == 0) {
             TextView empty = new TextView(this);
-            empty.setText("目前沒有符合條件的已自訂語系 App。");
-            empty.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+            empty.setText("目前篩選條件下沒有符合的 App。");
+            empty.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
             empty.setTextSize(12.5f);
-            empty.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 16), UiKit.dp(this, 8), UiKit.dp(this, 16));
+            empty.setPadding(UiTheme.dp(this, 8), UiTheme.dp(this, 16), UiTheme.dp(this, 8), UiTheme.dp(this, 16));
             mListContainer.addView(empty);
         }
     }
@@ -281,25 +344,26 @@ public class AppRulesActivity extends Activity {
                     && !hideCfg.callerRules.get(entry.pkg).isEmpty();
             final Set<String> ssList = NezhaProps.readScreenshotPackageList();
             final boolean isSsWhite = ssList.contains(entry.pkg);
+            final Set<String> kbTargets = IntegrityHelper.readTargetPackages();
+            final boolean isKbTarget = kbTargets.contains(entry.pkg);
             final Set<String> gameList = GameBoostHelper.readGameList(this);
             final boolean isGamePerf = gameList.contains(entry.pkg);
             final SceneRulesHelper.SceneRule sceneRule = SceneRulesHelper.getRuleForPackage(this, entry.pkg);
-            final ArtOptimizerHelper.CoreArtStatus artStatus = readSingleAppArt(entry.pkg);
+            final boolean isFwBlocked = AppFirewallHelper.readBlockedPackages(this).contains(entry.pkg);
             final String curLocale = AppLocaleHelper.getAppLocales(entry.pkg);
             final AppVulkanHelper.CapabilityProbe gfxProbe = AppVulkanHelper.probeCapability();
+            final Map<String, String> curOps = new LinkedHashMap<>();
+            for (String op : AppOpsHelper.ALLOWED_OPS) {
+                String mode = AppOpsHelper.getAppOpMode(entry.pkg, op);
+                curOps.put(op, mode != null ? mode : "default");
+            }
+            final ArtOptimizerHelper.CoreArtStatus artStatus = readSingleAppArt(entry.pkg);
 
             mMain.post(() -> {
                 if (!isUiAlive()) return;
                 showRuleEditorDialog(
-                        entry,
-                        isHidden,
-                        hasCallerRootHide,
-                        isSsWhite,
-                        isGamePerf,
-                        sceneRule,
-                        artStatus,
-                        curLocale,
-                        gfxProbe
+                        entry, isHidden, hasCallerRootHide, isSsWhite, isKbTarget,
+                        isGamePerf, sceneRule, isFwBlocked, curLocale, gfxProbe, curOps, artStatus
                 );
             });
         });
@@ -314,11 +378,11 @@ public class AppRulesActivity extends Activity {
     }
 
     private Button makeDialogBtn(String label, int bgColor, int textColor) {
-        Button btn = UiKit.makePillButton(this, label, bgColor, textColor);
+        Button btn = UiTheme.makePillButton(this, label, bgColor, textColor);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        lp.topMargin = UiKit.dp(this, 6);
+        lp.topMargin = UiTheme.dp(this, 6);
         btn.setLayoutParams(lp);
         return btn;
     }
@@ -328,97 +392,138 @@ public class AppRulesActivity extends Activity {
             boolean isHidden,
             boolean hasCallerRootHide,
             boolean isSsWhite,
+            boolean isKbTarget,
             boolean isGamePerf,
             SceneRulesHelper.SceneRule sceneRule,
-            ArtOptimizerHelper.CoreArtStatus artStatus,
+            boolean isFwBlocked,
             String curLocale,
-            AppVulkanHelper.CapabilityProbe gfxProbe
+            AppVulkanHelper.CapabilityProbe gfxProbe,
+            Map<String, String> curOps,
+            ArtOptimizerHelper.CoreArtStatus artStatus
     ) {
         ScrollView sv = new ScrollView(this);
+        sv.setBackgroundColor(UiTheme.COLOR_BG_PAGE);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        int p = UiKit.dp(this, 14);
+        int p = UiTheme.dp(this, 12);
         body.setPadding(p, p, p, p);
 
         TextView artTv = new TextView(this);
         artTv.setText("ART 狀態：" + artStatus.compilerFilter
                 + (artStatus.reason.isEmpty() ? "" : (" (" + artStatus.reason + ")")));
-        artTv.setTextColor(UiKit.COLOR_CYAN);
-        artTv.setTextSize(12.5f);
-        artTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        artTv.setTextColor(UiTheme.COLOR_ACCENT);
+        artTv.setTextSize(12f);
+        artTv.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         body.addView(artTv);
 
-        Switch swHide = UiKit.addSwitchRow(this, body, "全域隱藏（桌面／商店／第三方）", "加入 hidden_pkgs", isHidden);
-        Switch swCallerHide = UiKit.addSwitchRow(this, body, "選擇性隱藏常用 Root 工具鏈", "此 App 查詢時隱藏 KernelSU / Termux / hkf / Magisk", hasCallerRootHide);
-        Switch swSs = UiKit.addSwitchRow(this, body, "允許截圖白名單 (ss_list)", "同步更新 persist.sys.nezha.ss_list_*", isSsWhite);
-        Switch swGame = UiKit.addSwitchRow(this, body, "遊戲效能模式清單", "cmd game mode performance（退出即還原）", isGamePerf);
+        // ---------------------------------------------------------------------
+        // Card 1: 基礎防護與保活 (Default Expanded)
+        // ---------------------------------------------------------------------
+        LinearLayout sec1 = UiTheme.makeCollapsibleSection(this, body, "1. 基礎防護與保活", true);
+        Switch swHide = UiTheme.makeSwitchRow(this, sec1, "全域隱藏", "從桌面／商店／他 App 隱藏", isHidden);
+        Switch swCallerHide = UiTheme.makeSwitchRow(this, sec1, "隱藏 Root 工具鏈", "此 App 查詢時隱藏 KernelSU / Termux / hkf", hasCallerRootHide);
+        Switch swKb = UiTheme.makeSwitchRow(this, sec1, "加入 Keybox 目標", "銀行／支付環境認證保護", isKbTarget);
+        Switch swSs = UiTheme.makeSwitchRow(this, sec1, "允許截圖白名單", "解除此 App 的截圖限制", isSsWhite);
+        Switch swGame = UiTheme.makeSwitchRow(this, sec1, "遊戲效能模式", "進入遊戲時套用效能檔位", isGamePerf);
+        Switch swSc120 = UiTheme.makeSwitchRow(this, sec1, "自動 120Hz 防降幀", "離開自動切回 LTPO 1Hz", sceneRule.high120);
+        Switch swScPerf = UiTheme.makeSwitchRow(this, sec1, "自動 game mode performance", "離開還原 standard", sceneRule.gamePerf);
+        Switch swScBypass = UiTheme.makeSwitchRow(this, sec1, "插電自動旁路供電", "僅插電且硬體支援時生效", sceneRule.bypassCharge);
+        Switch swScCreative = UiTheme.makeSwitchRow(this, sec1, "自動創作拍攝模式", "勿擾＋常亮 10 分鐘", sceneRule.creativeMode);
 
-        body.addView(UiKit.makeDivider(this));
-        TextView scHdr = new TextView(this);
-        scHdr.setText("進入時自動套用場景檔位（離開自動還原 LTPO 1Hz / standard）");
-        scHdr.setTextColor(UiKit.COLOR_CYAN);
-        scHdr.setTextSize(12f);
-        scHdr.setPadding(0, UiKit.dp(this, 6), 0, UiKit.dp(this, 4));
-        body.addView(scHdr);
-
-        Switch swSc120 = UiKit.addSwitchRow(this, body, "自動切換 120Hz 防降幀", "離開自動切回 LTPO 1Hz", sceneRule.high120);
-        Switch swScPerf = UiKit.addSwitchRow(this, body, "自動啟用 game mode performance", "離開自動切回 standard", sceneRule.gamePerf);
-        Switch swScBypass = UiKit.addSwitchRow(this, body, "插電時自動開啟旁路供電", "僅於插電且有硬體節點時生效", sceneRule.bypassCharge);
-        Switch swScCreative = UiKit.addSwitchRow(this, body, "自動啟用創作拍攝模式", "勿擾＋常亮 10 分鐘（離開還原）", sceneRule.creativeMode);
-
-        // =====================================================================
-        // Section: Per-App Locale (native LocaleManagerService)
-        // =====================================================================
-        body.addView(UiKit.makeDivider(this));
-        TextView locHdr = new TextView(this);
-        locHdr.setText("指定啟動語系（Per-App 語言）");
-        locHdr.setTextColor(UiKit.COLOR_CYAN);
-        locHdr.setTextSize(13f);
-        locHdr.setPadding(0, UiKit.dp(this, 4), 0, UiKit.dp(this, 4));
-        body.addView(locHdr);
-
-        TextView locStatusTv = new TextView(this);
-        final String locDisplay = curLocale == null
-                ? "無法讀取（底包格式不符或無 Root）"
-                : (curLocale.isEmpty() ? "跟隨系統" : curLocale);
-        locStatusTv.setText("目前語系：" + locDisplay);
-        locStatusTv.setTextColor(curLocale == null ? UiKit.COLOR_AMBER : UiKit.COLOR_TEXT_PRIMARY);
-        locStatusTv.setTextSize(12f);
-        body.addView(locStatusTv);
-
-        Spinner locSpinner = new Spinner(this);
-        ArrayAdapter<String> locAdapter = new ArrayAdapter<>(
-                this,
-                android.R.layout.simple_spinner_dropdown_item,
-                AppLocaleHelper.PRESET_LABELS
+        // ---------------------------------------------------------------------
+        // Card 2: 獨立斷網防火牆 NEZHA_FW (Default Expanded)
+        // ---------------------------------------------------------------------
+        LinearLayout sec2 = UiTheme.makeCollapsibleSection(this, body, "2. 獨立斷網防火牆（免佔 VPN 槽位）", true);
+        Switch swFw = UiTheme.makeSwitchRow(
+                this, sec2,
+                "封鎖 Wi-Fi / 行動數據連網",
+                AppFirewallHelper.isProtectedPackage(entry.pkg)
+                        ? "核心系統套件已鎖定保護，禁止封鎖"
+                        : "透過獨立 NEZHA_FW 鏈阻斷此 App 連網（重開機自動還原）",
+                isFwBlocked
         );
-        locSpinner.setAdapter(locAdapter);
-        body.addView(locSpinner);
+        if (AppFirewallHelper.isProtectedPackage(entry.pkg)) {
+            swFw.setEnabled(false);
+        }
 
-        EditText locInput = new EditText(this);
-        locInput.setHint("自訂 BCP-47 代碼（如 zh-Hant-TW、ja-JP、en-US；留空跟隨系統）");
-        locInput.setSingleLine(true);
-        locInput.setText(curLocale != null ? curLocale : "");
-        locInput.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
-        locInput.setHintTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        body.addView(locInput);
+        // ---------------------------------------------------------------------
+        // Card 3: 隱私權限細管 AppOps (Default Collapsed)
+        // ---------------------------------------------------------------------
+        LinearLayout sec3 = UiTheme.makeCollapsibleSection(this, body, "3. 隱私權限細管（AppOps）", false);
+        final Map<String, Spinner> opSpinners = new LinkedHashMap<>();
+        for (int i = 0; i < AppOpsHelper.ALLOWED_OPS.size(); i++) {
+            final String op = AppOpsHelper.ALLOWED_OPS.get(i);
+            final String label = AppOpsHelper.OP_LABELS[i];
+            TextView opTv = new TextView(this);
+            opTv.setText(label + " (" + op + ")");
+            opTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
+            opTv.setTextSize(12.5f);
+            opTv.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 2));
+            sec3.addView(opTv);
 
-        int initialPreset = 0;
-        if (curLocale != null) {
-            for (int i = 0; i < AppLocaleHelper.PRESET_TAGS.length; i++) {
-                if (AppLocaleHelper.PRESET_TAGS[i].equals(curLocale)) {
-                    initialPreset = i;
-                    break;
+            Spinner sp = new Spinner(this);
+            sp.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, AppOpsHelper.ALLOWED_MODES));
+            String curMode = curOps.getOrDefault(op, "default");
+            int sel = AppOpsHelper.ALLOWED_MODES.indexOf(curMode);
+            sp.setSelection(sel >= 0 ? sel : 3, false);
+            sec3.addView(sp);
+            opSpinners.put(op, sp);
+        }
+        Button btnApplyOps = makeDialogBtn("套用 AppOps 權限變更", UiTheme.COLOR_ACCENT, Color.WHITE);
+        btnApplyOps.setOnClickListener(v -> mExecutor.execute(() -> {
+            int okCnt = 0;
+            int failCnt = 0;
+            for (Map.Entry<String, Spinner> me : opSpinners.entrySet()) {
+                String op = me.getKey();
+                String mode = String.valueOf(me.getValue().getSelectedItem());
+                if (mode.equals(curOps.getOrDefault(op, "default"))) continue;
+                AppOpsHelper.OpResult r = AppOpsHelper.setAppOpMode(entry.pkg, op, mode);
+                if (r.ok) {
+                    curOps.put(op, r.mode);
+                    okCnt++;
+                } else {
+                    failCnt++;
                 }
             }
-        }
-        locSpinner.setSelection(initialPreset, false);
-        final boolean[] firstSelect = {true};
+            final String msg = (okCnt + failCnt == 0)
+                    ? "沒有變更的 AppOps 項目"
+                    : ("AppOps 更新完成：成功 " + okCnt + " / 失敗 " + failCnt);
+            mMain.post(() -> {
+                if (!isUiAlive()) return;
+                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+            });
+        }));
+        sec3.addView(btnApplyOps);
+
+        // ---------------------------------------------------------------------
+        // Card 4: 進階覆寫 Per-App 語系 & Vulkan/ANGLE (Default Collapsed)
+        // ---------------------------------------------------------------------
+        LinearLayout sec4 = UiTheme.makeCollapsibleSection(this, body, "4. 進階覆寫（啟動語系／Vulkan ANGLE）", false);
+
+        TextView locStatusTv = new TextView(this);
+        locStatusTv.setText("目前語系：" + (curLocale == null ? "無法讀取" : (curLocale.isEmpty() ? "跟隨系統" : curLocale)));
+        locStatusTv.setTextColor(curLocale == null ? UiTheme.COLOR_AMBER : UiTheme.COLOR_TEXT_PRIMARY);
+        locStatusTv.setTextSize(12f);
+        sec4.addView(locStatusTv);
+
+        Spinner locSpinner = new Spinner(this);
+        locSpinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, AppLocaleHelper.PRESET_LABELS));
+        sec4.addView(locSpinner);
+
+        EditText locInput = new EditText(this);
+        locInput.setHint("自訂 BCP-47（如 zh-Hant-TW、ja-JP、en-US；留空跟隨系統）");
+        locInput.setSingleLine(true);
+        locInput.setText(curLocale != null ? curLocale : "");
+        locInput.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
+        locInput.setHintTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        sec4.addView(locInput);
+
+        final boolean[] firstLocSel = {true};
         locSpinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override
             public void onItemSelected(AdapterView<?> parent, View view, int pos, long id) {
-                if (firstSelect[0]) {
-                    firstSelect[0] = false;
+                if (firstLocSel[0]) {
+                    firstLocSel[0] = false;
                     return;
                 }
                 if (pos >= 0 && pos < AppLocaleHelper.PRESET_TAGS.length) {
@@ -429,12 +534,12 @@ public class AppRulesActivity extends Activity {
         });
 
         CheckBox cbLocRestart = new CheckBox(this);
-        cbLocRestart.setText("套用後立即重啟該 App（am force-stop）");
-        cbLocRestart.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        cbLocRestart.setText("套用後立即強制停止 App");
+        cbLocRestart.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         cbLocRestart.setChecked(true);
-        body.addView(cbLocRestart);
+        sec4.addView(cbLocRestart);
 
-        Button btnApplyLoc = makeDialogBtn("套用語系", UiKit.COLOR_BLUE, Color.WHITE);
+        Button btnApplyLoc = makeDialogBtn("套用語系", UiTheme.COLOR_ACCENT, Color.WHITE);
         btnApplyLoc.setOnClickListener(v -> {
             final String tag = locInput.getText() != null ? locInput.getText().toString().trim() : "";
             final boolean stopNow = cbLocRestart.isChecked();
@@ -444,7 +549,7 @@ public class AppRulesActivity extends Activity {
                     if (!isUiAlive()) return;
                     if (res.ok) {
                         locStatusTv.setText("目前語系：" + (res.value.isEmpty() ? "跟隨系統" : res.value));
-                        locStatusTv.setTextColor(UiKit.COLOR_GREEN);
+                        locStatusTv.setTextColor(UiTheme.COLOR_GREEN);
                         if (res.value.isEmpty()) mCustomLocaleCache.remove(entry.pkg);
                         else mCustomLocaleCache.put(entry.pkg, res.value);
                     }
@@ -452,77 +557,28 @@ public class AppRulesActivity extends Activity {
                 });
             });
         });
-        body.addView(btnApplyLoc);
+        sec4.addView(btnApplyLoc);
 
-        Button btnResetLoc = makeDialogBtn("恢復跟隨系統", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_TEXT_PRIMARY);
-        btnResetLoc.setOnClickListener(v -> {
-            final boolean stopNow = cbLocRestart.isChecked();
-            mExecutor.execute(() -> {
-                AppLocaleHelper.OpResult res = AppLocaleHelper.setAppLocales(entry.pkg, "", stopNow);
-                mMain.post(() -> {
-                    if (!isUiAlive()) return;
-                    if (res.ok) {
-                        locInput.setText("");
-                        locSpinner.setSelection(0, false);
-                        locStatusTv.setText("目前語系：跟隨系統");
-                        locStatusTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
-                        mCustomLocaleCache.remove(entry.pkg);
-                    }
-                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
-                });
-            });
-        });
-        body.addView(btnResetLoc);
-
-        Button btnSysLoc = makeDialogBtn("開啟系統語言頁（備援）", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
+        Button btnSysLoc = makeDialogBtn("開啟系統語言頁（備援）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_ACCENT);
         btnSysLoc.setOnClickListener(v -> {
             if (!AppLocaleHelper.openSystemAppLocaleSettings(this, entry.pkg)) {
-                Toast.makeText(this, "目前系統未開放此頁面（HyperOS 可能已移除或隱藏）", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "目前系統未開放此頁面", Toast.LENGTH_SHORT).show();
             }
         });
-        body.addView(btnSysLoc);
+        sec4.addView(btnSysLoc);
 
-        TextView locNoteTv = new TextView(this);
-        locNoteTv.setText("註：若 Play 商店僅下載單一語言 Split APK，或 App 內建獨立語言切換，指定語系可能仍退回預設語言。");
-        locNoteTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        locNoteTv.setTextSize(11f);
-        locNoteTv.setPadding(0, UiKit.dp(this, 6), 0, 0);
-        body.addView(locNoteTv);
-
-        // =====================================================================
-        // Section: Per-App Graphics API (Vulkan / ANGLE translation)
-        // =====================================================================
-        body.addView(UiKit.makeDivider(this));
-        TextView gfxHdr = new TextView(this);
-        gfxHdr.setText("圖形 API（Vulkan / ANGLE 轉譯）");
-        gfxHdr.setTextColor(UiKit.COLOR_CYAN);
-        gfxHdr.setTextSize(13f);
-        gfxHdr.setPadding(0, UiKit.dp(this, 4), 0, UiKit.dp(this, 4));
-        body.addView(gfxHdr);
-
+        sec4.addView(UiTheme.makeDivider(this));
         TextView gfxProbeTv = new TextView(this);
-        String vkName = gfxProbe.vulkanHardware.isEmpty() ? "(未回報)" : gfxProbe.vulkanHardware;
-        String hwuiName = gfxProbe.hwuiRenderer.isEmpty() ? "(系統預設)" : gfxProbe.hwuiRenderer;
-        String angState = gfxProbe.angleDetected ? "已偵測" : "未偵測，可能無效或回退";
         gfxProbeTv.setText(
-                "ro.hardware.vulkan：" + vkName
-                        + "\ndebug.hwui.renderer（唯讀）：" + hwuiName
-                        + "\nANGLE 支援狀態：" + angState
-                        + "\n探測依據：" + gfxProbe.angleEvidence
+                "Vulkan：" + (gfxProbe.vulkanHardware.isEmpty() ? "(未回報)" : gfxProbe.vulkanHardware)
+                        + " · ANGLE：" + (gfxProbe.angleDetected ? "已偵測" : "未偵測，可能無效或回退")
         );
-        gfxProbeTv.setTextColor(gfxProbe.angleDetected ? UiKit.COLOR_TEXT_PRIMARY : UiKit.COLOR_AMBER);
+        gfxProbeTv.setTextColor(gfxProbe.angleDetected ? UiTheme.COLOR_TEXT_PRIMARY : UiTheme.COLOR_AMBER);
         gfxProbeTv.setTextSize(11.5f);
-        body.addView(gfxProbeTv);
+        sec4.addView(gfxProbeTv);
 
         if (gfxProbe.globalAllAngleEnabled) {
-            TextView warnAllTv = new TextView(this);
-            warnAllTv.setText("⚠ 偵測到全域 angle_gl_driver_all_angle=1！這可能導致部分 App 或系統介面閃退／破圖，建議立即設回 0。");
-            warnAllTv.setTextColor(UiKit.COLOR_RED);
-            warnAllTv.setTextSize(12f);
-            warnAllTv.setPadding(0, UiKit.dp(this, 6), 0, 0);
-            body.addView(warnAllTv);
-
-            Button btnFixGlobal = makeDialogBtn("恢復全域預設（設為 0）", UiKit.COLOR_RED, Color.WHITE);
+            Button btnFixGlobal = makeDialogBtn("⚠ 恢復全域 ANGLE=0", UiTheme.COLOR_RED, Color.WHITE);
             btnFixGlobal.setOnClickListener(v -> mExecutor.execute(() -> {
                 AppVulkanHelper.OpResult r = AppVulkanHelper.resetAllAngleGlobalOverrides();
                 mMain.post(() -> {
@@ -530,49 +586,22 @@ public class AppRulesActivity extends Activity {
                     Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
                 });
             }));
-            body.addView(btnFixGlobal);
+            sec4.addView(btnFixGlobal);
         }
 
-        if (gfxProbe.selection.malformed) {
-            TextView warnMalTv = new TextView(this);
-            warnMalTv.setText("⚠ 既有 ANGLE 清單格式異常：" + gfxProbe.selection.reason + "（已停用靜默覆寫保護）");
-            warnMalTv.setTextColor(UiKit.COLOR_RED);
-            warnMalTv.setTextSize(11.5f);
-            warnMalTv.setPadding(0, UiKit.dp(this, 6), 0, 0);
-            body.addView(warnMalTv);
-
-            Button btnResetMalformed = makeDialogBtn("重置全部全域 ANGLE 覆寫", UiKit.COLOR_RED, Color.WHITE);
-            btnResetMalformed.setOnClickListener(v -> new AlertDialog.Builder(this)
-                    .setTitle("重置全域 ANGLE 覆寫")
-                    .setMessage("將把 angle_gl_driver_all_angle 設為 0，並刪除 angle_gl_driver_selection_pkgs / _values。確定執行？")
-                    .setPositiveButton("確定重置", (d2, w2) -> mExecutor.execute(() -> {
-                        AppVulkanHelper.OpResult r = AppVulkanHelper.resetAllAngleGlobalOverrides();
-                        mMain.post(() -> {
-                            if (!isUiAlive()) return;
-                            Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
-                        });
-                    }))
-                    .setNegativeButton("取消", null)
-                    .show());
-            body.addView(btnResetMalformed);
-        }
-
-        final String curAngleMode = gfxProbe.selection.map.containsKey(entry.pkg)
-                ? gfxProbe.selection.map.get(entry.pkg)
-                : AppVulkanHelper.MODE_DEFAULT;
-
+        final String curAngleMode = gfxProbe.selection.map.getOrDefault(entry.pkg, AppVulkanHelper.MODE_DEFAULT);
         RadioGroup gfxGroup = new RadioGroup(this);
         RadioButton rbDefault = new RadioButton(this);
         rbDefault.setText("跟隨系統（預設）");
-        rbDefault.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        rbDefault.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         rbDefault.setId(View.generateViewId());
         RadioButton rbNative = new RadioButton(this);
         rbNative.setText("原生 OpenGL ES (native)");
-        rbNative.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        rbNative.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         rbNative.setId(View.generateViewId());
         RadioButton rbAngle = new RadioButton(this);
         rbAngle.setText("Vulkan 轉譯 (angle)");
-        rbAngle.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        rbAngle.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         rbAngle.setId(View.generateViewId());
         gfxGroup.addView(rbDefault);
         gfxGroup.addView(rbNative);
@@ -580,105 +609,71 @@ public class AppRulesActivity extends Activity {
         if (AppVulkanHelper.MODE_NATIVE.equals(curAngleMode)) rbNative.setChecked(true);
         else if (AppVulkanHelper.MODE_ANGLE.equals(curAngleMode)) rbAngle.setChecked(true);
         else rbDefault.setChecked(true);
-        body.addView(gfxGroup);
+        sec4.addView(gfxGroup);
 
-        CheckBox cbGfxRestart = new CheckBox(this);
-        cbGfxRestart.setText("套用後立即強制停止該 App（am force-stop）");
-        cbGfxRestart.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
-        cbGfxRestart.setChecked(true);
-        body.addView(cbGfxRestart);
-
-        TextView gfxPipeTv = new TextView(this);
-        gfxPipeTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        gfxPipeTv.setTextSize(11f);
-        gfxPipeTv.setVisibility(View.GONE);
-
-        Button btnApplyGfx = makeDialogBtn("套用圖形設定", UiKit.COLOR_BLUE, Color.WHITE);
+        Button btnApplyGfx = makeDialogBtn("套用圖形設定", UiTheme.COLOR_ACCENT, Color.WHITE);
         btnApplyGfx.setOnClickListener(v -> {
-            int checkedId = gfxGroup.getCheckedRadioButtonId();
-            final String mode;
-            if (checkedId == rbNative.getId()) mode = AppVulkanHelper.MODE_NATIVE;
-            else if (checkedId == rbAngle.getId()) mode = AppVulkanHelper.MODE_ANGLE;
-            else mode = AppVulkanHelper.MODE_DEFAULT;
-            final boolean stopNow = cbGfxRestart.isChecked();
-
-            Runnable doApply = () -> mExecutor.execute(() -> {
-                AppVulkanHelper.OpResult res = AppVulkanHelper.setAppAngleMode(entry.pkg, mode, stopNow);
+            int cid = gfxGroup.getCheckedRadioButtonId();
+            final String mode = cid == rbNative.getId()
+                    ? AppVulkanHelper.MODE_NATIVE
+                    : (cid == rbAngle.getId() ? AppVulkanHelper.MODE_ANGLE : AppVulkanHelper.MODE_DEFAULT);
+            Runnable runApply = () -> mExecutor.execute(() -> {
+                AppVulkanHelper.OpResult res = AppVulkanHelper.setAppAngleMode(entry.pkg, mode, true);
                 mMain.post(() -> {
                     if (!isUiAlive()) return;
+                    if (res.ok) {
+                        if (AppVulkanHelper.MODE_DEFAULT.equals(mode)) mAngleModes.remove(entry.pkg);
+                        else mAngleModes.put(entry.pkg, mode);
+                    }
                     Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
                 });
             });
-
             if (AppVulkanHelper.MODE_ANGLE.equals(mode) && !gfxProbe.angleDetected) {
                 new AlertDialog.Builder(this)
                         .setTitle("未偵測到 ANGLE 支援")
-                        .setMessage("目前底包未偵測到 ANGLE 套件、程式庫或支援旗標。強制設為 angle 可能無效、回退或造成 App 閃退，仍要繼續嗎？")
-                        .setPositiveButton("仍要套用", (d2, w2) -> doApply.run())
+                        .setMessage("強制設為 angle 可能無效或閃退，確定繼續？")
+                        .setPositiveButton("仍要套用", (d2, w2) -> runApply.run())
                         .setNegativeButton("取消", null)
                         .show();
             } else {
-                doApply.run();
+                runApply.run();
             }
         });
-        body.addView(btnApplyGfx);
+        sec4.addView(btnApplyGfx);
 
-        Button btnResetGfx = makeDialogBtn("恢復跟隨系統（圖形）", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_TEXT_PRIMARY);
-        btnResetGfx.setOnClickListener(v -> {
-            final boolean stopNow = cbGfxRestart.isChecked();
-            mExecutor.execute(() -> {
-                AppVulkanHelper.OpResult res = AppVulkanHelper.setAppAngleMode(entry.pkg, AppVulkanHelper.MODE_DEFAULT, stopNow);
-                mMain.post(() -> {
-                    if (!isUiAlive()) return;
-                    if (res.ok) rbDefault.setChecked(true);
-                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
-                });
-            });
-        });
-        body.addView(btnResetGfx);
-
-        Button btnInspectGfx = makeDialogBtn("檢查圖形管線（手動）", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
+        TextView pipeTv = new TextView(this);
+        pipeTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        pipeTv.setTextSize(11f);
+        pipeTv.setVisibility(View.GONE);
+        Button btnInspectGfx = makeDialogBtn("檢查圖形管線（手動）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_ACCENT);
         btnInspectGfx.setOnClickListener(v -> {
-            gfxPipeTv.setVisibility(View.VISIBLE);
-            gfxPipeTv.setText("正在讀取 dumpsys gfxinfo...");
+            pipeTv.setVisibility(View.VISIBLE);
+            pipeTv.setText("正在讀取 dumpsys gfxinfo...");
             mExecutor.execute(() -> {
                 String info = AppVulkanHelper.inspectAppGfxPipeline(entry.pkg);
                 mMain.post(() -> {
                     if (!isUiAlive()) return;
-                    gfxPipeTv.setText(info);
+                    pipeTv.setText(info);
                 });
             });
         });
-        body.addView(btnInspectGfx);
-        body.addView(gfxPipeTv);
+        sec4.addView(btnInspectGfx);
+        sec4.addView(pipeTv);
 
-        TextView gfxNoteTv = new TextView(this);
-        gfxNoteTv.setText("註：ANGLE 係將 OpenGL ES 轉譯為 Vulkan，與遊戲內建的原生 Vulkan 選項不同；若遊戲本身提供 Vulkan 設定，建議優先用遊戲內建。少數遊戲使用 ANGLE 可能破圖或閃退，隨時切回跟隨系統即可。");
-        gfxNoteTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        gfxNoteTv.setTextSize(11f);
-        gfxNoteTv.setPadding(0, UiKit.dp(this, 6), 0, 0);
-        body.addView(gfxNoteTv);
-
-        body.addView(UiKit.makeDivider(this));
-        Button spoofBtn = makeDialogBtn("開啟機型模擬管理 (SpoofManager)", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
+        Button spoofBtn = makeDialogBtn("開啟機型模擬管理", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_ACCENT);
         spoofBtn.setOnClickListener(v -> startActivity(new Intent(this, SpoofManagerActivity.class)));
         body.addView(spoofBtn);
 
-        Button compileBtn = makeDialogBtn("立即編譯 ART (speed-profile -f)", UiKit.COLOR_GREEN, Color.WHITE);
+        Button compileBtn = makeDialogBtn("立即編譯 ART (speed-profile -f)", UiTheme.COLOR_GREEN, Color.WHITE);
         compileBtn.setOnClickListener(v -> {
             Toast.makeText(this, "正在背景編譯 " + entry.pkg + "...", Toast.LENGTH_SHORT).show();
             mExecutor.execute(() -> {
                 SuExecutor.Result r = SuExecutor.execRoot(
-                        "pm compile -m speed-profile -f " + SuExecutor.shellQuote(entry.pkg),
-                        60_000L
+                        "pm compile -m speed-profile -f " + SuExecutor.shellQuote(entry.pkg), 60_000L
                 );
                 mMain.post(() -> {
                     if (!isUiAlive()) return;
-                    Toast.makeText(
-                            this,
-                            r.ok ? ("編譯完成：" + entry.label) : ("編譯失敗：" + r.stderr),
-                            Toast.LENGTH_LONG
-                    ).show();
+                    Toast.makeText(this, r.ok ? ("編譯完成：" + entry.label) : ("編譯失敗：" + r.stderr), Toast.LENGTH_LONG).show();
                 });
             });
         });
@@ -692,22 +687,19 @@ public class AppRulesActivity extends Activity {
                 .setPositiveButton("儲存規則", (d, w) -> mExecutor.execute(() -> {
                     boolean nextHide = swHide.isChecked();
                     boolean nextCallerHide = swCallerHide.isChecked();
+                    boolean nextKb = swKb.isChecked();
                     boolean nextSs = swSs.isChecked();
                     boolean nextGame = swGame.isChecked();
+                    boolean nextFw = swFw.isChecked();
                     SceneRulesHelper.SceneRule nextScene = new SceneRulesHelper.SceneRule(
-                            swSc120.isChecked(),
-                            swScPerf.isChecked(),
-                            swScBypass.isChecked(),
-                            swScCreative.isChecked()
+                            swSc120.isChecked(), swScPerf.isChecked(), swScBypass.isChecked(), swScCreative.isChecked()
                     );
 
                     HiddenAppsHelper.HideConfig hc = HiddenAppsHelper.readConfig(this);
                     if (nextHide) hc.hiddenPkgs.add(entry.pkg);
                     else hc.hiddenPkgs.remove(entry.pkg);
                     if (nextCallerHide) {
-                        java.util.Set<String> t = hc.callerRules.computeIfAbsent(
-                                entry.pkg, k -> new java.util.LinkedHashSet<>()
-                        );
+                        Set<String> t = hc.callerRules.computeIfAbsent(entry.pkg, k -> new LinkedHashSet<>());
                         for (String rp : HiddenAppsHelper.DEFAULT_ROOT_TOOL_PKGS) {
                             if (!rp.equals(entry.pkg)) t.add(rp);
                         }
@@ -715,6 +707,11 @@ public class AppRulesActivity extends Activity {
                         hc.callerRules.remove(entry.pkg);
                     }
                     HiddenAppsHelper.saveConfig(this, hc);
+
+                    Set<String> kb = new LinkedHashSet<>(IntegrityHelper.readTargetPackages());
+                    if (nextKb) kb.add(entry.pkg);
+                    else kb.remove(entry.pkg);
+                    IntegrityHelper.writeTargetPackages(kb);
 
                     Set<String> ss = NezhaProps.readScreenshotPackageList();
                     if (nextSs) ss.add(entry.pkg);
@@ -729,8 +726,19 @@ public class AppRulesActivity extends Activity {
 
                     SceneRulesHelper.setRuleForPackage(this, entry.pkg, nextScene);
 
+                    if (!AppFirewallHelper.isProtectedPackage(entry.pkg)) {
+                        AppFirewallHelper.setPackageBlocked(this, entry.pkg, nextFw);
+                    }
+
                     mMain.post(() -> {
                         if (!isUiAlive()) return;
+                        if (nextHide || nextCallerHide) mHiddenPkgs.add(entry.pkg);
+                        else mHiddenPkgs.remove(entry.pkg);
+                        if (nextGame) mGamePkgs.add(entry.pkg);
+                        else mGamePkgs.remove(entry.pkg);
+                        if (nextFw && !AppFirewallHelper.isProtectedPackage(entry.pkg)) mBlockedPkgs.add(entry.pkg);
+                        else mBlockedPkgs.remove(entry.pkg);
+                        renderFilteredList();
                         Toast.makeText(this, "已儲存 " + entry.label + " 的整合規則", Toast.LENGTH_SHORT).show();
                     });
                 }))

@@ -19,8 +19,10 @@ import java.util.regex.Pattern;
  */
 public final class AppLocaleHelper {
 
-    public static final int MAX_PKG_LENGTH = 255;
+    public static final int MAX_PKG_LENGTH = 128;
+    public static final int MIN_PKG_LENGTH = 3;
     public static final int MAX_LOCALE_TAG_LENGTH = 128;
+    public static final int MAX_LOCALE_SEGMENTS = 4;
 
     private static final Pattern PKG_PATTERN =
             Pattern.compile("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$");
@@ -70,7 +72,7 @@ public final class AppLocaleHelper {
      * Strict Android package name validator (shared by AppVulkanHelper and ConfigBackupHelper).
      */
     public static boolean isValidPackageName(String pkg) {
-        if (pkg == null || pkg.isEmpty() || pkg.length() > MAX_PKG_LENGTH) {
+        if (pkg == null || pkg.length() < MIN_PKG_LENGTH || pkg.length() > MAX_PKG_LENGTH) {
             return false;
         }
         return PKG_PATTERN.matcher(pkg).matches();
@@ -78,7 +80,7 @@ public final class AppLocaleHelper {
 
     /**
      * Strict BCP-47 locale tag validator.
-     * Allows empty string "" (reset to system default) or comma-separated valid BCP-47 tags.
+     * Allows empty string "" (reset to system default) or up to 4 comma-separated valid BCP-47 tags.
      * Rejects whitespace, semicolons, quotes, pipes, backticks, path traversal, etc.
      */
     public static boolean isValidLocaleTag(String tag) {
@@ -92,6 +94,9 @@ public final class AppLocaleHelper {
             return false;
         }
         String[] parts = tag.split(",", -1);
+        if (parts.length > MAX_LOCALE_SEGMENTS) {
+            return false;
+        }
         for (String part : parts) {
             if (part.isEmpty() || !LOCALE_SEGMENT_PATTERN.matcher(part).matches()) {
                 return false;

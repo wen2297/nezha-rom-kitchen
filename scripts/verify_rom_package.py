@@ -22,6 +22,7 @@ any phone is connected, checking:
 from __future__ import annotations
 
 import argparse
+import gzip
 import hashlib
 import json
 import re
@@ -31,6 +32,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -43,6 +45,202 @@ import patch_framework as pf  # noqa: E402
 import selinux_merge as sm  # noqa: E402
 
 NEZHA_MAX_SUPER_BYTES = 15300820992  # 0x390000000 (14.25 GiB)
+SUPER_LOW_MARGIN_BYTES = 50 * 1024 * 1024  # 50 MiB
+_KMI_VER_RE = re.compile(rb"(\d+\.\d+\.\d+-(?:android\d+|gki)[^\x00\s\"';,)]{0,32})")
+_KMI_PAIR_RE = re.compile(rb"(android\d+-\d+\.\d+)")
+_IKCONFIG_START = b"IKCFG_ST"
+_IKCONFIG_END = b"IKCFG_ED"
+_REQUIRED_IKCONFIG_FLAGS = (
+    "CONFIG_EROFS_FS=y",
+    "CONFIG_EROFS_FS_ZIP=y",
+    "CONFIG_EROFS_FS_ZIP_LZ4HC=y",
+)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as rf:
+        for chunk in iter(lambda: rf.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _read_boot_header_version(path: Path) -> Optional[int]:
+    if not path.is_file():
+        return None
+    with path.open("rb") as rf:
+        hdr = rf.read(48)
+    if len(hdr) < 44 or hdr[:8] != b"ANDROID!":
+        return None
+    return struct.unpack_from("<I", hdr, 40)[0]
+
+
+def _extract_kmi_from_blob(data: bytes) -> Optional[str]:
+    """Best-effort extract GKI KMI token (e.g. 'android16-6.12') from raw/gzipped kernel or module bytes."""
+    candidates = [data]
+    gz_idx = data.find(b"\x1f\x8b\x08")
+    if gz_idx >= 0:
+        try:
+            candidates.append(gzip.decompress(data[gz_idx:]))
+        except Exception:
+            pass
+    for blob in candidates:
+        m = _KMI_PAIR_RE.search(blob)
+        if m:
+            return m.group(1).decode("ascii", errors="ignore")
+        mv = _KMI_VER_RE.search(blob)
+        if mv:
+            txt = mv.group(1).decode("ascii", errors="ignore")
+            mp = re.match(r"(\d+\.\d+)\.\d+-(android\d+)", txt)
+            if mp:
+                return f"{mp.group(2)}-{mp.group(1)}"
+            return txt
+    return None
+
+
+def _extract_ikconfig_text(boot_bytes: bytes) -> Optional[str]:
+    """Best-effort extract kernel IKCONFIG text from raw or gzip-compressed boot image payload."""
+    blobs = [boot_bytes]
+    gz_idx = boot_bytes.find(b"\x1f\x8b\x08")
+    if gz_idx >= 0:
+        try:
+            blobs.append(gzip.decompress(boot_bytes[gz_idx:]))
+        except Exception:
+            pass
+    for blob in blobs:
+        st = blob.find(_IKCONFIG_START)
+        if st >= 0:
+            ed = blob.find(_IKCONFIG_END, st + len(_IKCONFIG_START))
+            if ed > st:
+                payload = blob[st + len(_IKCONFIG_START):ed]
+                for mode in ("gz", "zlib", "raw"):
+                    try:
+                        if mode == "gz":
+                            return gzip.decompress(payload).decode("utf-8", errors="ignore")
+                        if mode == "zlib":
+                            return zlib.decompress(payload).decode("utf-8", errors="ignore")
+                        txt = payload.decode("utf-8", errors="ignore")
+                        if "CONFIG_" in txt:
+                            return txt
+                    except Exception:
+                        continue
+    return None
+
+
+def _is_custom_gki_mode(release_dir: Path, images_dir: Path) -> bool:
+    if (images_dir / "boot_stock.img").is_file():
+        return True
+    info_file = release_dir / "BUILD_INFO.txt"
+    if info_file.is_file():
+        txt = info_file.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"^Kernel Mode\s*:\s*Custom GKI\b", txt, re.MULTILINE | re.IGNORECASE):
+            return True
+    return False
+
+
+def verify_custom_gki_kernel(
+    release_dir: Path,
+    images_dir: Path,
+    report: "CheckReport",
+    dlkm_kmi: Optional[str] = None,
+) -> None:
+    """Enforce Pure GKI custom kernel invariants when boot_stock.img or Custom GKI mode is active."""
+    if not _is_custom_gki_mode(release_dir, images_dir):
+        return
+
+    boot_img = images_dir / "boot.img"
+    boot_stock = images_dir / "boot_stock.img"
+    init_boot = images_dir / "init_boot.img"
+    init_stock = images_dir / "init_boot_stock.img"
+
+    # 1. init_boot.img must be 100% identical to init_boot_stock.img (avoid double-KSU)
+    if init_boot.is_file() and init_stock.is_file():
+        h_ib = _sha256_file(init_boot)
+        h_ibs = _sha256_file(init_stock)
+        if h_ib != h_ibs:
+            report.fail(
+                "純 GKI 防雙重 KSU 檢查 (init_boot == init_boot_stock)",
+                f"SHA256 不一致！init_boot={h_ib[:12]}... != init_boot_stock={h_ibs[:12]}...",
+            )
+        else:
+            report.ok(
+                "純 GKI 防雙重 KSU 檢查 (init_boot == init_boot_stock)",
+                f"100% 一致 ({h_ib[:12]}...)",
+            )
+    else:
+        report.warn(
+            "純 GKI 防雙重 KSU 檢查",
+            "缺少 init_boot.img 或 init_boot_stock.img，無法完成位元組比對",
+        )
+
+    # 2. ANDROID! magic + boot header version match (offset 40..44 uint32 LE)
+    if boot_img.is_file() and boot_stock.is_file():
+        v_new = _read_boot_header_version(boot_img)
+        v_stk = _read_boot_header_version(boot_stock)
+        if v_new is None or v_stk is None:
+            report.fail(
+                "純 GKI boot.img 標頭版本檢查",
+                f"無法解析 ANDROID! 標頭版本（boot={v_new}, boot_stock={v_stk}）",
+            )
+        elif v_new != v_stk:
+            report.fail(
+                "純 GKI boot.img 標頭版本檢查",
+                f"Header version 不一致！boot.img=v{v_new} != boot_stock.img=v{v_stk}",
+            )
+        else:
+            report.ok(
+                "純 GKI boot.img 標頭版本檢查",
+                f"ANDROID! Header version 一致 (v{v_new})",
+            )
+    else:
+        report.fail(
+            "純 GKI boot.img 標頭版本檢查",
+            "純 GKI 模式缺少 boot.img 或 boot_stock.img",
+        )
+        return
+
+    # 3. Best-effort KMI vermagic check
+    boot_bytes = boot_img.read_bytes()
+    boot_kmi = _extract_kmi_from_blob(boot_bytes)
+    if dlkm_kmi is None and boot_stock.is_file():
+        dlkm_kmi = _extract_kmi_from_blob(boot_stock.read_bytes())
+
+    if boot_kmi and dlkm_kmi:
+        if boot_kmi != dlkm_kmi:
+            report.fail(
+                "純 GKI KMI (vermagic) 相容性檢查",
+                f"明確不符！boot.img={boot_kmi} != dlkm/stock={dlkm_kmi}",
+            )
+        else:
+            report.ok(
+                "純 GKI KMI (vermagic) 相容性檢查",
+                f"完全吻合 ({boot_kmi})",
+            )
+    else:
+        report.warn(
+            "純 GKI KMI (vermagic) 相容性檢查",
+            f"無法完整解析 KMI（boot={boot_kmi or '?'}, dlkm/stock={dlkm_kmi or '?'}），請自行確認核心版本",
+        )
+
+    # 4. Best-effort IKCONFIG EROFS LZ4HC check
+    ikcfg = _extract_ikconfig_text(boot_bytes)
+    if ikcfg is None:
+        report.warn(
+            "純 GKI IKCONFIG EROFS 檢查",
+            "boot.img 內未解析出 IKCONFIG（可能核心未開啟 CONFIG_IKCONFIG 或使用外部壓縮），請自行確認支援 EROFS LZ4HC",
+        )
+    else:
+        missing = [flag for flag in _REQUIRED_IKCONFIG_FLAGS if flag not in ikcfg]
+        if missing:
+            report.fail(
+                "純 GKI IKCONFIG EROFS 檢查",
+                f"缺少必要核心選項：{', '.join(missing)}",
+            )
+        else:
+            report.ok(
+                "純 GKI IKCONFIG EROFS 檢查",
+                "已確認內建 CONFIG_EROFS_FS=y、CONFIG_EROFS_FS_ZIP=y、CONFIG_EROFS_FS_ZIP_LZ4HC=y",
+            )
 
 
 class CheckReport:
@@ -453,6 +651,50 @@ def inspect_super_and_erofs(
             return
         report.ok("動態分區表解包 (lpunpack)", f"成功解出非空槽位分區: {', '.join(unpacked_a)}")
 
+        # Per-partition sizes & remaining super capacity margin check (< 50 MiB -> WARN)
+        part_sizes = []
+        used_bytes = 0
+        for p_name in unpacked_a:
+            p_sz = (parts_dir / p_name).stat().st_size
+            used_bytes += p_sz
+            part_sizes.append(f"{p_name}={p_sz / (1024**2):.1f} MiB")
+        remain_bytes = max_super_bytes - used_bytes
+        margin_detail = (
+            f"{', '.join(part_sizes)}；總計 {used_bytes / (1024**2):.1f} MiB / "
+            f"上限 {max_super_bytes / (1024**2):.1f} MiB，剩餘 {remain_bytes / (1024**2):.1f} MiB"
+        )
+        if remain_bytes < SUPER_LOW_MARGIN_BYTES:
+            report.warn("super.img 各子分區大小與剩餘空間", margin_detail + "（餘裕 < 50 MiB，建議留意後續膨脹空間）")
+        else:
+            report.ok("super.img 各子分區大小與剩餘空間", margin_detail)
+
+        # Best-effort extract KMI from vendor_dlkm_a.img / system_dlkm_a.img for pure GKI verification
+        dlkm_kmi: Optional[str] = None
+        if _is_custom_gki_mode(images_dir.parent, images_dir) and (extract_erofs is not None or fsck_erofs is not None):
+            dlkm_ext = tmp_dir / "dlkm_kmi"
+            dlkm_ext.mkdir(parents=True, exist_ok=True)
+            for dlkm_name in ("vendor_dlkm_a.img", "system_dlkm_a.img"):
+                dlkm_img = parts_dir / dlkm_name
+                if not dlkm_img.is_file() or dlkm_img.stat().st_size == 0:
+                    continue
+                if extract_erofs is not None:
+                    subprocess.run([str(extract_erofs), "-i", str(dlkm_img), "-x", "-o", str(dlkm_ext), "-T", "2"], capture_output=True)
+                elif fsck_erofs is not None:
+                    d_out = dlkm_ext / dlkm_img.stem
+                    d_out.mkdir(parents=True, exist_ok=True)
+                    subprocess.run([str(fsck_erofs), f"--extract={d_out}", "--overwrite", str(dlkm_img)], capture_output=True)
+                for ko_path in sorted(dlkm_ext.rglob("*.ko"))[:8]:
+                    try:
+                        found_kmi = _extract_kmi_from_blob(ko_path.read_bytes())
+                        if found_kmi:
+                            dlkm_kmi = found_kmi
+                            break
+                    except Exception:
+                        continue
+                if dlkm_kmi:
+                    break
+            verify_custom_gki_kernel(images_dir.parent, images_dir, report, dlkm_kmi=dlkm_kmi)
+
         # Run fsck.erofs on modifiable partitions
         if fsck_erofs is not None:
             bad_erofs = []
@@ -552,7 +794,10 @@ def inspect_super_and_erofs(
                         else:
                             report.warn(f"{jar_name} NezhaHooks 檢查", "未偵測到 NezhaHooks（可能使用了 --no-framework-patch）")
                     else:
-                        hook_note = " + NezhaHooks 已注入" if found_hooks else ""
+                        if jar_name == "services.jar" and not found_hooks:
+                            hook_note = "（透過 framework.jar 共用 NezhaHooks (hooks_dex=none)）"
+                        else:
+                            hook_note = " + NezhaHooks 已注入" if found_hooks else ""
                         report.ok(
                             f"{jar_name} ART DEX 標頭驗證",
                             f"{len(dex_list)} 顆 DEX 標頭尺寸與校驗全數合法{hook_note}",
@@ -705,12 +950,12 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
         passport_path.unlink(missing_ok=True)
         return report
 
-    # 1. Binary image headers & strict 10-file high-level allowlist gate
+    # 1. Binary image headers & strict 11-file high-level allowlist gate
     try:
         checks = sm.verify_release_images(images_dir, max_super_bytes=max_super_bytes)
-        report.ok("核心映像標頭與 10 檔高層白名單閘門", ", ".join(checks))
+        report.ok("核心映像標頭與 11 檔高層白名單閘門", ", ".join(checks))
     except Exception as exc:
-        report.fail("核心映像標頭與 10 檔高層白名單閘門", str(exc))
+        report.fail("核心映像標頭與 11 檔高層白名單閘門", str(exc))
         passport_path.unlink(missing_ok=True)
         return report
 
@@ -741,6 +986,12 @@ def run_verification(release_dir: Path, tools_dir: Path, max_super_bytes: int = 
         framework_skipped=fw_skipped,
         sha256_ok=sha256_ok,
     )
+
+    # 5b. Pure GKI check fallback if super.img inspection did not already invoke it
+    if _is_custom_gki_mode(release_dir, images_dir) and not any(
+        "純 GKI " in it[1] for it in report.items
+    ):
+        verify_custom_gki_kernel(release_dir, images_dir, report)
 
     # 6. Framework Hook hit/skip transparency report (if generated)
     fw_report_file = release_dir / "framework_patch_report.txt"

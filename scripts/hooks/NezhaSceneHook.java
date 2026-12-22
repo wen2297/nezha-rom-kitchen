@@ -12,6 +12,7 @@ import android.provider.Settings;
 import org.json.JSONObject;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
@@ -293,6 +294,27 @@ public final class NezhaSceneHook {
         }
     }
 
+    private static final Set<String> TRANSIENT_OVERLAY_PKGS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "com.android.systemui",
+            "com.miui.securitycenter",
+            "com.google.android.permissioncontroller",
+            "com.android.permissioncontroller",
+            "com.android.packageinstaller",
+            "com.google.android.packageinstaller",
+            "com.miui.global.packageinstaller",
+            "com.google.android.inputmethod.latin",
+            "com.baidu.input_mi",
+            "com.sohu.inputmethod.sogou.xiaomi",
+            "com.iflytek.inputmethod.miui"
+    )));
+
+    public static boolean isTransientOverlayPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) {
+            return false;
+        }
+        return TRANSIENT_OVERLAY_PKGS.contains(pkg) || pkg.contains("inputmethod");
+    }
+
     /**
      * Deterministic transition evaluator (unit-testable on desktop JVM).
      */
@@ -309,8 +331,13 @@ public final class NezhaSceneHook {
         if (newPkg.equals(prev)) {
             return false;
         }
-        final boolean newTracked = snap.trackedPkgs.contains(newPkg);
         final boolean prevTracked = !prev.isEmpty() && snap.trackedPkgs.contains(prev);
+        // Pulling notification shade, permission dialog, SecurityCenter toast, or IME
+        // while inside a tracked game/camera must NOT exit the scene or overwrite sLastPkg.
+        if (prevTracked && isTransientOverlayPackage(newPkg)) {
+            return false;
+        }
+        final boolean newTracked = snap.trackedPkgs.contains(newPkg);
 
         sLastPkg = newPkg;
 

@@ -281,9 +281,31 @@ public final class ArtOptimizerHelper {
         return new CoreArtStatus(pkg, label, filter, reason, source);
     }
 
+    public static String resolveHomeLauncherPackage() {
+        SuExecutor.Result res = SuExecutor.execRoot("cmd role get-role-holders android.app.role.HOME 2>/dev/null");
+        if (res.ok && res.stdout != null) {
+            String tok = res.stdout.trim().split("\\s+")[0];
+            if (isSafePackageName(tok) && tok.contains(".")) {
+                return tok;
+            }
+        }
+        return "com.miui.home";
+    }
+
+    private static boolean hasCompiledOdexArtifact(String pkg) {
+        if (!isSafePackageName(pkg)) return false;
+        String q = SuExecutor.shellQuote(pkg);
+        SuExecutor.Result res = SuExecutor.execRoot(
+                "p=$(pm path " + q + " 2>/dev/null | head -n 1 | sed 's/^package://'); "
+                        + "[ -n \"$p\" ] && d=$(dirname \"$p\") && ls -la \"$d\"/oat/*/*.odex /data/dalvik-cache/arm64/*$(basename \"$d\")*.dex 2>/dev/null | head -n 1"
+        );
+        return res.ok && res.stdout != null && !res.stdout.trim().isEmpty();
+    }
+
     /**
      * One-click Post-Flash ART Quick Optimization (user-triggered):
-     *   1. Compile core UI: com.miui.home (speed), com.android.systemui (speed), com.android.settings (speed-profile)
+     *   1. Compile core UI with `--full`: dynamic HOME launcher (speed), com.android.systemui (speed),
+     *      com.android.settings (speed)
      *   2. Whole-system incremental bg-dexopt: `pm art dexopt-packages -r bg-dexopt`
      *      (auto-fallback to `cmd package bg-dexopt-job` if exit code != 0)
      *   3. Stale artifact cleanup: `pm art cleanup` (fault-tolerant)
@@ -292,17 +314,18 @@ public final class ArtOptimizerHelper {
         if (ctrl == null) ctrl = new ArtTaskController();
         ctrl.reset();
 
+        String homePkg = resolveHomeLauncherPackage();
         Map<String, String> coreTargets = new LinkedHashMap<>();
-        coreTargets.put("com.miui.home", MODE_SPEED);
+        coreTargets.put(homePkg, MODE_SPEED);
         coreTargets.put("com.android.systemui", MODE_SPEED);
-        coreTargets.put("com.android.settings", MODE_SPEED_PROFILE);
+        coreTargets.put("com.android.settings", MODE_SPEED);
 
-        notifyStep(listener, "步驟 1/3：預編譯核心介面（桌面 / SystemUI / 設定）");
+        notifyStep(listener, "步驟 1/3：預編譯核心介面（桌面 / SystemUI / 設定，啟用 --full）");
         for (Map.Entry<String, String> entry : coreTargets.entrySet()) {
             if (ctrl.isCancelled()) {
                 return new OptimizeResult(false, true, "使用者已中止執行");
             }
-            String cmd = "pm compile -m " + entry.getValue() + " -f " + entry.getKey();
+            String cmd = "pm compile -m " + entry.getValue() + " -f --full " + SuExecutor.shellQuote(entry.getKey());
             notifyLog(listener, "$ " + cmd);
             int rc = runLongRootCommand(cmd, ctrl, listener, 10);
             if (ctrl.isCancelled()) {
@@ -311,7 +334,8 @@ public final class ArtOptimizerHelper {
             if (rc != 0) {
                 notifyLog(listener, "[WARN] " + entry.getKey() + " 預編譯回傳退出碼 " + rc + "，繼續下一步...");
             } else {
-                notifyLog(listener, "[OK] " + entry.getKey() + " -> " + entry.getValue());
+                boolean odexOk = hasCompiledOdexArtifact(entry.getKey());
+                notifyLog(listener, "[OK] " + entry.getKey() + " -> " + entry.getValue() + (odexOk ? " (.odex 已確認)" : ""));
             }
         }
 

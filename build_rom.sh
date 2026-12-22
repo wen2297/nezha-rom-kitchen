@@ -49,6 +49,8 @@ SKIP_ART_TWEAKS=0
 SKIP_KSU=0
 SKIP_APP=0
 SKIP_VENDOR_BOOT=0
+CUSTOM_BOOT=""
+SKIP_CUSTOM_BOOT=0
 FAST_BUILD=0
 REUSE_EXTRACTED=0
 KEEP_WORK=0
@@ -81,9 +83,11 @@ Options:
   -o, --output <dir>        Output release directory (default: ./out/nezha_<timestamp>)
   -w, --work-dir <dir>      Working directory for partition images (default: ./work/nezha_<timestamp>)
   --extract-dir <dir>       POSIX working directory for extracted EROFS trees (default: <work-dir>/extracted)
-  -r, --region <mode>       Debloat region list: auto | cn | global (default: auto)
+  -r, --region <mode>       Debloat region list: auto | cn | global | tw_global (default: auto)
   --kmi <kmi>               Override KernelSU GKI KMI (default: auto-detect / android16-6.12)
   --lkm <path.ko>           Optional local kernelsu.ko for offline KSU patching
+  --custom-boot <path>      Pure GKI custom boot.img (backs up boot_stock.img, skips LKM patch on init_boot)
+  --skip-custom-boot        Force LKM mode even if extras/kernel/boot.img exists
   --erofs-comp <alg>        mkfs.erofs compression (default: lz4hc,9)
   --fast-build              Use fast `lz4` EROFS compression instead of `lz4hc,9` for quick test builds
   --reuse-extracted         Reuse existing --work-dir / --extract-dir without re-unpacking the stock ROM
@@ -116,6 +120,8 @@ while [[ $# -gt 0 ]]; do
         -r|--region)          REGION="$2"; shift 2 ;;
         --kmi)                KMI="$2"; shift 2 ;;
         --lkm)                LKM_KO="$2"; shift 2 ;;
+        --custom-boot)        CUSTOM_BOOT="$2"; shift 2 ;;
+        --skip-custom-boot)   SKIP_CUSTOM_BOOT=1; shift ;;
         --erofs-comp)         EROFS_COMP="$2"; shift 2 ;;
         --fast-build)         FAST_BUILD=1; EROFS_COMP="lz4"; shift ;;
         --reuse-extracted)    REUSE_EXTRACTED=1; KEEP_WORK=1; shift ;;
@@ -150,9 +156,26 @@ if [[ ! -e "${INPUT_ROM}" ]]; then
 fi
 
 case "${REGION}" in
-    auto|cn|global) ;;
-    *) log_err "Invalid --region '${REGION}'. Must be auto, cn, or global."; exit 1 ;;
+    auto|cn|global|tw_global) ;;
+    *) log_err "Invalid --region '${REGION}'. Must be auto, cn, global, or tw_global."; exit 1 ;;
 esac
+
+# Auto-detect pure GKI custom kernel image if not explicitly specified or skipped
+CUSTOM_BOOT_MODE=0
+if [[ -n "${CUSTOM_BOOT}" && "${SKIP_CUSTOM_BOOT}" -eq 1 ]]; then
+    log_warn "Both --custom-boot and --skip-custom-boot supplied; honoring --skip-custom-boot (LKM mode)."
+    CUSTOM_BOOT=""
+elif [[ -n "${CUSTOM_BOOT}" ]]; then
+    if [[ ! -f "${CUSTOM_BOOT}" ]]; then
+        log_err "Custom GKI boot.img not found: ${CUSTOM_BOOT}"
+        exit 1
+    fi
+    CUSTOM_BOOT_MODE=1
+elif [[ "${SKIP_CUSTOM_BOOT}" -eq 0 && -f "${EXTRAS_DIR}/kernel/boot.img" ]]; then
+    CUSTOM_BOOT="${EXTRAS_DIR}/kernel/boot.img"
+    CUSTOM_BOOT_MODE=1
+    log_ok "Auto-detected custom GKI kernel image: ${CUSTOM_BOOT} (pure GKI mode enabled; pass --skip-custom-boot for LKM)."
+fi
 
 INPUT_EXT=""
 if [[ -d "${INPUT_ROM}" ]]; then
@@ -190,7 +213,11 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "Scene Auto Hook : $([[ ${SKIP_SCENE_HOOK} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "NezhaControl    : $([[ ${SKIP_APP} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "ART/USAP Tweaks : $([[ ${SKIP_ART_TWEAKS} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
-    log_info "KernelSU LKM    : $([[ ${SKIP_KSU} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    if [[ "${CUSTOM_BOOT_MODE}" -eq 1 ]]; then
+        log_info "Kernel Mode     : PURE GKI CUSTOM BOOT (${CUSTOM_BOOT}; skips patch_ksu.sh)"
+    else
+        log_info "KernelSU LKM    : $([[ ${SKIP_KSU} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    fi
     log_info "Vendor Boot AVB : $([[ ${SKIP_VENDOR_BOOT} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     exit 0
 fi
@@ -631,8 +658,14 @@ verify_extracted_device() {
 }
 verify_extracted_device
 
-# Auto-detect ROM region (CN vs Global) if --region auto
+# Auto-detect ROM region (CN vs Global vs TW Global) if --region auto
 detect_region() {
+    case "${ROM_BASENAME}" in
+        *tw_global*|*TWXM*)
+            echo "tw_global"
+            return 0
+            ;;
+    esac
     local prop_files=(
         "${EXTRACTED_DIR}/product/etc/build.prop"
         "${EXTRACTED_DIR}/system/system/build.prop"
@@ -640,6 +673,12 @@ detect_region() {
     )
     for pf in "${prop_files[@]}"; do
         [[ ! -f "${pf}" ]] && continue
+        if grep -qiE '^ro\.product\.mod_device=.*tw_global' "${pf}" || \
+           grep -qiE '^ro\.miui\.build\.region=tw\b' "${pf}" || \
+           grep -qiE '^ro\.(product\.|system\.)?build\.version\.incremental=.*TWXM' "${pf}"; then
+            echo "tw_global"
+            return 0
+        fi
         if grep -qiE '^ro\.product\.mod_device=.*_global' "${pf}" || \
            grep -qiE '^ro\.miui\.build\.region=(global|eea|tw|in|ru|id)' "${pf}"; then
             echo "global"
@@ -663,18 +702,36 @@ DEBLOAT_REPORT="${WORK_DIR}/meta/debloat_report.txt"
 : > "${DEBLOAT_REPORT}"
 
 if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
-    DEBLOAT_LIST="${CONFIG_DIR}/debloat_${REGION}.list"
+    BASE_REGION="${REGION}"
+    if [[ "${REGION}" == "tw_global" ]]; then
+        BASE_REGION="global"
+    fi
+    DEBLOAT_LIST="${CONFIG_DIR}/debloat_${BASE_REGION}.list"
     if [[ ! -f "${DEBLOAT_LIST}" ]]; then
         log_err "Debloat list not found: ${DEBLOAT_LIST}"
         exit 1
     fi
-    log_info "Step 3: Debloating using ${DEBLOAT_LIST} via $(basename "${AAPT2_BIN}")..."
+    log_info "Step 3: Debloating using ${DEBLOAT_LIST} (region=${REGION}) via $(basename "${AAPT2_BIN}")..."
 
     CUSTOM_DEBLOAT="${CONFIG_DIR}/debloat_custom.list"
     CUSTOM_KEEP="${CONFIG_DIR}/keep_custom.list"
     RESOLVE_ARGS=(--base "${DEBLOAT_LIST}")
-    [[ -f "${CUSTOM_DEBLOAT}" ]] && RESOLVE_ARGS+=(--custom-debloat "${CUSTOM_DEBLOAT}") && log_info "  + Merging custom debloat list: ${CUSTOM_DEBLOAT}"
-    [[ -f "${CUSTOM_KEEP}" ]] && RESOLVE_ARGS+=(--custom-keep "${CUSTOM_KEEP}") && log_info "  - Protecting custom keep whitelist: ${CUSTOM_KEEP}"
+
+    if [[ "${REGION}" == "tw_global" ]]; then
+        MERGED_DEL="${WORK_DIR}/meta/tw_merged_debloat.list"
+        MERGED_KEEP="${WORK_DIR}/meta/tw_merged_keep.list"
+        : > "${MERGED_DEL}"
+        : > "${MERGED_KEEP}"
+        [[ -f "${CONFIG_DIR}/debloat_tw_extra.list" ]] && cat "${CONFIG_DIR}/debloat_tw_extra.list" >> "${MERGED_DEL}" && printf '\n' >> "${MERGED_DEL}"
+        [[ -f "${CUSTOM_DEBLOAT}" ]] && cat "${CUSTOM_DEBLOAT}" >> "${MERGED_DEL}" && printf '\n' >> "${MERGED_DEL}"
+        [[ -f "${CONFIG_DIR}/keep_tw.list" ]] && cat "${CONFIG_DIR}/keep_tw.list" >> "${MERGED_KEEP}" && printf '\n' >> "${MERGED_KEEP}"
+        [[ -f "${CUSTOM_KEEP}" ]] && cat "${CUSTOM_KEEP}" >> "${MERGED_KEEP}" && printf '\n' >> "${MERGED_KEEP}"
+        RESOLVE_ARGS+=(--custom-debloat "${MERGED_DEL}" --custom-keep "${MERGED_KEEP}")
+        log_info "  + Applied TW profile: keep_tw.list + debloat_tw_extra.list (base: global)"
+    else
+        [[ -f "${CUSTOM_DEBLOAT}" ]] && RESOLVE_ARGS+=(--custom-debloat "${CUSTOM_DEBLOAT}") && log_info "  + Merging custom debloat list: ${CUSTOM_DEBLOAT}"
+        [[ -f "${CUSTOM_KEEP}" ]] && RESOLVE_ARGS+=(--custom-keep "${CUSTOM_KEEP}") && log_info "  - Protecting custom keep whitelist: ${CUSTOM_KEEP}"
+    fi
 
     RESOLVED_DEBLOAT_FILE="${WORK_DIR}/meta/resolved_debloat.list"
     "${PYTHON3_BIN}" "${SCRIPTS_DIR}/selinux_merge.py" resolve-debloat "${RESOLVE_ARGS[@]}" > "${RESOLVED_DEBLOAT_FILE}"
@@ -832,7 +889,7 @@ if [[ -f "${TWEAKS_PROP}" ]]; then
     fi
 
     if [[ -n "${TARGET_PROP}" ]]; then
-        "${PYTHON3_BIN}" - "${TWEAKS_PROP}" "${TARGET_PROP}" "${SKIP_ART_TWEAKS}" "${NEZHA_CTRL_VCODE}" "${NEZHA_CTRL_VNAME}" << 'PYEOF'
+        "${PYTHON3_BIN}" - "${TWEAKS_PROP}" "${TARGET_PROP}" "${SKIP_ART_TWEAKS}" "${NEZHA_CTRL_VCODE}" "${NEZHA_CTRL_VNAME}" "${BUILD_TS}" << 'PYEOF'
 import sys
 from pathlib import Path
 
@@ -841,6 +898,7 @@ target_path = Path(sys.argv[2])
 skip_art = len(sys.argv) > 3 and sys.argv[3] == "1"
 ctrl_vcode = sys.argv[4].strip() if len(sys.argv) > 4 else ""
 ctrl_vname = sys.argv[5].strip() if len(sys.argv) > 5 else ""
+build_ts = sys.argv[6].strip() if len(sys.argv) > 6 else ""
 
 FORBIDDEN = (
     "ro.build.fingerprint",
@@ -897,6 +955,8 @@ if ctrl_vcode:
     tweaks["ro.nezha.control.version_code"] = ctrl_vcode
 if ctrl_vname:
     tweaks["ro.nezha.control.version_name"] = ctrl_vname
+if build_ts:
+    tweaks["ro.nezha.rom.build_ts"] = build_ts
 
 existing_lines = target_path.read_text(encoding="utf-8", errors="ignore").splitlines()
 updated_lines = []
@@ -960,9 +1020,25 @@ if [[ -d "${OVERLAY_ROOT}" ]]; then
 fi
 
 # ==============================================================================
-# Step 7: KernelSU (LKM) Patch on init_boot.img (Keep init_boot_stock.img)
+# Step 7: Kernel Mode (Pure GKI Custom boot.img OR KernelSU LKM on init_boot.img)
 # ==============================================================================
-if [[ "${SKIP_KSU}" -eq 0 ]]; then
+CUSTOM_BOOT_SHA256=""
+if [[ "${CUSTOM_BOOT_MODE}" -eq 1 ]]; then
+    log_info "Step 7: Pure GKI Custom Kernel mode active -> ${CUSTOM_BOOT}"
+    STOCK_BOOT="${OUT_DIR}/images/boot.img"
+    STOCK_INIT_BOOT="${OUT_DIR}/images/init_boot.img"
+    if [[ -f "${STOCK_BOOT}" && ! -f "${OUT_DIR}/images/boot_stock.img" ]]; then
+        cp -a "${STOCK_BOOT}" "${OUT_DIR}/images/boot_stock.img"
+        log_ok "  Backed up stock boot.img -> boot_stock.img"
+    fi
+    cp -a "${CUSTOM_BOOT}" "${OUT_DIR}/images/boot.img"
+    CUSTOM_BOOT_SHA256="$(sha256sum "${OUT_DIR}/images/boot.img" | awk '{print $1}')"
+    log_ok "  Installed custom GKI boot.img (sha256:${CUSTOM_BOOT_SHA256:0:12}...)"
+    if [[ -f "${STOCK_INIT_BOOT}" ]]; then
+        cp -a "${STOCK_INIT_BOOT}" "${OUT_DIR}/images/init_boot_stock.img"
+        log_ok "  Skipped patch_ksu.sh: init_boot.img == init_boot_stock.img (100% stock, avoids double-KSU)."
+    fi
+elif [[ "${SKIP_KSU}" -eq 0 ]]; then
     STOCK_INIT_BOOT="${OUT_DIR}/images/init_boot.img"
     STOCK_BOOT="${OUT_DIR}/images/boot.img"
     if [[ -f "${STOCK_INIT_BOOT}" ]]; then
@@ -1167,27 +1243,54 @@ chmod +x "${OUT_DIR}/install_ksu_modules.sh"
 [[ -f "${REPO_ROOT}/Check_ROM_Before_Flash.ps1" ]] && cp -a "${REPO_ROOT}/Check_ROM_Before_Flash.ps1" "${OUT_DIR}/Check_ROM_Before_Flash.ps1"
 [[ -f "${REPO_ROOT}/install_ksu_modules.bat" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.bat" "${OUT_DIR}/install_ksu_modules.bat"
 [[ -f "${REPO_ROOT}/install_ksu_modules.ps1" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.ps1" "${OUT_DIR}/install_ksu_modules.ps1"
-if [[ -f "${SCRIPTS_DIR}/ksu_boot/nezha_upgrade_cleaner.sh" ]]; then
-    mkdir -p "${OUT_DIR}/ksu_boot"
-    cp -a "${SCRIPTS_DIR}/ksu_boot/nezha_upgrade_cleaner.sh" "${OUT_DIR}/ksu_boot/nezha_upgrade_cleaner.sh"
-    chmod +x "${OUT_DIR}/ksu_boot/nezha_upgrade_cleaner.sh"
-fi
+mkdir -p "${OUT_DIR}/ksu_boot"
+for kb_script in nezha_upgrade_cleaner.sh nezha_firewall_boot.sh nezha_tw_tweaks_boot.sh; do
+    if [[ -f "${SCRIPTS_DIR}/ksu_boot/${kb_script}" ]]; then
+        cp -a "${SCRIPTS_DIR}/ksu_boot/${kb_script}" "${OUT_DIR}/ksu_boot/${kb_script}"
+        chmod +x "${OUT_DIR}/ksu_boot/${kb_script}"
+    fi
+done
 [[ -f "${DEBLOAT_REPORT}" ]] && cp -a "${DEBLOAT_REPORT}" "${OUT_DIR}/debloat_report.txt"
+
+REGION_INFO="${REGION}"
+if [[ "${REGION}" == "tw_global" ]]; then
+    REGION_INFO="tw_global (base: global; keep_tw.list + debloat_tw_extra.list applied)"
+fi
+
+if [[ "${CUSTOM_BOOT_MODE}" -eq 1 ]]; then
+    KERNEL_MODE_INFO="Custom GKI ($(basename "${CUSTOM_BOOT}"), sha256=${CUSTOM_BOOT_SHA256:-unknown}; boot_stock.img preserved; init_boot == init_boot_stock)"
+elif [[ "${SKIP_KSU}" -eq 0 ]]; then
+    KERNEL_MODE_INFO="LKM (KernelSU on init_boot.img; init_boot_stock.img preserved; WARNING: DO NOT mix with custom GKI boot.img)"
+else
+    KERNEL_MODE_INFO="Stock (no KernelSU patch)"
+fi
+
+APK_INFO="Skipped"
+if [[ "${SKIP_APP}" -eq 0 ]]; then
+    if [[ -f "${NEZHA_APK}" ]]; then
+        APK_BYTES="$(stat -c%s "${NEZHA_APK}" 2>/dev/null || echo 0)"
+        APK_INFO="Preinstalled (system app) - versionName=${NEZHA_CTRL_VNAME:-unknown}, versionCode=${NEZHA_CTRL_VCODE:-unknown}, bytes=${APK_BYTES}"
+    else
+        APK_INFO="Preinstalled (system app)"
+    fi
+fi
 
 cat > "${OUT_DIR}/BUILD_INFO.txt" << EOF
 Device           : Xiaomi 17 Ultra (nezha / SM8850)
 Edition          : Nezha ROM Kitchen - Plan B Custom Stock (HyperOS 3/4)
 Source ROM       : ${ROM_BASENAME}
 Base Version     : ${STOCK_BUILD_VER}
-Region Profile   : ${REGION}
+Region Profile   : ${REGION_INFO}
 Build Timestamp  : ${BUILD_TS}
 EROFS Comp       : ${EROFS_COMP}
 Debloated APKs   : ${DEBLOAT_COUNT} (freed ${DEBLOAT_FREED_MB} MB)
-Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (services.jar + framework.jar + nezha_hooks.dex)" || echo "Skipped")
+Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (framework.jar + services.jar + miui-services.jar + nezha_hooks.dex; NezhaHooks, NezhaPropsUtils, NezhaKeyboxProvider, NezhaHideUtils, NezhaSceneHook, NezhaBiometricHook, NezhaUiHook)" || echo "Skipped")
 App Hide Hook    : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_APP_HIDE} -eq 0 ]] && echo "Enabled (AppsFilterBase.shouldFilterApplication)" || echo "Skipped")
-NezhaControl APK : $([[ ${SKIP_APP} -eq 0 ]] && echo "Preinstalled (system app)" || echo "Skipped")
+Scene Auto Hook  : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_SCENE_HOOK} -eq 0 ]] && echo "Enabled (NezhaSceneHook + transient overlay guard)" || echo "Skipped")
+NezhaControl APK : ${APK_INFO}
 ART/USAP Tweaks  : $([[ ${SKIP_ART_TWEAKS} -eq 0 ]] && echo "Enabled (bg-dexopt=speed-profile, USAP pool)" || echo "Skipped (--skip-art-tweaks)")
-KernelSU (LKM)   : $([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped")
+Kernel Mode      : ${KERNEL_MODE_INFO}
+KernelSU (LKM)   : $([[ ${CUSTOM_BOOT_MODE} -eq 1 ]] && echo "Skipped (pure GKI custom boot.img active)" || ([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped"))
 Vendor Boot AVB  : $([[ ${SKIP_VENDOR_BOOT} -eq 0 && -f "${OUT_DIR}/images/vendor_boot_stock.img" ]] && echo "Enabled (fstab avb stripped; vendor_boot_stock.img preserved; vbmeta Flags=0)" || echo "Skipped/Not present")
 EOF
 

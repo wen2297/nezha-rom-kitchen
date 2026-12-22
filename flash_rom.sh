@@ -43,7 +43,7 @@ Usage: ./flash_rom.sh [options]
 【五重防死機安全保證】
   1. 全程絕不回鎖 Bootloader（永不鎖 BL）
   2. 絕不刷寫高通底層引導/基頻/VM/敏感分區（永保 Fastboot 模式不進 9008）
-  3. 嚴格 10 檔 1 對 1 高層白名單 ＋ 刷前 SHA256 ＋ 二進位魔術字/Flags=0 覆核
+  3. 嚴格 11 檔 1 對 1 高層白名單 ＋ 刷前 SHA256 ＋ 二進位魔術字/Flags=0 覆核
   4. 強制校驗 PREFLASH_VERIFIED.json 體檢通行證（防刷未驗包或過期舊包）
   5. 多裝置／FastbootD／低電量 (<3.7V)／ARB／super 邏輯容量即時攔截
      （註：共享 super 架構下 Slot B 非獨立備援系統，真正救磚依賴完好 Fastboot 與 stock 備份）
@@ -107,23 +107,23 @@ fi
 
 RELEASE_DIR="$(cd "${IMAGES_DIR}/.." 2>/dev/null && pwd || echo "${SCRIPT_DIR}")"
 
-# Gate 4: Strict 10-file high-level allowlist check
+# Gate 4: Strict 11-file high-level allowlist check
 check_images_allowlist() {
     local f fname
     for f in "${IMAGES_DIR}"/*; do
         [[ ! -f "${f}" ]] && continue
         fname="$(basename "${f}")"
         case "${fname}" in
-            vbmeta.img|vbmeta_system.img|vbmeta_vendor.img|boot.img|vendor_boot.img|vendor_boot_stock.img|dtbo.img|init_boot.img|init_boot_stock.img|super.img)
+            vbmeta.img|vbmeta_system.img|vbmeta_vendor.img|boot.img|boot_stock.img|vendor_boot.img|vendor_boot_stock.img|dtbo.img|init_boot.img|init_boot_stock.img|super.img)
                 ;;
             *)
-                log_err "Gate 4 安全中止！映像目錄混入非 10 檔高層白名單檔案: ${fname}"
+                log_err "Gate 4 安全中止！映像目錄混入非 11 檔高層白名單檔案: ${fname}"
                 log_err "為杜絕 9008 死機，拒絕執行刷寫！請移除此檔案並重新檢查刷機包。"
                 exit 1
                 ;;
         esac
     done
-    log_ok "Gate 4: 映像目錄嚴格 10 檔高層白名單複核通過（零底層/基頻/敏感禁區檔案）。"
+    log_ok "Gate 4: 映像目錄嚴格 11 檔高層白名單複核通過（零底層/基頻/敏感禁區檔案）。"
 }
 
 fb() {
@@ -278,7 +278,7 @@ for fname in files:
         if hdr[123] != 0:
             print(f"安全中止！{fname} Flags byte[123]=0x{hdr[123]:02x} != 0（SM8850 必須為原廠 Flags=0）！", file=sys.stderr)
             sys.exit(1)
-    elif fname in ("boot.img", "init_boot.img", "init_boot_stock.img"):
+    elif fname in ("boot.img", "boot_stock.img", "init_boot.img", "init_boot_stock.img"):
         if hdr[:8] != b"ANDROID!":
             print(f"安全中止！{fname} 開頭魔術字非 ANDROID!！", file=sys.stderr)
             sys.exit(1)
@@ -302,7 +302,7 @@ log_info "=============================================================="
 log_info " 小米 17 Ultra (nezha) 方案 B 五重防死機安全線刷工具"
 log_info " 【保險 1】全程絕不回鎖 Bootloader（永不鎖 BL）"
 log_info " 【保險 2】絕不刷寫高通底層引導/基頻/VM/敏感分區（永不進 9008）"
-log_info " 【保險 3】10 檔 1 對 1 白名單 ＋ SHA256 ＋ 二進位魔術字/Flags=0"
+log_info " 【保險 3】11 檔 1 對 1 白名單 ＋ SHA256 ＋ 二進位魔術字/Flags=0"
 log_info " 【保險 4】強制校驗 PREFLASH_VERIFIED.json 體檢通行證"
 log_info " 【保險 5】多裝置／FastbootD／低電量／ARB／super 容量即時攔截"
 log_info "=============================================================="
@@ -705,8 +705,14 @@ log_ok " 小米 17 Ultra (nezha) 官改 ROM 線刷完成！"
 log_ok " Bootloader 維持解鎖 · 高通引導鏈完好 · Fastboot 100% 隨時可進！"
 if [[ "${FLASH_MODE}" == "update" ]]; then
     log_ok " 本次為「保留資料升級」：全部 App、控制台設定與 KSU 模組皆已保留！"
+    log_ok " 如遇介面異常或版本顯示未更新，可手動清除快取："
+    log_ok "   su -c \"rm -rf /data/system/package_cache/* && reboot\""
 else
     log_ok " 本次已完成「三清全新安裝」：首次開機約需 2-3 分鐘，請耐心等候。"
+fi
+if [[ -f "${IMAGES_DIR}/boot_stock.img" ]]; then
+    log_ok " 純 GKI 模式提醒：若需一鍵退回原廠內核，可執行："
+    log_ok "   fastboot flash boot_a images/boot_stock.img"
 fi
 log_ok "=============================================================="
 

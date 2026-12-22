@@ -656,6 +656,7 @@ ALLOWED_RELEASE_IMAGES = frozenset({
     "vbmeta_system.img",
     "vbmeta_vendor.img",
     "boot.img",
+    "boot_stock.img",
     "vendor_boot.img",
     "vendor_boot_stock.img",
     "dtbo.img",
@@ -668,11 +669,11 @@ ALLOWED_RELEASE_IMAGES = frozenset({
 def verify_release_images(images_dir: Path, max_super_bytes: int = 15300820992) -> List[str]:
     """
     Pre-release binary sanity check on generated out/images/*.img:
-      - Strict 10-file high-level allowlist (ANY file outside allowlist aborts immediately)
+      - Strict 11-file high-level allowlist (ANY file outside allowlist aborts immediately)
       - super.img: valid Android sparse header (0xED26FF3A) and logical size <= max_super_bytes
       - vbmeta.img & vbmeta_system.img: REQUIRED (vbmeta_vendor.img is optional);
         every present vbmeta*.img must be >= 124 bytes, start with AVB0, and have byte 123 Flags == 0
-      - init_boot*.img / boot.img: valid ANDROID! boot image magic header
+      - init_boot*.img / boot*.img: valid ANDROID! boot image magic header
       - vendor_boot*.img: valid VNDRBOOT magic header, and SHA256(vendor_boot.img) != SHA256(vendor_boot_stock.img)
     """
     checks: List[str] = []
@@ -681,7 +682,7 @@ def verify_release_images(images_dir: Path, max_super_bytes: int = 15300820992) 
             continue
         if f.name not in ALLOWED_RELEASE_IMAGES:
             raise ValueError(
-                f"SAFETY ABORT: File outside strict 10-file high-level allowlist in release images: {f.name}"
+                f"SAFETY ABORT: File outside strict 11-file high-level allowlist in release images: {f.name}"
             )
 
     super_img = images_dir / "super.img"
@@ -719,7 +720,7 @@ def verify_release_images(images_dir: Path, max_super_bytes: int = 15300820992) 
                 )
             checks.append(f"{vb_name}:OK(AVB0,Flags=0)")
 
-    for boot_name in ("init_boot.img", "init_boot_stock.img", "boot.img"):
+    for boot_name in ("init_boot.img", "init_boot_stock.img", "boot.img", "boot_stock.img"):
         bp = images_dir / boot_name
         if bp.is_file():
             if bp.read_bytes()[:8] != b"ANDROID!":
