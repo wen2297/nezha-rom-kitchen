@@ -65,12 +65,12 @@
 | `tools/nezha_touchctl.c` / `tools/nezha_ringd.c` | 靜態 ARM64 原生工具（`-static -Os -Wall -Wextra -Werror -s`，打包至 `/system_ext/bin/`，`0755`，`u:object_r:system_file:s0`） |
 | `scripts/ksu_boot/*.sh` | 一次性開機腳本：`nezha_upgrade_cleaner.sh`（複合指紋清 `package_cache`）、`nezha_zram_early.sh`（`post-fs-data`）、`nezha_hw_boot.sh`（BBRv3/CHT CGNAT/ADIOS/舊投票交接/NTP）、`nezha_firewall_boot.sh`（`NEZHA_FW`）、`nezha_tw_tweaks_boot.sh` |
 | `config/debloat_tw.list` / `config/keep_tw.list` | 獨立台灣版（TW / TWXM）去重精簡清單與原生保護白名單 |
-| `app/` → `extras/apks/NezhaControl.apk` | 預編譯簽章 **v2.7.0**（`versionCode=270`）3 頁籤 OLED 深色控制中心（`總覽` / `App 規則` / `工具`，`<service>` 嚴格 `9`，私人 DNS 磚替換 DC 磚，預裝於 `system_ext/app/NezhaControl/`） |
+| `app/` → `extras/apks/NezhaControl.apk` | 預編譯簽章 **v2.7.1**（`versionCode=271`）3 頁籤 OLED 深色控制中心（`總覽` / `App 規則` / `工具`，`<service>` 嚴格 `8`，移除重複 `BypassChargeTileService`，6 支透明白向量磁貼圖示，預裝於 `system_ext/app/NezhaControl/`） |
 | `Sync_With_Gemini.bat` / `scripts/export_gemini_context.py` | 一鍵匯出 `out/GEMINI_PROJECT_SYNC.md` 同步快照 |
 
 ---
 
-## 4. `NezhaHooks` ↔ `NezhaControl v2.7.0` 系統屬性協定 (`persist.sys.nezha.*`)
+## 4. `NezhaHooks` ↔ `NezhaControl v2.7.1` 系統屬性協定 (`persist.sys.nezha.*`)
 
 - `persist.sys.nezha.safe_mode` (`0`/`1`)：全域安全熔斷（立即旁路所有框架 Hook）
 - `persist.sys.nezha.allow_downgrade` / `disable_sig_verify` / `allow_sig_mismatch` (`0`/`1`)：核心破解開關

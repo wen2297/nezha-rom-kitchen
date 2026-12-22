@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.nezha.control"
-    android:versionCode="270"
-    android:versionName="2.7.0">
+    android:versionCode="271"
+    android:versionName="2.7.1">
 
     <uses-sdk
         android:minSdkVersion="34"
@@ -123,7 +123,7 @@
         <service
             android:name=".RefreshModeTileService"
             android:exported="true"
-            android:icon="@drawable/ic_nezha_launcher"
+            android:icon="@drawable/ic_tile_refresh"
             android:label="LTPO / 120Hz"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -134,19 +134,8 @@
         <service
             android:name=".PrivateDnsTileService"
             android:exported="true"
-            android:icon="@drawable/ic_nezha_launcher"
+            android:icon="@drawable/ic_tile_private_dns"
             android:label="私人 DNS"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-        </service>
-
-        <service
-            android:name=".BypassChargeTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_nezha_launcher"
-            android:label="旁路供電"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -156,7 +145,7 @@
         <service
             android:name=".ScreenshotBypassTileService"
             android:exported="true"
-            android:icon="@drawable/ic_nezha_launcher"
+            android:icon="@drawable/ic_tile_screenshot_bypass"
             android:label="臨時截圖"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -167,7 +156,7 @@
         <service
             android:name=".TileScreenshotService"
             android:exported="true"
-            android:icon="@drawable/ic_nezha_launcher"
+            android:icon="@drawable/ic_tile_screenshot"
             android:label="截圖解除"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -178,8 +167,8 @@
         <service
             android:name=".TileBypassChargeService"
             android:exported="true"
-            android:icon="@drawable/ic_nezha_launcher"
-            android:label="旁路供電(舊)"
+            android:icon="@drawable/ic_tile_bypass_charge"
+            android:label="旁路供電"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
@@ -189,7 +178,7 @@
         <service
             android:name=".TilePerfOverlayService"
             android:exported="true"
-            android:icon="@drawable/ic_nezha_launcher"
+            android:icon="@drawable/ic_tile_perf_overlay"
             android:label="效能疊層"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

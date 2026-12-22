@@ -33,7 +33,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * NezhaControl v2.7.0 - Streamlined 3-Tab OLED Control Center for Xiaomi 17 Ultra (nezha).
+ * NezhaControl v2.7.1 - Streamlined 3-Tab OLED Control Center for Xiaomi 17 Ultra (nezha).
  *
  * Tabs:
  *   1. 總覽 (Overview): status strip, TW Profile one-tap buttons, daily controls & framework toggles
@@ -1224,7 +1224,7 @@ public class MainActivity extends Activity {
             final boolean blur = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
             final boolean multiWin = "1".equals(PrivilegedHelper.getSetting(this, "global", "force_resizable_activities", "0"));
             final boolean kbOn = "1".equals(PrivilegedHelper.getProp(IntegrityHelper.PROP_KEYBOX_ENABLE, "0"));
-            final String romVer = PrivilegedHelper.getProp("ro.nezha.rom.version", "2.7.0");
+            final String romVer = PrivilegedHelper.getProp("ro.nezha.rom.version", "2.7.1");
             final String romCtrlCode = PrivilegedHelper.getProp(PROP_RO_CTRL_VERSION_CODE, "");
             final String buildTs = PrivilegedHelper.getProp("ro.nezha.rom.build_ts", "");
 

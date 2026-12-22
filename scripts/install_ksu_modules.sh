@@ -234,24 +234,40 @@ install_module_zip() {
     log_ok "[${step_label}] 安裝完成: ${base_name}"
 }
 
-install_upgrade_cleaner() {
-    local cleaner_src=""
+deploy_one_boot_script() {
+    local target_dir="$1"
+    local script_name="$2"
+    local src=""
+    local cand
     for cand in \
-        "${SCRIPT_DIR}/ksu_boot/nezha_upgrade_cleaner.sh" \
-        "${REPO_ROOT}/scripts/ksu_boot/nezha_upgrade_cleaner.sh"; do
+        "${SCRIPT_DIR}/ksu_boot/${script_name}" \
+        "${REPO_ROOT}/scripts/ksu_boot/${script_name}"; do
         if [[ -f "${cand}" ]]; then
-            cleaner_src="${cand}"
+            src="${cand}"
             break
         fi
     done
-    if [[ -z "${cleaner_src}" ]]; then
-        log_warn "找不到 nezha_upgrade_cleaner.sh，跳過無痛升級自動清快取腳本安裝。"
+    if [[ -z "${src}" ]]; then
+        log_warn "找不到 ${script_name}，跳過部署至 ${target_dir}/。"
         return 0
     fi
-    log_info "[無痛升級守護] 安裝首次開機快取自動清理腳本 -> /data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh"
-    adb_cmd push "${cleaner_src}" /data/local/tmp/nezha_upgrade_cleaner.sh >/dev/null
-    adb_cmd shell 'su -c "mkdir -p /data/adb/post-fs-data.d && cp -f /data/local/tmp/nezha_upgrade_cleaner.sh /data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh && chmod 0755 /data/adb/post-fs-data.d/nezha_upgrade_cleaner.sh && getprop ro.build.version.incremental > /data/adb/nezha_last_build.ver && rm -f /data/local/tmp/nezha_upgrade_cleaner.sh"'
-    log_ok "[無痛升級守護] 安裝完成！未來跨版本免三清升級時將自動清理舊版系統快取。"
+    log_info "[開機腳本] 部署 ${script_name} -> ${target_dir}/${script_name} (0755)"
+    adb_cmd push "${src}" "/data/local/tmp/${script_name}" >/dev/null
+    adb_cmd shell "su -c \"mkdir -p ${target_dir} && cp -f /data/local/tmp/${script_name} ${target_dir}/${script_name} && chmod 0755 ${target_dir}/${script_name} && rm -f /data/local/tmp/${script_name}\""
+}
+
+install_upgrade_cleaner() {
+    # post-fs-data.d (early boot, one-shot)
+    deploy_one_boot_script "/data/adb/post-fs-data.d" "nezha_zram_early.sh"
+    deploy_one_boot_script "/data/adb/post-fs-data.d" "nezha_upgrade_cleaner.sh"
+    adb_cmd shell 'su -c "getprop ro.build.version.incremental > /data/adb/nezha_last_build.ver"' >/dev/null 2>&1 || true
+
+    # service.d (late boot, one-shot)
+    deploy_one_boot_script "/data/adb/service.d" "nezha_hw_boot.sh"
+    deploy_one_boot_script "/data/adb/service.d" "nezha_firewall_boot.sh"
+    deploy_one_boot_script "/data/adb/service.d" "nezha_tw_tweaks_boot.sh"
+
+    log_ok "[開機腳本] 5 支開機腳本部署完成（post-fs-data.d: 2 / service.d: 3，權限 0755）！"
 }
 
 if [[ "${CLEANER_ONLY}" -eq 0 ]]; then

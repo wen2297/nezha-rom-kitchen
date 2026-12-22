@@ -515,18 +515,19 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "AppRulesActivity" in manifest_txt
     assert "RefreshModeTileService" in manifest_txt
     assert "PrivateDnsTileService" in manifest_txt
-    assert "BypassChargeTileService" in manifest_txt
+    assert "TileBypassChargeService" in manifest_txt
+    assert "BypassChargeTileService" not in manifest_txt
     assert "ScreenshotBypassTileService" in manifest_txt
     assert "SceneSwitchReceiver" in manifest_txt
-    assert manifest_txt.count("<service") == 9, "Expected 2 existing FGS + 7 QS TileServices (zero new resident polling services)"
+    assert manifest_txt.count("<service") == 8, "Expected 2 existing FGS + 6 QS TileServices (zero duplicate bypass tile)"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
-        assert "versionCode='270'" in badging
-        assert "versionName='2.7.0'" in badging
+        assert "versionCode='271'" in badging
+        assert "versionName='2.7.1'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -2444,9 +2445,10 @@ def test_manifest_covers_all_activities_and_intent_targets():
     assert len(activity_classes) >= 11, f"Expected all Control activities, got: {activity_classes}"
     assert "RefreshModeTileService" in service_classes
     assert "PrivateDnsTileService" in service_classes
-    assert "BypassChargeTileService" in service_classes
+    assert "TileBypassChargeService" in service_classes
+    assert "BypassChargeTileService" not in service_classes
     assert "ScreenshotBypassTileService" in service_classes
-    assert len(service_classes) == 9, f"Expected 9 services (2 FGS + 7 QS TileServices, zero extra polling), got: {service_classes}"
+    assert len(service_classes) == 8, f"Expected 8 services (2 FGS + 6 QS TileServices, zero duplicate bypass tile), got: {service_classes}"
 
     # 2. Every Intent(..., XxxActivity.class | XxxService.class) target referenced anywhere in app/src must be declared
     referenced_targets = set(activity_classes) | set(service_classes)
@@ -3034,7 +3036,7 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
 
     # 5. Version aligned in build_tweaks.prop
     prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
-    assert "ro.nezha.rom.version=2.7.0" in prop_txt
+    assert "ro.nezha.rom.version=2.7.1" in prop_txt
     assert "persist.sys.nezha.safe_mode=0" in prop_txt
     assert "persist.sys.nezha.scene_auto_enable=0" in prop_txt
 
@@ -3522,13 +3524,13 @@ public class TestRedact {
 def test_wave2_manifest_full_coverage_and_qs_tiles():
     import re
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert 'android:versionCode="270"' in manifest_txt
-    assert 'android:versionName="2.7.0"' in manifest_txt
+    assert 'android:versionCode="271"' in manifest_txt
+    assert 'android:versionName="2.7.1"' in manifest_txt
 
     for act in ("IntegrityManagerActivity", "AppRulesActivity"):
         assert f'android:name=".{act}"' in manifest_txt, f"Missing Manifest activity {act}"
 
-    for tile in ("PrivateDnsTileService", "BypassChargeTileService", "ScreenshotBypassTileService", "RefreshModeTileService"):
+    for tile in ("PrivateDnsTileService", "TileBypassChargeService", "ScreenshotBypassTileService", "RefreshModeTileService"):
         m = re.search(rf'<service[^>]*android:name="\.{tile}".*?</service>', manifest_txt, re.DOTALL)
         assert m is not None, f"Missing Manifest service block for {tile}"
         block = m.group(0)
@@ -3716,7 +3718,7 @@ def test_wave2_zero_deviceidle_whitelist_and_zero_polling():
     wave2_files = (
         "DisplayDimmingHelper.java",
         "PrivateDnsTileService.java",
-        "BypassChargeTileService.java",
+        "TileBypassChargeService.java",
         "ScreenshotBypassTileService.java",
         "CreativeModeHelper.java",
         "HardwareControlHelper.java",
@@ -4322,7 +4324,7 @@ def test_v270_locale_vulkan_static_safety_checks():
     assert "angle_gl_driver_all_angle=1" not in prop_txt
 
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert len(re.findall(r"<service\b", manifest_txt)) == 9
+    assert len(re.findall(r"<service\b", manifest_txt)) == 8
     assert "CHANGE_CONFIGURATION" not in manifest_txt
 
     cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
@@ -4697,15 +4699,62 @@ public class TestBioAndCd {
     assert len(app_bio) == 1 and "NezhaBiometricHook;->maybePromoteFaceStrength(II)I" in p_bio
 
 
-def test_private_dns_tile_replaces_dc_tile_and_service_count_9():
+def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
     import re
     assert not (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DcDimmingTileService.java").exists()
+    assert not (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "BypassChargeTileService.java").exists()
     assert (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "PrivateDnsTileService.java").is_file()
+    assert (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "TileBypassChargeService.java").is_file()
+
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
     assert "DcDimmingTileService" not in manifest_txt
+    assert "BypassChargeTileService" not in manifest_txt
     assert "PrivateDnsTileService" in manifest_txt
-    assert len(re.findall(r"<service\b", manifest_txt)) == 9
+    assert "TileBypassChargeService" in manifest_txt
+    assert len(re.findall(r"<service\b", manifest_txt)) == 8
     assert len(re.findall(r"<activity\b", manifest_txt)) == 11
+
+    # Verify 6 transparent-background pure-white 24dp vector tile icons exist and are bound
+    expected_icons = {
+        "TileScreenshotService": "ic_tile_screenshot",
+        "ScreenshotBypassTileService": "ic_tile_screenshot_bypass",
+        "RefreshModeTileService": "ic_tile_refresh",
+        "TileBypassChargeService": "ic_tile_bypass_charge",
+        "PrivateDnsTileService": "ic_tile_private_dns",
+        "TilePerfOverlayService": "ic_tile_perf_overlay",
+    }
+    drawable_dir = REPO_ROOT / "app" / "res" / "drawable"
+    for svc_name, icon_name in expected_icons.items():
+        xml_path = drawable_dir / f"{icon_name}.xml"
+        assert xml_path.is_file(), f"Missing vector drawable: {xml_path}"
+        xml_txt = xml_path.read_text(encoding="utf-8")
+        assert "<vector" in xml_txt
+        assert 'android:width="24dp"' in xml_txt and 'android:height="24dp"' in xml_txt
+        assert "#FFFFFFFF" in xml_txt
+        assert "M0,0h24v24H0z" not in xml_txt and "M0,0H24V24H0z" not in xml_txt, f"Opaque full-bleed background forbidden in {icon_name}"
+        m = re.search(rf'<service[^>]*android:name="\.{svc_name}".*?</service>', manifest_txt, re.DOTALL)
+        assert m is not None and f'android:icon="@drawable/{icon_name}"' in m.group(0), f"{svc_name} must bind @drawable/{icon_name}"
+
+    # Verify nezha_upgrade_cleaner.sh prunes deprecated QS tiles on dirty upgrade
+    cleaner_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_upgrade_cleaner.sh").read_text(encoding="utf-8")
+    assert "sysui_qs_tiles" in cleaner_txt
+    assert "custom(com.nezha.control/.DcDimmingTileService)" in cleaner_txt
+    assert "custom(com.nezha.control/.BypassChargeTileService)" in cleaner_txt
+
+    # Verify install_ksu_modules.sh deploys all 5 boot scripts into proper directories with chmod 0755
+    inst_txt = (REPO_ROOT / "scripts" / "install_ksu_modules.sh").read_text(encoding="utf-8")
+    assert 'deploy_one_boot_script "/data/adb/post-fs-data.d" "nezha_zram_early.sh"' in inst_txt
+    assert 'deploy_one_boot_script "/data/adb/post-fs-data.d" "nezha_upgrade_cleaner.sh"' in inst_txt
+    assert 'deploy_one_boot_script "/data/adb/service.d" "nezha_hw_boot.sh"' in inst_txt
+    assert 'deploy_one_boot_script "/data/adb/service.d" "nezha_firewall_boot.sh"' in inst_txt
+    assert 'deploy_one_boot_script "/data/adb/service.d" "nezha_tw_tweaks_boot.sh"' in inst_txt
+    assert "chmod 0755" in inst_txt
+
+    # Verify setup_nezha_control.sh fails explicitly when cross-compiler is missing
+    setup_txt = (REPO_ROOT / "scripts" / "setup_nezha_control.sh").read_text(encoding="utf-8")
+    assert "sudo apt update && sudo apt install -y gcc-aarch64-linux-gnu" in setup_txt
+    assert "skipping ${tool_name} build" not in setup_txt
+    assert "exit 1" in setup_txt.split("aarch64-linux-gnu-gcc not found", 1)[1]
 
 
 def test_tw_profile_locale_vulkan_appops_firewall_helpers_jvm(tmp_path: Path):

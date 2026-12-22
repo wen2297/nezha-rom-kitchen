@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Speedometer gauge for realtime performance overlay -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M12,4C6.48,4 2,8.48 2,14c0,2.24 0.74,4.31 1.99,5.98L5.42,18.55C4.53,17.27 4,15.7 4,14c0,-4.41 3.59,-8 8,-8s8,3.59 8,8c0,1.7 -0.53,3.27 -1.42,4.55l1.43,1.43C21.26,18.31 22,16.24 22,14 22,8.48 17.52,4 12,4zM16.24,9.76l-4.95,3.54A2,2 0,0 0,12 16a2,2 0,0 0,2 -2c0,-0.25 -0.05,-0.48 -0.14,-0.7l3.54,-4.95 -1.16,1.41z" />
+</vector>
