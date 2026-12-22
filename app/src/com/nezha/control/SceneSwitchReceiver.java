@@ -51,8 +51,15 @@ public class SceneSwitchReceiver extends BroadcastReceiver {
 
     private static void handleTransition(Context ctx, String newPkg, String prevPkg) {
         if (PrivilegedHelper.getPropBool(NezhaProps.PROP_SAFE_MODE, false)) {
+            FocusRingHelper.stopRingd();
             restoreAutoState(ctx, prevPkg);
             return;
+        }
+        // Zero-logcat focus ring camera yield (runs even when scene_auto_enable != 1)
+        boolean enterCam = FocusRingHelper.isCameraPackage(newPkg);
+        boolean leaveCam = FocusRingHelper.isCameraPackage(prevPkg);
+        if (enterCam != leaveCam) {
+            FocusRingHelper.onCameraStateChanged(enterCam);
         }
         if (!SceneRulesHelper.isSceneAutoEnabled()) {
             return;

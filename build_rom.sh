@@ -51,6 +51,7 @@ SKIP_APP=0
 SKIP_VENDOR_BOOT=0
 CUSTOM_BOOT=""
 SKIP_CUSTOM_BOOT=0
+CUSTOM_BOOT_HAS_KSU=0
 FAST_BUILD=0
 REUSE_EXTRACTED=0
 KEEP_WORK=0
@@ -86,8 +87,9 @@ Options:
   -r, --region <mode>       Debloat region list: auto | cn | global | tw_global (default: auto)
   --kmi <kmi>               Override KernelSU GKI KMI (default: auto-detect / android16-6.12)
   --lkm <path.ko>           Optional local kernelsu.ko for offline KSU patching
-  --custom-boot <path>      Pure GKI custom boot.img (backs up boot_stock.img, skips LKM patch on init_boot)
-  --skip-custom-boot        Force LKM mode even if extras/kernel/boot.img exists
+  --custom-boot <path>      Custom No-KSU GKI boot.img (backs up boot_stock.img, KEEPS LKM patch_ksu.sh on init_boot)
+  --custom-boot-has-ksu     Optional: declare custom boot.img already embeds KSU (skips patch_ksu.sh)
+  --skip-custom-boot        Force stock boot + LKM mode even if extras/kernel/boot.img exists
   --erofs-comp <alg>        mkfs.erofs compression (default: lz4hc,9)
   --fast-build              Use fast `lz4` EROFS compression instead of `lz4hc,9` for quick test builds
   --reuse-extracted         Reuse existing --work-dir / --extract-dir without re-unpacking the stock ROM
@@ -121,6 +123,7 @@ while [[ $# -gt 0 ]]; do
         --kmi)                KMI="$2"; shift 2 ;;
         --lkm)                LKM_KO="$2"; shift 2 ;;
         --custom-boot)        CUSTOM_BOOT="$2"; shift 2 ;;
+        --custom-boot-has-ksu) CUSTOM_BOOT_HAS_KSU=1; shift ;;
         --skip-custom-boot)   SKIP_CUSTOM_BOOT=1; shift ;;
         --erofs-comp)         EROFS_COMP="$2"; shift 2 ;;
         --fast-build)         FAST_BUILD=1; EROFS_COMP="lz4"; shift ;;
@@ -160,7 +163,7 @@ case "${REGION}" in
     *) log_err "Invalid --region '${REGION}'. Must be auto, cn, global, or tw_global."; exit 1 ;;
 esac
 
-# Auto-detect pure GKI custom kernel image if not explicitly specified or skipped
+# Auto-detect custom No-KSU GKI kernel image if not explicitly specified or skipped
 CUSTOM_BOOT_MODE=0
 if [[ -n "${CUSTOM_BOOT}" && "${SKIP_CUSTOM_BOOT}" -eq 1 ]]; then
     log_warn "Both --custom-boot and --skip-custom-boot supplied; honoring --skip-custom-boot (LKM mode)."
@@ -174,7 +177,7 @@ elif [[ -n "${CUSTOM_BOOT}" ]]; then
 elif [[ "${SKIP_CUSTOM_BOOT}" -eq 0 && -f "${EXTRAS_DIR}/kernel/boot.img" ]]; then
     CUSTOM_BOOT="${EXTRAS_DIR}/kernel/boot.img"
     CUSTOM_BOOT_MODE=1
-    log_ok "Auto-detected custom GKI kernel image: ${CUSTOM_BOOT} (pure GKI mode enabled; pass --skip-custom-boot for LKM)."
+    log_ok "Auto-detected custom GKI kernel image: ${CUSTOM_BOOT} (No-KSU GKI + LKM KernelSU enabled; pass --skip-custom-boot for stock boot)."
 fi
 
 INPUT_EXT=""
@@ -214,7 +217,11 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "NezhaControl    : $([[ ${SKIP_APP} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "ART/USAP Tweaks : $([[ ${SKIP_ART_TWEAKS} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     if [[ "${CUSTOM_BOOT_MODE}" -eq 1 ]]; then
-        log_info "Kernel Mode     : PURE GKI CUSTOM BOOT (${CUSTOM_BOOT}; skips patch_ksu.sh)"
+        if [[ "${CUSTOM_BOOT_HAS_KSU}" -eq 1 ]]; then
+            log_info "Kernel Mode     : CUSTOM GKI (built-in KSU; skips patch_ksu.sh): ${CUSTOM_BOOT}"
+        else
+            log_info "Kernel Mode     : CUSTOM No-KSU GKI + LKM KernelSU (keeps patch_ksu.sh): ${CUSTOM_BOOT}"
+        fi
     else
         log_info "KernelSU LKM    : $([[ ${SKIP_KSU} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     fi
@@ -1020,11 +1027,11 @@ if [[ -d "${OVERLAY_ROOT}" ]]; then
 fi
 
 # ==============================================================================
-# Step 7: Kernel Mode (Pure GKI Custom boot.img OR KernelSU LKM on init_boot.img)
+# Step 7: Kernel Mode (Custom No-KSU GKI + LKM KernelSU, Built-in KSU GKI, or Stock + LKM)
 # ==============================================================================
 CUSTOM_BOOT_SHA256=""
+RUN_LKM_PATCH=0
 if [[ "${CUSTOM_BOOT_MODE}" -eq 1 ]]; then
-    log_info "Step 7: Pure GKI Custom Kernel mode active -> ${CUSTOM_BOOT}"
     STOCK_BOOT="${OUT_DIR}/images/boot.img"
     STOCK_INIT_BOOT="${OUT_DIR}/images/init_boot.img"
     if [[ -f "${STOCK_BOOT}" && ! -f "${OUT_DIR}/images/boot_stock.img" ]]; then
@@ -1033,12 +1040,23 @@ if [[ "${CUSTOM_BOOT_MODE}" -eq 1 ]]; then
     fi
     cp -a "${CUSTOM_BOOT}" "${OUT_DIR}/images/boot.img"
     CUSTOM_BOOT_SHA256="$(sha256sum "${OUT_DIR}/images/boot.img" | awk '{print $1}')"
-    log_ok "  Installed custom GKI boot.img (sha256:${CUSTOM_BOOT_SHA256:0:12}...)"
-    if [[ -f "${STOCK_INIT_BOOT}" ]]; then
-        cp -a "${STOCK_INIT_BOOT}" "${OUT_DIR}/images/init_boot_stock.img"
-        log_ok "  Skipped patch_ksu.sh: init_boot.img == init_boot_stock.img (100% stock, avoids double-KSU)."
+    if [[ "${CUSTOM_BOOT_HAS_KSU}" -eq 1 ]]; then
+        log_info "Step 7: Custom GKI (built-in KSU) mode active -> ${CUSTOM_BOOT} (sha256:${CUSTOM_BOOT_SHA256:0:12}...)"
+        if [[ -f "${STOCK_INIT_BOOT}" ]]; then
+            cp -a "${STOCK_INIT_BOOT}" "${OUT_DIR}/images/init_boot_stock.img"
+            log_ok "  Skipped patch_ksu.sh (--custom-boot-has-ksu): init_boot.img == init_boot_stock.img."
+        fi
+    else
+        log_info "Step 7: Custom No-KSU GKI + LKM KernelSU mode active -> ${CUSTOM_BOOT} (sha256:${CUSTOM_BOOT_SHA256:0:12}...)"
+        RUN_LKM_PATCH=1
     fi
 elif [[ "${SKIP_KSU}" -eq 0 ]]; then
+    RUN_LKM_PATCH=1
+else
+    log_warn "Step 7: Skipping KernelSU patch (--skip-ksu)."
+fi
+
+if [[ "${RUN_LKM_PATCH}" -eq 1 && "${SKIP_KSU}" -eq 0 ]]; then
     STOCK_INIT_BOOT="${OUT_DIR}/images/init_boot.img"
     STOCK_BOOT="${OUT_DIR}/images/boot.img"
     if [[ -f "${STOCK_INIT_BOOT}" ]]; then
@@ -1051,7 +1069,7 @@ elif [[ "${SKIP_KSU}" -eq 0 ]]; then
     else
         log_warn "init_boot.img not found in extracted stock images; skipping KernelSU patch."
     fi
-else
+elif [[ "${RUN_LKM_PATCH}" -eq 1 && "${SKIP_KSU}" -eq 1 ]]; then
     log_warn "Step 7: Skipping KernelSU patch (--skip-ksu)."
 fi
 
@@ -1244,7 +1262,7 @@ chmod +x "${OUT_DIR}/install_ksu_modules.sh"
 [[ -f "${REPO_ROOT}/install_ksu_modules.bat" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.bat" "${OUT_DIR}/install_ksu_modules.bat"
 [[ -f "${REPO_ROOT}/install_ksu_modules.ps1" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.ps1" "${OUT_DIR}/install_ksu_modules.ps1"
 mkdir -p "${OUT_DIR}/ksu_boot"
-for kb_script in nezha_upgrade_cleaner.sh nezha_firewall_boot.sh nezha_tw_tweaks_boot.sh; do
+for kb_script in nezha_upgrade_cleaner.sh nezha_firewall_boot.sh nezha_tw_tweaks_boot.sh nezha_zram_early.sh nezha_hw_boot.sh; do
     if [[ -f "${SCRIPTS_DIR}/ksu_boot/${kb_script}" ]]; then
         cp -a "${SCRIPTS_DIR}/ksu_boot/${kb_script}" "${OUT_DIR}/ksu_boot/${kb_script}"
         chmod +x "${OUT_DIR}/ksu_boot/${kb_script}"
@@ -1258,7 +1276,11 @@ if [[ "${REGION}" == "tw_global" ]]; then
 fi
 
 if [[ "${CUSTOM_BOOT_MODE}" -eq 1 ]]; then
-    KERNEL_MODE_INFO="Custom GKI ($(basename "${CUSTOM_BOOT}"), sha256=${CUSTOM_BOOT_SHA256:-unknown}; boot_stock.img preserved; init_boot == init_boot_stock)"
+    if [[ "${CUSTOM_BOOT_HAS_KSU}" -eq 1 ]]; then
+        KERNEL_MODE_INFO="Custom GKI (built-in KSU, $(basename "${CUSTOM_BOOT}"), sha256=${CUSTOM_BOOT_SHA256:-unknown}; boot_stock.img preserved; init_boot == init_boot_stock)"
+    else
+        KERNEL_MODE_INFO="Custom No-KSU GKI + LKM KernelSU ($(basename "${CUSTOM_BOOT}"), sha256=${CUSTOM_BOOT_SHA256:-unknown}; boot_stock.img & init_boot_stock.img preserved)"
+    fi
 elif [[ "${SKIP_KSU}" -eq 0 ]]; then
     KERNEL_MODE_INFO="LKM (KernelSU on init_boot.img; init_boot_stock.img preserved; WARNING: DO NOT mix with custom GKI boot.img)"
 else
@@ -1286,11 +1308,11 @@ EROFS Comp       : ${EROFS_COMP}
 Debloated APKs   : ${DEBLOAT_COUNT} (freed ${DEBLOAT_FREED_MB} MB)
 Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (framework.jar + services.jar + miui-services.jar + nezha_hooks.dex; NezhaHooks, NezhaPropsUtils, NezhaKeyboxProvider, NezhaHideUtils, NezhaSceneHook, NezhaBiometricHook, NezhaUiHook)" || echo "Skipped")
 App Hide Hook    : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_APP_HIDE} -eq 0 ]] && echo "Enabled (AppsFilterBase.shouldFilterApplication)" || echo "Skipped")
-Scene Auto Hook  : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_SCENE_HOOK} -eq 0 ]] && echo "Enabled (NezhaSceneHook + transient overlay guard)" || echo "Skipped")
+Scene Auto Hook  : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_SCENE_HOOK} -eq 0 ]] && echo "Enabled (NezhaSceneHook + transient overlay guard + camera yield)" || echo "Skipped")
 NezhaControl APK : ${APK_INFO}
 ART/USAP Tweaks  : $([[ ${SKIP_ART_TWEAKS} -eq 0 ]] && echo "Enabled (bg-dexopt=speed-profile, USAP pool)" || echo "Skipped (--skip-art-tweaks)")
 Kernel Mode      : ${KERNEL_MODE_INFO}
-KernelSU (LKM)   : $([[ ${CUSTOM_BOOT_MODE} -eq 1 ]] && echo "Skipped (pure GKI custom boot.img active)" || ([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped"))
+KernelSU (LKM)   : $([[ ${CUSTOM_BOOT_MODE} -eq 1 && ${CUSTOM_BOOT_HAS_KSU} -eq 1 ]] && echo "Skipped (--custom-boot-has-ksu)" || ([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped"))
 Vendor Boot AVB  : $([[ ${SKIP_VENDOR_BOOT} -eq 0 && -f "${OUT_DIR}/images/vendor_boot_stock.img" ]] && echo "Enabled (fstab avb stripped; vendor_boot_stock.img preserved; vbmeta Flags=0)" || echo "Skipped/Not present")
 EOF
 

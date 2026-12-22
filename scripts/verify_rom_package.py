@@ -133,7 +133,18 @@ def _is_custom_gki_mode(release_dir: Path, images_dir: Path) -> bool:
     info_file = release_dir / "BUILD_INFO.txt"
     if info_file.is_file():
         txt = info_file.read_text(encoding="utf-8", errors="ignore")
-        if re.search(r"^Kernel Mode\s*:\s*Custom GKI\b", txt, re.MULTILINE | re.IGNORECASE):
+        if re.search(r"^Kernel Mode\s*:\s*Custom (?:No-KSU )?GKI\b", txt, re.MULTILINE | re.IGNORECASE):
+            return True
+    return False
+
+
+def _is_custom_gki_builtin_ksu(release_dir: Path) -> bool:
+    info_file = release_dir / "BUILD_INFO.txt"
+    if info_file.is_file():
+        txt = info_file.read_text(encoding="utf-8", errors="ignore")
+        if re.search(r"^Kernel Mode\s*:.*built-in KSU", txt, re.MULTILINE | re.IGNORECASE):
+            return True
+        if re.search(r"^Kernel Mode\s*:\s*Custom GKI\s*\(", txt, re.MULTILINE | re.IGNORECASE) and "LKM" not in txt:
             return True
     return False
 
@@ -144,7 +155,7 @@ def verify_custom_gki_kernel(
     report: "CheckReport",
     dlkm_kmi: Optional[str] = None,
 ) -> None:
-    """Enforce Pure GKI custom kernel invariants when boot_stock.img or Custom GKI mode is active."""
+    """Enforce Custom GKI invariants: default No-KSU GKI + LKM requires init_boot != init_boot_stock."""
     if not _is_custom_gki_mode(release_dir, images_dir):
         return
 
@@ -152,26 +163,45 @@ def verify_custom_gki_kernel(
     boot_stock = images_dir / "boot_stock.img"
     init_boot = images_dir / "init_boot.img"
     init_stock = images_dir / "init_boot_stock.img"
+    builtin_ksu = _is_custom_gki_builtin_ksu(release_dir)
 
-    # 1. init_boot.img must be 100% identical to init_boot_stock.img (avoid double-KSU)
+    # 1. init_boot.img vs init_boot_stock.img
     if init_boot.is_file() and init_stock.is_file():
         h_ib = _sha256_file(init_boot)
         h_ibs = _sha256_file(init_stock)
-        if h_ib != h_ibs:
-            report.fail(
-                "純 GKI 防雙重 KSU 檢查 (init_boot == init_boot_stock)",
-                f"SHA256 不一致！init_boot={h_ib[:12]}... != init_boot_stock={h_ibs[:12]}...",
+        if builtin_ksu:
+            if h_ib != h_ibs:
+                report.fail(
+                    "內建 KSU GKI 防雙重 KSU 檢查 (init_boot == init_boot_stock)",
+                    f"SHA256 不一致！init_boot={h_ib[:12]}... != init_boot_stock={h_ibs[:12]}...",
+                )
+            else:
+                report.ok(
+                    "內建 KSU GKI 防雙重 KSU 檢查 (init_boot == init_boot_stock)",
+                    f"100% 一致 ({h_ib[:12]}...)",
+                )
+        else:
+            if h_ib == h_ibs:
+                report.fail(
+                    "純淨 No-KSU GKI + LKM Root 檢查 (init_boot != init_boot_stock)",
+                    f"init_boot.img 未經 patch_ksu.sh 修補（與 init_boot_stock.img 相同 {h_ib[:12]}...），開機將失去 Root！",
+                )
+            else:
+                report.ok(
+                    "純淨 No-KSU GKI + LKM Root 檢查 (init_boot != init_boot_stock)",
+                    f"已確認 LKM 修補 ({h_ibs[:8]}... -> {h_ib[:8]}...)",
+                )
+    else:
+        if builtin_ksu:
+            report.warn(
+                "純 GKI 防雙重 KSU 檢查",
+                "缺少 init_boot.img 或 init_boot_stock.img，無法完成位元組比對",
             )
         else:
-            report.ok(
-                "純 GKI 防雙重 KSU 檢查 (init_boot == init_boot_stock)",
-                f"100% 一致 ({h_ib[:12]}...)",
+            report.fail(
+                "純淨 No-KSU GKI + LKM Root 檢查",
+                "缺少 init_boot.img 或 init_boot_stock.img，無法確認 LKM KernelSU 是否已修補！",
             )
-    else:
-        report.warn(
-            "純 GKI 防雙重 KSU 檢查",
-            "缺少 init_boot.img 或 init_boot_stock.img，無法完成位元組比對",
-        )
 
     # 2. ANDROID! magic + boot header version match (offset 40..44 uint32 LE)
     if boot_img.is_file() and boot_stock.is_file():

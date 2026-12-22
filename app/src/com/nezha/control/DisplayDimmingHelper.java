@@ -438,6 +438,41 @@ public final class DisplayDimmingHelper {
         return out.length() == 0 ? "無可讀溫度區段" : out.toString();
     }
 
+    public static final String NODE_DISP_PARAM_0 = "/sys/class/mi_display/disp-DSI-0/disp_param";
+    public static final String NODE_DISP_PARAM_1 = "/sys/class/mi_display/disp-DSI-1/disp_param";
+    public static final String HBM_WARNING = "純手動控制，請留意溫度與螢幕烙印";
+
+    public static ToggleResult writeDispParam(String payload) {
+        if (!"1 1".equals(payload) && !"1 0".equals(payload)
+                && !"28 1".equals(payload) && !"28 0".equals(payload)
+                && !"8 1".equals(payload) && !"8 0".equals(payload)) {
+            return new ToggleResult(false, true, false, "拒絕未驗證之 disp_param 參數：" + payload);
+        }
+        String cmd = "if [ -w " + NODE_DISP_PARAM_0 + " ]; then printf '%s\\n' "
+                + SuExecutor.shellQuote(payload) + " > " + NODE_DISP_PARAM_0 + " && echo DSI0; "
+                + "elif [ -w " + NODE_DISP_PARAM_1 + " ]; then printf '%s\\n' "
+                + SuExecutor.shellQuote(payload) + " > " + NODE_DISP_PARAM_1 + " && echo DSI1; "
+                + "else echo NONE; fi";
+        SuExecutor.Result res = SuExecutor.execRoot(cmd, 6_000L);
+        String out = res.stdout != null ? res.stdout.trim() : "";
+        if (res.ok && (out.contains("DSI0") || out.contains("DSI1"))) {
+            return new ToggleResult(true, false, payload.endsWith(" 1"), "已寫入 " + out + " disp_param=" + payload);
+        }
+        return new ToggleResult(false, true, false, "未偵測到可寫之 disp-DSI-0/1/disp_param 節點");
+    }
+
+    public static ToggleResult setHbmEnabled(boolean enable) {
+        return writeDispParam(enable ? "1 1" : "1 0");
+    }
+
+    public static ToggleResult setCabcEnabled(boolean enable) {
+        return writeDispParam(enable ? "28 1" : "28 0");
+    }
+
+    public static ToggleResult setHardwareDcEnabled(boolean enable) {
+        return writeDispParam(enable ? "8 1" : "8 0");
+    }
+
     public static void openSystemDisplaySettings(Context ctx) {
         try {
             Intent intent = new Intent(Settings.ACTION_DISPLAY_SETTINGS);

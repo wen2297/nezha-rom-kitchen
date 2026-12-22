@@ -43,6 +43,8 @@ public final class NezhaSceneHook {
     public static final String TARGET_RECEIVER = "com.nezha.control.SceneSwitchReceiver";
     public static final String EXTRA_PKG = "pkg";
     public static final String EXTRA_PREV_PKG = "prev_pkg";
+    public static final String EXTRA_CAMERA_YIELD = "camera_yield";
+    public static final String PROP_RING_MODE = "persist.sys.nezha.ring_mode";
     public static final String PERMISSION_RECEIVER = "android.permission.WRITE_SECURE_SETTINGS";
 
     public static final long DEBOUNCE_MS = 250L;
@@ -66,6 +68,7 @@ public final class NezhaSceneHook {
     private static final SceneSnapshot EMPTY_SNAPSHOT = new SceneSnapshot("", Collections.emptySet());
     private static volatile SceneSnapshot sSnapshot = EMPTY_SNAPSHOT;
     private static volatile String sLastPkg = "";
+    private static volatile String sLastCamPkg = "";
     private static volatile long sLastDispatchMs = 0L;
     private static volatile Handler sAsyncHandler;
     private static final AtomicInteger sDispatchCount = new AtomicInteger(0);
@@ -82,8 +85,42 @@ public final class NezhaSceneHook {
     public static void resetStateForTest() {
         sSnapshot = EMPTY_SNAPSHOT;
         sLastPkg = "";
+        sLastCamPkg = "";
         sLastDispatchMs = 0L;
         sDispatchCount.set(0);
+    }
+
+    public static boolean isCameraPackage(String pkg) {
+        if (pkg == null || pkg.isEmpty()) {
+            return false;
+        }
+        return "com.android.camera".equals(pkg)
+                || "com.miui.camera".equals(pkg)
+                || pkg.startsWith("com.xiaomi.camera");
+    }
+
+    /**
+     * Evaluate whether focus ring mapping must yield (pause on camera entry / resume on exit).
+     * Pure static helper for zero-logcat camera detection and desktop JVM unit tests.
+     */
+    public static boolean evaluateCameraYield(
+            String newPkg,
+            String prevPkg,
+            String ringMode,
+            Dispatcher dispatcher
+    ) {
+        if (ringMode == null || ringMode.isEmpty() || "off".equalsIgnoreCase(ringMode.trim())) {
+            return false;
+        }
+        boolean enterCam = isCameraPackage(newPkg);
+        boolean leaveCam = isCameraPackage(prevPkg);
+        if (enterCam == leaveCam) {
+            return false;
+        }
+        if (dispatcher != null) {
+            dispatcher.dispatch(newPkg != null ? newPkg : "", prevPkg != null ? prevPkg : "");
+        }
+        return true;
     }
 
     /**
@@ -95,10 +132,21 @@ public final class NezhaSceneHook {
             if ("1".equals(SystemProperties.get(PROP_SAFE_MODE, "0"))) {
                 return;
             }
-            if (!"1".equals(SystemProperties.get(PROP_SCENE_AUTO_ENABLE, "0"))) {
+            if (newPkg == null || newPkg.isEmpty()) {
                 return;
             }
-            if (newPkg == null || newPkg.isEmpty()) {
+
+            // Camera yield for focus ring mapping (works even when scene_auto_enable != 1)
+            final String ringMode = SystemProperties.get(PROP_RING_MODE, "off");
+            final String prevCam = sLastCamPkg;
+            if (!newPkg.equals(prevCam)) {
+                if (!isTransientOverlayPackage(newPkg) || !isCameraPackage(prevCam)) {
+                    sLastCamPkg = newPkg;
+                    evaluateCameraYield(newPkg, prevCam, ringMode, DEFAULT_DISPATCHER);
+                }
+            }
+
+            if (!"1".equals(SystemProperties.get(PROP_SCENE_AUTO_ENABLE, "0"))) {
                 return;
             }
             final String prev = sLastPkg;

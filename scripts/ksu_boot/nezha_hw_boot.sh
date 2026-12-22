@@ -1,0 +1,190 @@
+#!/system/bin/sh
+# ==============================================================================
+# nezha_hw_boot.sh - One-shot service-phase hardware/network/handover script
+#
+# Runs once at boot and exits immediately (zero polling, zero resident loop).
+# Covers:
+#   1. Network CC (bbr3 -> bbr fallback + fq, or cubic + fq_codel)
+#   2. Taiwan CHT CGNAT / 464XLAT tuning (backs up stock sysctls once;
+#      tc qdisc replace applies ONLY to active default route from `ip route get 1.1.1.1`)
+#   3. ADIOS I/O scheduler (backs up stock schedulers once)
+#   4. One-shot legacy NezhaTuner voter handover (`nezha all 1` / `nezha all 0`)
+#      and conditional LINE Doze removal if /data/adb/nezha_tuner/line_doze_added exists
+#   5. Restore saved 300Hz touch / display / focus ring / Taiwan NTP preferences
+# ==============================================================================
+
+BACKUP_DIR="/data/adb/nezha_hw_backup"
+MCA_CHARGE_NODE="/sys/class/xm_power/charger/charge_interface/charge_enable"
+MCA_SUSPEND_NODE="/sys/class/xm_power/charger/charge_interface/input_suspend"
+LINE_DOZE_FLAG="/data/adb/nezha_tuner/line_doze_added"
+
+mkdir -p "${BACKUP_DIR}" 2>/dev/null || true
+
+backup_sysctl_once() {
+    local name="$1"
+    local path="$2"
+    local out="${BACKUP_DIR}/sysctl_${name}"
+    if [ ! -f "${out}" ] && [ -r "${path}" ]; then
+        cat "${path}" > "${out}" 2>/dev/null || true
+    fi
+}
+
+restore_sysctl_if_backed_up() {
+    local name="$1"
+    local path="$2"
+    local out="${BACKUP_DIR}/sysctl_${name}"
+    if [ -f "${out}" ] && [ -w "${path}" ]; then
+        cat "${out}" > "${path}" 2>/dev/null || true
+    fi
+}
+
+# Wait briefly for boot_completed only when not running in unit-test dry mode
+if [ "${NEZHA_DRY_RUN:-0}" != "1" ]; then
+    i=0
+    while [ "$i" -lt 60 ]; do
+        [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
+        sleep 1
+        i=$((i + 1))
+    done
+fi
+
+# 1. One-shot legacy NezhaTuner charger voter release (NEVER touches blacklisted MCA nodes)
+if [ -w "${MCA_CHARGE_NODE}" ]; then
+    printf 'nezha all 1\n' > "${MCA_CHARGE_NODE}" 2>/dev/null || true
+fi
+if [ -w "${MCA_SUSPEND_NODE}" ]; then
+    printf 'nezha all 0\n' > "${MCA_SUSPEND_NODE}" 2>/dev/null || true
+fi
+
+# 2. Conditional LINE Doze whitelist cleanup (ONLY when legacy flag file exists)
+if [ -f "${LINE_DOZE_FLAG}" ]; then
+    dumpsys deviceidle whitelist -jp.naver.line.android >/dev/null 2>&1 || true
+    rm -f "${LINE_DOZE_FLAG}" 2>/dev/null || true
+fi
+
+# 3. Network congestion control (default: bbr3 -> bbr fallback + fq; alt: cubic + fq_codel)
+NET_MODE="$(getprop persist.sys.nezha.net_cc_mode 2>/dev/null || true)"
+[ -z "${NET_MODE}" ] && NET_MODE="bbr3"
+
+QDISC_TARGET="fq"
+CC_TARGET="cubic"
+if [ "${NET_MODE}" = "cubic" ]; then
+    CC_TARGET="cubic"
+    QDISC_TARGET="fq_codel"
+else
+    AVAIL_CC="$(cat /proc/sys/net/ipv4/tcp_available_congestion_control 2>/dev/null || true)"
+    case " ${AVAIL_CC} " in
+        *" bbr3 "*) CC_TARGET="bbr3" ;;
+        *" bbr "*)  CC_TARGET="bbr" ;;
+        *)          CC_TARGET="cubic"; QDISC_TARGET="fq_codel" ;;
+    esac
+fi
+
+if [ -w /proc/sys/net/ipv4/tcp_congestion_control ]; then
+    printf '%s\n' "${CC_TARGET}" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
+fi
+if [ -w /proc/sys/net/core/default_qdisc ]; then
+    printf '%s\n' "${QDISC_TARGET}" > /proc/sys/net/core/default_qdisc 2>/dev/null || true
+fi
+
+# Apply tc qdisc ONLY on the active default-route interface (protect VoLTE/VoWiFi IMS rmnet_data*)
+DEFAULT_IFACE="$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+if [ -n "${DEFAULT_IFACE}" ] && command -v tc >/dev/null 2>&1; then
+    tc qdisc replace dev "${DEFAULT_IFACE}" root "${QDISC_TARGET}" 2>/dev/null || true
+fi
+
+# 4. Taiwan CHT CGNAT / 464XLAT tuning (default enabled)
+CGNAT_EN="$(getprop persist.sys.nezha.net_cgnat_enable 2>/dev/null || true)"
+[ -z "${CGNAT_EN}" ] && CGNAT_EN="1"
+KA_TIME="$(getprop persist.sys.nezha.net_keepalive_time 2>/dev/null || true)"
+case "${KA_TIME}" in
+    240|300|480) ;;
+    *) KA_TIME="240" ;;
+esac
+
+if [ "${CGNAT_EN}" = "1" ]; then
+    backup_sysctl_once tcp_keepalive_time /proc/sys/net/ipv4/tcp_keepalive_time
+    backup_sysctl_once tcp_keepalive_intvl /proc/sys/net/ipv4/tcp_keepalive_intvl
+    backup_sysctl_once tcp_keepalive_probes /proc/sys/net/ipv4/tcp_keepalive_probes
+    backup_sysctl_once tcp_mtu_probing /proc/sys/net/ipv4/tcp_mtu_probing
+    backup_sysctl_once tcp_ecn /proc/sys/net/ipv4/tcp_ecn
+    backup_sysctl_once tcp_slow_start_after_idle /proc/sys/net/ipv4/tcp_slow_start_after_idle
+
+    sysctl -w \
+        "net.ipv4.tcp_keepalive_time=${KA_TIME}" \
+        "net.ipv4.tcp_keepalive_intvl=30" \
+        "net.ipv4.tcp_keepalive_probes=4" \
+        "net.ipv4.tcp_mtu_probing=1" \
+        "net.ipv4.tcp_ecn=2" \
+        "net.ipv4.tcp_slow_start_after_idle=0" >/dev/null 2>&1 || true
+else
+    restore_sysctl_if_backed_up tcp_keepalive_time /proc/sys/net/ipv4/tcp_keepalive_time
+    restore_sysctl_if_backed_up tcp_keepalive_intvl /proc/sys/net/ipv4/tcp_keepalive_intvl
+    restore_sysctl_if_backed_up tcp_keepalive_probes /proc/sys/net/ipv4/tcp_keepalive_probes
+    restore_sysctl_if_backed_up tcp_mtu_probing /proc/sys/net/ipv4/tcp_mtu_probing
+    restore_sysctl_if_backed_up tcp_ecn /proc/sys/net/ipv4/tcp_ecn
+    restore_sysctl_if_backed_up tcp_slow_start_after_idle /proc/sys/net/ipv4/tcp_slow_start_after_idle
+fi
+
+# 5. ADIOS I/O scheduler (default enabled, backs up original per block device once)
+ADIOS_EN="$(getprop persist.sys.nezha.io_adios_enable 2>/dev/null || true)"
+[ -z "${ADIOS_EN}" ] && ADIOS_EN="1"
+for sched in /sys/block/sd*/queue/scheduler; do
+    [ -r "${sched}" ] && [ -w "${sched}" ] || continue
+    dev_name="$(basename "$(dirname "$(dirname "${sched}")")")"
+    bk="${BACKUP_DIR}/iosched_${dev_name}"
+    if [ ! -f "${bk}" ]; then
+        cur="$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "${sched}" 2>/dev/null)"
+        [ -n "${cur}" ] && printf '%s\n' "${cur}" > "${bk}" 2>/dev/null || true
+    fi
+    if [ "${ADIOS_EN}" = "1" ]; then
+        case " $(cat "${sched}" 2>/dev/null) " in
+            *" adios "*|*" [adios] "*)
+                printf 'adios\n' > "${sched}" 2>/dev/null || true
+                ;;
+        esac
+    else
+        if [ -f "${bk}" ]; then
+            orig="$(cat "${bk}" 2>/dev/null | tr -d '[:space:]')"
+            [ -n "${orig}" ] && printf '%s\n' "${orig}" > "${sched}" 2>/dev/null || true
+        fi
+    fi
+done
+
+# 6. Restore saved touch preferences (via /system_ext/bin/nezha_touchctl)
+if [ -x /system_ext/bin/nezha_touchctl ]; then
+    TRATE="$(getprop persist.sys.nezha.touch_rate 2>/dev/null || true)"
+    case "${TRATE}" in
+        auto|300|eco) /system_ext/bin/nezha_touchctl "${TRATE}" >/dev/null 2>&1 || true ;;
+    esac
+    TWET="$(getprop persist.sys.nezha.touch_wet 2>/dev/null || true)"
+    case "${TWET}" in
+        0|1) /system_ext/bin/nezha_touchctl wet "${TWET}" >/dev/null 2>&1 || true ;;
+    esac
+    TEDGE="$(getprop persist.sys.nezha.touch_edge 2>/dev/null || true)"
+    case "${TEDGE}" in
+        0|1|2|3) /system_ext/bin/nezha_touchctl edge "${TEDGE}" >/dev/null 2>&1 || true ;;
+    esac
+fi
+
+# 7. Restore saved focus ring daemon ONLY if mode != off (zero resident when off)
+RING_MODE="$(getprop persist.sys.nezha.ring_mode 2>/dev/null || true)"
+case "${RING_MODE}" in
+    volume|scroll|brightness)
+        if [ -x /system_ext/bin/nezha_ringd ]; then
+            pkill -x nezha_ringd >/dev/null 2>&1 || true
+            nohup /system_ext/bin/nezha_ringd "${RING_MODE}" </dev/null >/dev/null 2>&1 &
+        fi
+        ;;
+    *)
+        pkill -x nezha_ringd >/dev/null 2>&1 || true
+        ;;
+esac
+
+# 8. One-shot Taiwan NTP server (only when unset)
+CUR_NTP="$(settings get global ntp_server 2>/dev/null || true)"
+if [ -z "${CUR_NTP}" ] || [ "${CUR_NTP}" = "null" ]; then
+    settings put global ntp_server clock.stdtime.gov.tw >/dev/null 2>&1 || true
+fi
+
+exit 0

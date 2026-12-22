@@ -4343,13 +4343,13 @@ def _make_fake_boot_img(version: int, kmi_tag: bytes, ikconfig_text: str | None 
     return bytes(hdr) + payload
 
 
-def test_custom_boot_gki_mode_and_verify_guard(tmp_path: Path):
+def test_custom_no_ksu_gki_with_lkm_and_verify_guard(tmp_path: Path):
     import sys
     sys.path.insert(0, str(REPO_ROOT / "scripts"))
     import selinux_merge as sm
     import verify_rom_package as vrp
 
-    # 1. CLI --custom-boot / --skip-custom-boot dry-run
+    # 1. CLI --custom-boot / --custom-boot-has-ksu / --skip-custom-boot dry-run
     dummy_in = tmp_path / "rom_in"
     dummy_in.mkdir()
     custom_b = tmp_path / "my_gki_boot.img"
@@ -4358,7 +4358,13 @@ def test_custom_boot_gki_mode_and_verify_guard(tmp_path: Path):
         ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--custom-boot", str(custom_b), "--dry-run"],
         capture_output=True, text=True, check=True,
     )
-    assert "PURE GKI CUSTOM BOOT" in dry.stdout
+    assert "CUSTOM No-KSU GKI + LKM KernelSU" in dry.stdout
+    assert "keeps patch_ksu.sh" in dry.stdout
+    dry_bksu = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--custom-boot", str(custom_b), "--custom-boot-has-ksu", "--dry-run"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "built-in KSU" in dry_bksu.stdout
     dry_skip = subprocess.run(
         ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--custom-boot", str(custom_b), "--skip-custom-boot", "--dry-run"],
         capture_output=True, text=True, check=True,
@@ -4369,7 +4375,7 @@ def test_custom_boot_gki_mode_and_verify_guard(tmp_path: Path):
     assert "boot_stock.img" in sm.ALLOWED_RELEASE_IMAGES
     assert len(sm.ALLOWED_RELEASE_IMAGES) == 11
 
-    # 3. Pure GKI verification guards: happy path, init_boot mismatch, header version mismatch, KMI mismatch, missing IKCONFIG -> WARN
+    # 3. Default No-KSU GKI + LKM verification guards
     rel = tmp_path / "rel"
     imgs = rel / "images"
     imgs.mkdir(parents=True)
@@ -4377,19 +4383,30 @@ def test_custom_boot_gki_mode_and_verify_guard(tmp_path: Path):
 
     (imgs / "boot_stock.img").write_bytes(_make_fake_boot_img(4, b"android16-6.12"))
     (imgs / "boot.img").write_bytes(_make_fake_boot_img(4, b"android16-6.12", ok_cfg))
-    ib_bytes = _make_fake_boot_img(4, b"init_stock")
-    (imgs / "init_boot.img").write_bytes(ib_bytes)
-    (imgs / "init_boot_stock.img").write_bytes(ib_bytes)
+    ib_stock = _make_fake_boot_img(4, b"init_stock")
+    ib_lkm = _make_fake_boot_img(4, b"init_ksu_patched")
+    (imgs / "init_boot_stock.img").write_bytes(ib_stock)
+    (imgs / "init_boot.img").write_bytes(ib_lkm)
     rep_ok = vrp.CheckReport()
     vrp.verify_custom_gki_kernel(rel, imgs, rep_ok, dlkm_kmi="android16-6.12")
     assert rep_ok.failed_count == 0
 
-    # init_boot != init_boot_stock -> FAIL
-    (imgs / "init_boot.img").write_bytes(_make_fake_boot_img(4, b"init_ksu_patched"))
-    rep_ib = vrp.CheckReport()
-    vrp.verify_custom_gki_kernel(rel, imgs, rep_ib, dlkm_kmi="android16-6.12")
-    assert any(st == "FAIL" and "init_boot" in t for st, t, _ in rep_ib.items)
-    (imgs / "init_boot.img").write_bytes(ib_bytes)
+    # Default No-KSU GKI with unpatched init_boot == init_boot_stock -> FAIL!
+    (imgs / "init_boot.img").write_bytes(ib_stock)
+    rep_unpatched = vrp.CheckReport()
+    vrp.verify_custom_gki_kernel(rel, imgs, rep_unpatched, dlkm_kmi="android16-6.12")
+    assert any(st == "FAIL" and "init_boot" in t for st, t, _ in rep_unpatched.items)
+
+    # Built-in KSU mode (opt-in): init_boot == init_boot_stock PASSES; != FAILS
+    (rel / "BUILD_INFO.txt").write_text("Kernel Mode      : Custom GKI (built-in KSU, my.img)\n", encoding="utf-8")
+    rep_bk_ok = vrp.CheckReport()
+    vrp.verify_custom_gki_kernel(rel, imgs, rep_bk_ok, dlkm_kmi="android16-6.12")
+    assert rep_bk_ok.failed_count == 0
+    (imgs / "init_boot.img").write_bytes(ib_lkm)
+    rep_bk_bad = vrp.CheckReport()
+    vrp.verify_custom_gki_kernel(rel, imgs, rep_bk_bad, dlkm_kmi="android16-6.12")
+    assert any(st == "FAIL" and "init_boot" in t for st, t, _ in rep_bk_bad.items)
+    (rel / "BUILD_INFO.txt").unlink()
 
     # header version mismatch -> FAIL
     (imgs / "boot.img").write_bytes(_make_fake_boot_img(3, b"android16-6.12", ok_cfg))
@@ -4474,7 +4491,7 @@ def test_tw_region_profile_keep_and_extra_debloat():
         assert kept not in effective, f"Protected TW package leaked into effective debloat: {kept}"
 
 
-def test_scene_hook_ignores_transient_overlays_jvm(tmp_path: Path):
+def test_scene_hook_transient_overlays_and_camera_yield_jvm(tmp_path: Path):
     src_dir = tmp_path / "src"
     cls_dir = tmp_path / "cls"
     cls_dir.mkdir(parents=True)
@@ -4524,7 +4541,26 @@ public class TestOverlayGuard {
             throw new AssertionError("exit to home must still dispatch");
         if (events.size() != 2 || !"com.game.genshin->com.miui.home".equals(events.get(1)))
             throw new AssertionError("unexpected events: " + events);
-        System.out.println("OVERLAY_GUARD_OK");
+
+        // Camera yield checks for focus ring mapping
+        if (!NezhaSceneHook.isCameraPackage("com.android.camera")) throw new AssertionError("android camera");
+        if (!NezhaSceneHook.isCameraPackage("com.miui.camera")) throw new AssertionError("miui camera");
+        if (!NezhaSceneHook.isCameraPackage("com.xiaomi.camera.pro")) throw new AssertionError("xiaomi camera prefix");
+        if (NezhaSceneHook.isCameraPackage("com.miui.home")) throw new AssertionError("home is not camera");
+
+        List<String> camEv = new ArrayList<>();
+        NezhaSceneHook.Dispatcher camDisp = (np, pp) -> camEv.add(pp + "->" + np);
+        if (NezhaSceneHook.evaluateCameraYield("com.android.camera", "com.miui.home", "off", camDisp))
+            throw new AssertionError("ring_mode=off must never yield");
+        if (!NezhaSceneHook.evaluateCameraYield("com.android.camera", "com.miui.home", "volume", camDisp))
+            throw new AssertionError("entering camera must yield");
+        if (!NezhaSceneHook.evaluateCameraYield("com.miui.home", "com.android.camera", "volume", camDisp))
+            throw new AssertionError("leaving camera must resume");
+        if (NezhaSceneHook.evaluateCameraYield("com.android.chrome", "com.miui.home", "scroll", camDisp))
+            throw new AssertionError("non-camera switch must not yield");
+        if (camEv.size() != 2) throw new AssertionError("expected 2 camera yield events, got " + camEv);
+
+        System.out.println("OVERLAY_AND_CAMERA_YIELD_OK");
     }
 }
 """,
@@ -4537,7 +4573,7 @@ public class TestOverlayGuard {
         str(REPO_ROOT / "scripts" / "hooks" / "NezhaSceneHook.java"),
     ])
     out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestOverlayGuard"], text=True)
-    assert "OVERLAY_GUARD_OK" in out
+    assert "OVERLAY_AND_CAMERA_YIELD_OK" in out
 
 
 def test_biometric_face_weak_and_countdown_hooks_jvm(tmp_path: Path):
@@ -4729,7 +4765,11 @@ public class TestAllHelpers {
         assert 'File("/sys' not in code and 'File("/vendor' not in code
 
     cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
-    for k in ('"app_locales"', '"app_angle_modes"', '"app_firewall_blocked"', '"app_ops_overrides"'):
+    for k in (
+        '"app_locales"', '"app_angle_modes"', '"app_firewall_blocked"', '"app_ops_overrides"',
+        '"touch_rate_mode"', '"touch_wet"', '"touch_edge"', '"ring_mode"',
+        '"net_cc_mode"', '"net_cgnat_enable"', '"net_keepalive_time"', '"io_adios_enable"', '"zram_algo"',
+    ):
         assert k in cb_txt, f"ConfigBackupHelper missing {k}"
     assert "nezha_keybox_xml" in cb_txt
 
@@ -4740,5 +4780,79 @@ def test_art_optimizer_uses_full_flag_for_launcher():
     assert " -f --full " in txt
     assert "pm art dump" in txt
     assert ".odex" in txt
+
+
+def test_touchctl_and_ringd_c_sources_compile_and_guards(tmp_path: Path):
+    import shutil
+    touch_c = REPO_ROOT / "tools" / "nezha_touchctl.c"
+    ring_c = REPO_ROOT / "tools" / "nezha_ringd.c"
+    assert touch_c.is_file() and ring_c.is_file()
+
+    t_txt = touch_c.read_text(encoding="utf-8")
+    assert "strtol" in t_txt
+    assert "ERANGE" in t_txt
+    assert "Unknown rate mode" in t_txt
+    assert "return 2;" in t_txt
+
+    r_txt = ring_c.read_text(encoding="utf-8")
+    assert "wm size" in r_txt
+    assert "540" not in r_txt
+    assert "logcat" not in r_txt
+    assert "int32_t" in r_txt
+    assert "EV_REL" in r_txt
+    assert "maxic, focus_ring_bridge" in r_txt
+
+    setup_txt = (REPO_ROOT / "scripts" / "setup_nezha_control.sh").read_text(encoding="utf-8")
+    assert "nezha_touchctl" in setup_txt and "nezha_ringd" in setup_txt and "0755" in setup_txt
+    sm_txt = (REPO_ROOT / "scripts" / "selinux_merge.py").read_text(encoding="utf-8")
+    assert "/system_ext/bin/nezha_touchctl u:object_r:system_file:s0" in sm_txt
+    assert "/system_ext/bin/nezha_ringd u:object_r:system_file:s0" in sm_txt
+
+    cc = shutil.which("aarch64-linux-gnu-gcc")
+    if cc:
+        for name, src in (("nezha_touchctl", touch_c), ("nezha_ringd", ring_c)):
+            out_bin = tmp_path / name
+            subprocess.check_call([cc, "-static", "-Os", "-Wall", "-Wextra", "-Werror", "-s", "-o", str(out_bin), str(src)])
+            assert out_bin.is_file() and out_bin.stat().st_size > 0
+            finfo = subprocess.check_output(["file", str(out_bin)], text=True)
+            assert "ARM aarch64" in finfo and "statically linked" in finfo
+
+
+def test_disp_param_and_kernel_tuning_boot_scripts_safety():
+    import re
+    disp_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "DisplayDimmingHelper.java").read_text(encoding="utf-8")
+    assert "disp-DSI-0/disp_param" in disp_txt
+    assert "disp-DSI-1/disp_param" in disp_txt
+    assert '"1 1"' in disp_txt and '"1 0"' in disp_txt
+    assert '"28 1"' in disp_txt and '"28 0"' in disp_txt
+    assert '"8 1"' in disp_txt and '"8 0"' in disp_txt
+    assert "SuExecutor." in disp_txt
+    assert "烙印" in disp_txt
+
+    gb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "GameBoostHelper.java").read_text(encoding="utf-8")
+    assert "if (!forceOverride && isNezhaTunerModuleActive())" not in gb_txt
+    assert "if (!isNezhaTunerModuleActive())" not in gb_txt
+
+    zram_sh = REPO_ROOT / "scripts" / "ksu_boot" / "nezha_zram_early.sh"
+    hw_sh = REPO_ROOT / "scripts" / "ksu_boot" / "nezha_hw_boot.sh"
+    subprocess.run(["sh", "-n", str(zram_sh)], check=True)
+    subprocess.run(["sh", "-n", str(hw_sh)], check=True)
+
+    z_code = "\n".join(ln for ln in zram_sh.read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#"))
+    assert "swapoff" not in z_code
+    assert "while " not in z_code and "for " not in z_code
+    assert "/data/adb/nezha_zram_status" in z_code
+
+    h_code = "\n".join(ln for ln in hw_sh.read_text(encoding="utf-8").splitlines() if not ln.lstrip().startswith("#"))
+    assert "ip route get 1.1.1.1" in h_code
+    assert 'tc qdisc replace dev "${DEFAULT_IFACE}"' in h_code
+    assert "nezha all 1" in h_code and "nezha all 0" in h_code
+    assert "/data/adb/nezha_tuner/line_doze_added" in h_code
+    assert "dumpsys deviceidle whitelist -jp.naver.line.android" in h_code
+    assert "clock.stdtime.gov.tw" in h_code
+    for forbidden in ("shipmode_count_reset", "ovpgate", "fsw", "cc_toggle", "pps_ptf"):
+        assert forbidden not in h_code and forbidden not in z_code and forbidden not in disp_txt
+    # Ensure no traversal over rmnet_data* in tc qdisc lines
+    assert not re.search(r"for\s+\S+\s+in\s+.*rmnet_data", h_code)
 
 

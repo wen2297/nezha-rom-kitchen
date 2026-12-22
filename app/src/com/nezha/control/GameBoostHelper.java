@@ -148,12 +148,6 @@ public final class GameBoostHelper {
         if (!isValidVfsCachePressure(pressure)) {
             return new IntegrityHelper.OpResult(false, "不支援的 vfs_cache_pressure 數值（僅限 60 / 100）");
         }
-        if (!forceOverride && isNezhaTunerModuleActive()) {
-            return new IntegrityHelper.OpResult(
-                    false,
-                    "偵測到 NezhaTuner 模組啟用中，建議由內核接管以避免雙邊搶寫；若仍要手動覆寫請先解鎖確認。"
-            );
-        }
         String cmd = "(sysctl -w vm.vfs_cache_pressure=" + pressure + " 2>/dev/null || echo "
                 + pressure + " > /proc/sys/vm/vfs_cache_pressure) && setprop "
                 + NezhaProps.PROP_VFS_CACHE_PRESSURE + " " + pressure;
@@ -181,12 +175,6 @@ public final class GameBoostHelper {
     public static IntegrityHelper.OpResult applyUfsReadAheadKb(int kb, boolean forceOverride) {
         if (!isValidReadAheadKb(kb)) {
             return new IntegrityHelper.OpResult(false, "不支援的預讀值（僅限 256 / 512 / 1024 KB）");
-        }
-        if (!forceOverride && isNezhaTunerModuleActive()) {
-            return new IntegrityHelper.OpResult(
-                    false,
-                    "偵測到 NezhaTuner 模組啟用中，建議由內核接管以避免雙邊搶寫；若仍要手動覆寫請先解鎖確認。"
-            );
         }
         String cmd = "applied=0\n"
                 + "for f in /sys/block/sd*/queue/read_ahead_kb /sys/block/dm-*/queue/read_ahead_kb; do\n"
@@ -452,15 +440,13 @@ public final class GameBoostHelper {
         if (isValidCachedProcs(cachedProcs)) {
             applyMaxCachedProcesses(cachedProcs);
         }
-        if (!isNezhaTunerModuleActive()) {
-            int pressure = PrivilegedHelper.getPropInt(NezhaProps.PROP_VFS_CACHE_PRESSURE, 0);
-            if (isValidVfsCachePressure(pressure)) {
-                applyVfsCachePressure(pressure, false);
-            }
-            int ufsKb = PrivilegedHelper.getPropInt(NezhaProps.PROP_UFS_READ_AHEAD, 0);
-            if (isValidReadAheadKb(ufsKb)) {
-                applyUfsReadAheadKb(ufsKb, false);
-            }
+        int pressure = PrivilegedHelper.getPropInt(NezhaProps.PROP_VFS_CACHE_PRESSURE, 0);
+        if (isValidVfsCachePressure(pressure)) {
+            applyVfsCachePressure(pressure, true);
+        }
+        int ufsKb = PrivilegedHelper.getPropInt(NezhaProps.PROP_UFS_READ_AHEAD, 0);
+        if (isValidReadAheadKb(ufsKb)) {
+            applyUfsReadAheadKb(ufsKb, true);
         }
     }
 

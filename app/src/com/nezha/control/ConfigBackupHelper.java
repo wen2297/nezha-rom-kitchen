@@ -234,6 +234,9 @@ public final class ConfigBackupHelper {
                 "app_locales", "app_angle_modes", "app_firewall_blocked", "app_ops_overrides",
                 "lock_120hz", "force_high_blur", "freeform_unlimited",
                 "charge_limit", "hw_touch_300hz", "hw_camera_map",
+                "touch_rate_mode", "touch_wet", "touch_edge", "ring_mode",
+                "net_cc_mode", "net_cgnat_enable", "net_keepalive_time",
+                "io_adios_enable", "zram_algo",
                 "keybox_enable", "keybox_targets"
         };
         for (String k : keys) {
@@ -355,6 +358,15 @@ public final class ConfigBackupHelper {
             root.put("charge_limit", PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0));
             root.put("hw_touch_300hz", PrivilegedHelper.getProp(NezhaProps.PROP_HW_TOUCH_300HZ, "0"));
             root.put("hw_camera_map", HardwareControlHelper.getCameraMapPreference());
+            root.put("touch_rate_mode", TouchControlHelper.getSavedRateMode());
+            root.put("touch_wet", TouchControlHelper.getSavedWetMode() ? "1" : "0");
+            root.put("touch_edge", TouchControlHelper.getSavedEdgeLevel());
+            root.put("ring_mode", FocusRingHelper.getSavedMode());
+            root.put("net_cc_mode", KernelTuningHelper.getNetCcMode());
+            root.put("net_cgnat_enable", KernelTuningHelper.isCgnatEnabled() ? "1" : "0");
+            root.put("net_keepalive_time", KernelTuningHelper.getKeepaliveTime());
+            root.put("io_adios_enable", KernelTuningHelper.isAdiosEnabled() ? "1" : "0");
+            root.put("zram_algo", KernelTuningHelper.getZramAlgo());
 
             // Keybox mode & target list ONLY (never XML / private key / certs)
             root.put("keybox_enable", PrivilegedHelper.getProp(IntegrityHelper.PROP_KEYBOX_ENABLE, "0"));
@@ -559,6 +571,39 @@ public final class ConfigBackupHelper {
             }
             if (cfg.has("hw_camera_map")) {
                 HardwareControlHelper.setCameraMapPreference(cfg.optString("hw_camera_map", "stock"));
+            }
+            if (cfg.has("touch_rate_mode")) {
+                String rm = cfg.optString("touch_rate_mode", "auto");
+                if (TouchControlHelper.isValidRateMode(rm)) TouchControlHelper.setRateMode(rm);
+            }
+            if (cfg.has("touch_wet")) {
+                TouchControlHelper.setWetMode("1".equals(cfg.optString("touch_wet", "0")));
+            }
+            if (cfg.has("touch_edge")) {
+                int lv = cfg.optInt("touch_edge", 0);
+                if (TouchControlHelper.isValidEdgeLevel(lv)) TouchControlHelper.setEdgeLevel(lv);
+            }
+            if (cfg.has("ring_mode")) {
+                String rg = cfg.optString("ring_mode", "off");
+                if (FocusRingHelper.isValidMode(rg)) FocusRingHelper.setMode(rg);
+            }
+            if (cfg.has("net_cc_mode")) {
+                String cc = cfg.optString("net_cc_mode", "bbr3");
+                if (KernelTuningHelper.isValidCcMode(cc)) PrivilegedHelper.setProp(KernelTuningHelper.PROP_NET_CC_MODE, cc);
+            }
+            if (cfg.has("net_cgnat_enable")) {
+                PrivilegedHelper.setProp(KernelTuningHelper.PROP_NET_CGNAT_ENABLE, "0".equals(cfg.optString("net_cgnat_enable", "1")) ? "0" : "1");
+            }
+            if (cfg.has("net_keepalive_time")) {
+                int ka = cfg.optInt("net_keepalive_time", 240);
+                if (KernelTuningHelper.isValidKeepalive(ka)) PrivilegedHelper.setProp(KernelTuningHelper.PROP_NET_KEEPALIVE_TIME, String.valueOf(ka));
+            }
+            if (cfg.has("io_adios_enable")) {
+                PrivilegedHelper.setProp(KernelTuningHelper.PROP_IO_ADIOS_ENABLE, "0".equals(cfg.optString("io_adios_enable", "1")) ? "0" : "1");
+            }
+            if (cfg.has("zram_algo")) {
+                String za = cfg.optString("zram_algo", "lz4");
+                if (KernelTuningHelper.isValidZramAlgo(za)) PrivilegedHelper.setProp(KernelTuningHelper.PROP_ZRAM_ALGO, za);
             }
             if (cfg.has("keybox_enable")) {
                 IntegrityHelper.setKeyboxEnabled("1".equals(cfg.optString("keybox_enable", "0")));

@@ -230,3 +230,17 @@ HELPER_EOF
 
 chmod 0755 "${HELPER_PATH}"
 echo "[nezha-ctrl] Generated executable helper -> ${HELPER_PATH#${EXTRACTED_DIR}/}"
+
+# 4. Compile & install static ARM64 native helpers (nezha_touchctl & nezha_ringd)
+CC_ARM64="$(command -v aarch64-linux-gnu-gcc || true)"
+for tool_name in nezha_touchctl nezha_ringd; do
+    src_c="${REPO_ROOT}/tools/${tool_name}.c"
+    dst_bin="${APP_TARGET_BASE}/bin/${tool_name}"
+    if [[ -f "${src_c}" && -n "${CC_ARM64}" ]]; then
+        "${CC_ARM64}" -static -Os -Wall -Wextra -Werror -s -o "${dst_bin}" "${src_c}"
+        chmod 0755 "${dst_bin}"
+        echo "[nezha-ctrl] Compiled & installed ${tool_name} -> ${dst_bin#${EXTRACTED_DIR}/} (0755)"
+    elif [[ -f "${src_c}" ]]; then
+        echo "[nezha-ctrl] [WARN] aarch64-linux-gnu-gcc not found; skipping ${tool_name} build" >&2
+    fi
+done
