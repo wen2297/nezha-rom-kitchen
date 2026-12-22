@@ -4449,22 +4449,44 @@ def test_upgrade_cleaner_same_base_version_trigger():
     assert 'tweaks["ro.nezha.rom.build_ts"] = build_ts' in build_txt
 
 
-def test_tw_region_profile_keep_and_extra_debloat():
+def test_tw_region_profile_keep_and_extra_debloat(tmp_path: Path):
     keep_tw = REPO_ROOT / "config" / "keep_tw.list"
-    deb_tw = REPO_ROOT / "config" / "debloat_tw_extra.list"
+    deb_tw = REPO_ROOT / "config" / "debloat_tw.list"
+    deb_global = REPO_ROOT / "config" / "debloat_global.list"
+    old_extra = REPO_ROOT / "config" / "debloat_tw_extra.list"
     assert keep_tw.is_file() and deb_tw.is_file()
+    assert not old_extra.exists(), "debloat_tw_extra.list must be removed after merging into debloat_tw.list"
 
-    keep_pkgs = {
-        ln.split("#", 1)[0].strip()
-        for ln in keep_tw.read_text(encoding="utf-8").splitlines()
-        if ln.split("#", 1)[0].strip()
-    }
-    deb_pkgs = [
-        ln.split("#", 1)[0].strip()
-        for ln in deb_tw.read_text(encoding="utf-8").splitlines()
-        if ln.split("#", 1)[0].strip()
-    ]
-    assert len(deb_pkgs) == 12
+    def _parse_pkgs(p: Path):
+        return [
+            ln.split("#", 1)[0].strip()
+            for ln in p.read_text(encoding="utf-8").splitlines()
+            if ln.split("#", 1)[0].strip()
+        ]
+
+    keep_pkgs = set(_parse_pkgs(keep_tw))
+    deb_pkgs = _parse_pkgs(deb_tw)
+    global_pkgs = set(_parse_pkgs(deb_global))
+
+    assert len(deb_pkgs) == len(set(deb_pkgs)), "debloat_tw.list must not contain duplicates"
+    assert global_pkgs.issubset(set(deb_pkgs)), "debloat_tw.list must include all debloat_global.list entries"
+
+    for extra_req in (
+        "com.miui.daemon",
+        "com.miui.android.fashiongallery",
+        "com.miui.hybrid",
+        "com.miui.hybrid.accessory",
+        "com.xiaomi.barrage",
+        "com.miui.touchassistant",
+        "com.miui.phrase",
+        "com.tencent.soter.soterserver",
+        "com.android.traceur",
+        "com.android.providers.partnerbookmarks",
+        "com.android.egg",
+        "com.google.android.printservice.recommendation",
+    ):
+        assert extra_req in deb_pkgs, f"debloat_tw.list missing TW extra item: {extra_req}"
+
     for req in (
         "com.xiaomi.incallui",
         "com.android.cellbroadcastreceiver",
@@ -4475,20 +4497,39 @@ def test_tw_region_profile_keep_and_extra_debloat():
     ):
         assert req in keep_pkgs, f"keep_tw.list missing {req}"
     assert "com.miui.yellowpage" not in keep_pkgs
+    assert "com.miui.yellowpage" in deb_pkgs
     assert "com.miui.joyose" not in deb_pkgs
-    assert "com.miui.daemon" in deb_pkgs
+    assert not (keep_pkgs & set(deb_pkgs)), f"Overlap between keep_tw.list and debloat_tw.list: {keep_pkgs & set(deb_pkgs)}"
 
-    # Verify original 3-arg resolve_debloat_packages signature works untouched
+    # Verify original 3-arg resolve_debloat_packages signature works untouched with standalone debloat_tw.list
     import selinux_merge as sm
-    effective = sm.resolve_debloat_packages(
-        REPO_ROOT / "config" / "debloat_global.list",
-        deb_tw,
-        keep_tw,
-    )
-    assert "com.miui.yellowpage" in effective or "com.miui.yellowpage" not in keep_pkgs
+    effective = sm.resolve_debloat_packages(deb_tw, None, keep_tw)
+    assert "com.miui.yellowpage" in effective
     assert "com.miui.daemon" in effective
     for kept in keep_pkgs:
         assert kept not in effective, f"Protected TW package leaked into effective debloat: {kept}"
+
+    # Verify build_rom.sh --region tw & --region tw_global alias dry-run + BUILD_INFO label
+    dummy_in = tmp_path / "tw_rom_in"
+    dummy_in.mkdir()
+    dry_tw = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--region", "tw", "--dry-run"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "Region          : tw" in dry_tw.stdout
+    dry_alias = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--region", "tw_global", "--dry-run"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "Region          : tw" in dry_alias.stdout
+    build_txt = (REPO_ROOT / "build_rom.sh").read_text(encoding="utf-8")
+    assert "tw (debloat_tw.list + keep_tw.list)" in build_txt
+
+    # Verify interactive OneClick_Build_Nezha.ps1 menu includes Taiwan (TWXM) option
+    ps1_txt = (REPO_ROOT / "scripts" / "OneClick_Build_Nezha.ps1").read_text(encoding="utf-8-sig")
+    assert "台灣版（TWXM）" in ps1_txt
+    assert "debloat_tw.list" in ps1_txt
+    assert '$RegionArg = "tw"' in ps1_txt
 
 
 def test_scene_hook_transient_overlays_and_camera_yield_jvm(tmp_path: Path):

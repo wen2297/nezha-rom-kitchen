@@ -84,7 +84,7 @@ Options:
   -o, --output <dir>        Output release directory (default: ./out/nezha_<timestamp>)
   -w, --work-dir <dir>      Working directory for partition images (default: ./work/nezha_<timestamp>)
   --extract-dir <dir>       POSIX working directory for extracted EROFS trees (default: <work-dir>/extracted)
-  -r, --region <mode>       Debloat region list: auto | cn | global | tw_global (default: auto)
+  -r, --region <mode>       Debloat region list: auto | cn | global | tw (alias: tw_global) (default: auto)
   --kmi <kmi>               Override KernelSU GKI KMI (default: auto-detect / android16-6.12)
   --lkm <path.ko>           Optional local kernelsu.ko for offline KSU patching
   --custom-boot <path>      Custom No-KSU GKI boot.img (backs up boot_stock.img, KEEPS LKM patch_ksu.sh on init_boot)
@@ -159,8 +159,9 @@ if [[ ! -e "${INPUT_ROM}" ]]; then
 fi
 
 case "${REGION}" in
-    auto|cn|global|tw_global) ;;
-    *) log_err "Invalid --region '${REGION}'. Must be auto, cn, global, or tw_global."; exit 1 ;;
+    auto|cn|global|tw) ;;
+    tw_global) REGION="tw" ;;
+    *) log_err "Invalid --region '${REGION}'. Must be auto, cn, global, tw, or tw_global."; exit 1 ;;
 esac
 
 # Auto-detect custom No-KSU GKI kernel image if not explicitly specified or skipped
@@ -665,11 +666,11 @@ verify_extracted_device() {
 }
 verify_extracted_device
 
-# Auto-detect ROM region (CN vs Global vs TW Global) if --region auto
+# Auto-detect ROM region (CN vs Global vs Taiwan) if --region auto
 detect_region() {
     case "${ROM_BASENAME}" in
         *tw_global*|*TWXM*)
-            echo "tw_global"
+            echo "tw"
             return 0
             ;;
     esac
@@ -683,7 +684,7 @@ detect_region() {
         if grep -qiE '^ro\.product\.mod_device=.*tw_global' "${pf}" || \
            grep -qiE '^ro\.miui\.build\.region=tw\b' "${pf}" || \
            grep -qiE '^ro\.(product\.|system\.)?build\.version\.incremental=.*TWXM' "${pf}"; then
-            echo "tw_global"
+            echo "tw"
             return 0
         fi
         if grep -qiE '^ro\.product\.mod_device=.*_global' "${pf}" || \
@@ -709,11 +710,7 @@ DEBLOAT_REPORT="${WORK_DIR}/meta/debloat_report.txt"
 : > "${DEBLOAT_REPORT}"
 
 if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
-    BASE_REGION="${REGION}"
-    if [[ "${REGION}" == "tw_global" ]]; then
-        BASE_REGION="global"
-    fi
-    DEBLOAT_LIST="${CONFIG_DIR}/debloat_${BASE_REGION}.list"
+    DEBLOAT_LIST="${CONFIG_DIR}/debloat_${REGION}.list"
     if [[ ! -f "${DEBLOAT_LIST}" ]]; then
         log_err "Debloat list not found: ${DEBLOAT_LIST}"
         exit 1
@@ -724,19 +721,15 @@ if [[ "${SKIP_DEBLOAT}" -eq 0 ]]; then
     CUSTOM_KEEP="${CONFIG_DIR}/keep_custom.list"
     RESOLVE_ARGS=(--base "${DEBLOAT_LIST}")
 
-    if [[ "${REGION}" == "tw_global" ]]; then
-        MERGED_DEL="${WORK_DIR}/meta/tw_merged_debloat.list"
+    [[ -f "${CUSTOM_DEBLOAT}" ]] && RESOLVE_ARGS+=(--custom-debloat "${CUSTOM_DEBLOAT}") && log_info "  + Merging custom debloat list: ${CUSTOM_DEBLOAT}"
+    if [[ "${REGION}" == "tw" ]]; then
         MERGED_KEEP="${WORK_DIR}/meta/tw_merged_keep.list"
-        : > "${MERGED_DEL}"
         : > "${MERGED_KEEP}"
-        [[ -f "${CONFIG_DIR}/debloat_tw_extra.list" ]] && cat "${CONFIG_DIR}/debloat_tw_extra.list" >> "${MERGED_DEL}" && printf '\n' >> "${MERGED_DEL}"
-        [[ -f "${CUSTOM_DEBLOAT}" ]] && cat "${CUSTOM_DEBLOAT}" >> "${MERGED_DEL}" && printf '\n' >> "${MERGED_DEL}"
         [[ -f "${CONFIG_DIR}/keep_tw.list" ]] && cat "${CONFIG_DIR}/keep_tw.list" >> "${MERGED_KEEP}" && printf '\n' >> "${MERGED_KEEP}"
         [[ -f "${CUSTOM_KEEP}" ]] && cat "${CUSTOM_KEEP}" >> "${MERGED_KEEP}" && printf '\n' >> "${MERGED_KEEP}"
-        RESOLVE_ARGS+=(--custom-debloat "${MERGED_DEL}" --custom-keep "${MERGED_KEEP}")
-        log_info "  + Applied TW profile: keep_tw.list + debloat_tw_extra.list (base: global)"
+        RESOLVE_ARGS+=(--custom-keep "${MERGED_KEEP}")
+        log_info "  - Protecting TW whitelist: keep_tw.list (+ keep_custom.list if present)"
     else
-        [[ -f "${CUSTOM_DEBLOAT}" ]] && RESOLVE_ARGS+=(--custom-debloat "${CUSTOM_DEBLOAT}") && log_info "  + Merging custom debloat list: ${CUSTOM_DEBLOAT}"
         [[ -f "${CUSTOM_KEEP}" ]] && RESOLVE_ARGS+=(--custom-keep "${CUSTOM_KEEP}") && log_info "  - Protecting custom keep whitelist: ${CUSTOM_KEEP}"
     fi
 
@@ -1271,8 +1264,8 @@ done
 [[ -f "${DEBLOAT_REPORT}" ]] && cp -a "${DEBLOAT_REPORT}" "${OUT_DIR}/debloat_report.txt"
 
 REGION_INFO="${REGION}"
-if [[ "${REGION}" == "tw_global" ]]; then
-    REGION_INFO="tw_global (base: global; keep_tw.list + debloat_tw_extra.list applied)"
+if [[ "${REGION}" == "tw" ]]; then
+    REGION_INFO="tw (debloat_tw.list + keep_tw.list)"
 fi
 
 if [[ "${CUSTOM_BOOT_MODE}" -eq 1 ]]; then

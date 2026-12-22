@@ -191,13 +191,15 @@ if (-not $hasDistro) {
 # 3. 快速選項（一路按 Enter 即套用方案 B 預設推薦）
 # ------------------------------------------------------------------------------
 Write-Host "請選擇精簡規則（直接按 Enter 自動偵測）："
-Write-Host "  [1] 自動偵測陸版 / 國際版（預設）"
-Write-Host "  [2] 強制套用陸版精簡清單 (debloat_cn.list)"
+Write-Host "  [1] 自動偵測中國版 / 國際版 / 台灣版（TWXM）（預設）"
+Write-Host "  [2] 強制套用中國版精簡清單 (debloat_cn.list)"
 Write-Host "  [3] 強制套用國際版精簡清單 (debloat_global.list)"
-$regChoice = Read-Host "請選擇 [1/2/3] (預設 1)"
+Write-Host "  [4] 強制套用台灣版（TWXM）精簡清單 (debloat_tw.list + keep_tw.list)"
+$regChoice = Read-Host "請選擇 [1/2/3/4] (預設 1)"
 $RegionArg = "auto"
 if ($regChoice -eq "2") { $RegionArg = "cn" }
 elseif ($regChoice -eq "3") { $RegionArg = "global" }
+elseif ($regChoice -eq "4") { $RegionArg = "tw" }
 
 Write-Host ""
 $ksuChoice = Read-Host "是否內建 KernelSU LKM (預設 Y，會保留原版 init_boot_stock.img)？[Y/n]"
