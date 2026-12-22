@@ -494,19 +494,29 @@ if ($modeSel -eq "3") {
         $rvAns = Read-Host "是否也要一併刷回 vendor_boot_stock.img -> vendor_boot_a？[y/N] (預設 N 僅救回 init_boot)"
         if ($rvAns -match '^[Yy]$') { $doRescueVboot = $true }
     }
-    if ($doRescueVboot) {
-        Verify-ImageChecksums @("init_boot_stock.img", "vendor_boot_stock.img")
-        Verify-ImageBinaryHeaders "rescue" @("init_boot_stock.img", "vendor_boot_stock.img")
-    } else {
-        Verify-ImageChecksums @("init_boot_stock.img")
-        Verify-ImageBinaryHeaders "rescue" @("init_boot_stock.img")
+    $stockKernel = Join-Path $ImagesDir "boot_stock.img"
+    $doRescueKernel = $false
+    if (Test-Path $stockKernel) {
+        Write-Host ""
+        Write-Host "[注意] 偵測到原廠核心 boot_stock.img（自編 GKI 模式備份）。" -ForegroundColor Yellow
+        $rkAns = Read-Host "是否也要一併刷回 boot_stock.img -> boot_a？[y/N] (預設 N 僅救回 init_boot)"
+        if ($rkAns -match '^[Yy]$') { $doRescueKernel = $true }
     }
+    $rescueFiles = @("init_boot_stock.img")
+    if ($doRescueVboot) { $rescueFiles += "vendor_boot_stock.img" }
+    if ($doRescueKernel) { $rescueFiles += "boot_stock.img" }
+    Verify-ImageChecksums $rescueFiles
+    Verify-ImageBinaryHeaders "rescue" $rescueFiles
     Write-Host ""
     Write-Host "[救磚] 正在刷回原版 init_boot_stock.img -> init_boot_a（不清資料、不鎖 BL）..." -ForegroundColor Cyan
     Invoke-Fb @("flash", "init_boot_a", $stockBoot)
     if ($doRescueVboot) {
         Write-Host "[救磚] 依使用者要求一併刷回 vendor_boot_stock.img -> vendor_boot_a..." -ForegroundColor Cyan
         Invoke-Fb @("flash", "vendor_boot_a", $stockVboot)
+    }
+    if ($doRescueKernel) {
+        Write-Host "[救磚] 依使用者要求一併刷回 boot_stock.img -> boot_a..." -ForegroundColor Cyan
+        Invoke-Fb @("flash", "boot_a", $stockKernel)
     }
     Invoke-Fb @("set_active", "a") -AllowFail
     Write-Host "[完成] 已恢復原版無 Root 開機映像，正在重啟手機..." -ForegroundColor Green

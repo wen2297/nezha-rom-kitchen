@@ -510,19 +510,32 @@ if [[ "${FLASH_MODE}" == "rescue" ]]; then
         fi
     fi
 
-    if [[ "${DO_RESCUE_VBOOT}" -eq 1 ]]; then
-        verify_checksums "init_boot_stock.img" "vendor_boot_stock.img"
-        verify_binary_headers "rescue" "init_boot_stock.img" "vendor_boot_stock.img"
-    else
-        verify_checksums "init_boot_stock.img"
-        verify_binary_headers "rescue" "init_boot_stock.img"
+    DO_RESCUE_KERNEL=0
+    STOCK_KERNEL_IMG="${IMAGES_DIR}/boot_stock.img"
+    if [[ -f "${STOCK_KERNEL_IMG}" && "${DRY_RUN}" -eq 0 && -t 0 ]]; then
+        echo ""
+        log_warn "偵測到原廠核心 boot_stock.img（自編 GKI 模式備份）。"
+        read -r -p "是否也要一併刷回 boot_stock.img -> boot_a？[y/N] (預設 N 僅救回 init_boot): " rk_ans
+        if [[ "${rk_ans}" =~ ^[Yy]$ ]]; then
+            DO_RESCUE_KERNEL=1
+        fi
     fi
+
+    RESCUE_LIST=("init_boot_stock.img")
+    [[ "${DO_RESCUE_VBOOT}" -eq 1 ]] && RESCUE_LIST+=("vendor_boot_stock.img")
+    [[ "${DO_RESCUE_KERNEL}" -eq 1 ]] && RESCUE_LIST+=("boot_stock.img")
+    verify_checksums "${RESCUE_LIST[@]}"
+    verify_binary_headers "rescue" "${RESCUE_LIST[@]}"
 
     log_info "[緊急救磚] 刷回原版 init_boot_stock.img -> init_boot_a（不清資料、不鎖 BL）..."
     fb flash init_boot_a "${STOCK_BOOT_IMG}"
     if [[ "${DO_RESCUE_VBOOT}" -eq 1 ]]; then
         log_info "[緊急救磚] 依使用者要求一併刷回 vendor_boot_stock.img -> vendor_boot_a..."
         fb flash vendor_boot_a "${STOCK_VBOOT_IMG}"
+    fi
+    if [[ "${DO_RESCUE_KERNEL}" -eq 1 ]]; then
+        log_info "[緊急救磚] 依使用者要求一併刷回 boot_stock.img -> boot_a..."
+        fb flash boot_a "${STOCK_KERNEL_IMG}"
     fi
     fb set_active a || true
     log_ok "已恢復原版無 Root 開機映像！"
