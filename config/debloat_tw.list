@@ -84,7 +84,6 @@ com.miui.powerinsight
 
 # --- 跨裝置互聯與藍牙／前鏡頭掃描大戶 ---
 com.xiaomi.mi_connect_service
-com.xiaomi.continuity.sdkapp
 com.xiaomi.mirror
 com.miui.tsmclient
 com.xiaomi.aiasst.vision
@@ -95,7 +94,6 @@ com.google.android.federatedcompute
 com.google.android.ondevicepersonalization.services
 com.google.android.gms.supervision
 com.miui.thirdappassistant
-com.xiaomi.ugd
 com.android.hotwordenrollment.okgoogle
 com.android.hotwordenrollment.xgoogle
 com.android.marvin.talkback

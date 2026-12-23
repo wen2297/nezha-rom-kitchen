@@ -45,6 +45,7 @@ fi
     rm -rf /data/system/package_cache/* 2>/dev/null || true
     rm -rf /data/resource-cache/* 2>/dev/null || true
     rm -f /data/system/users/0/package-restrictions-cache 2>/dev/null || true
+    rm -rf /data/system/theme/boots /data/system/theme/bootanimation* /data/local/bootanimation.zip 2>/dev/null || true
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] Stale system caches cleared safely."
 } >> "$LOG_FILE" 2>&1
 

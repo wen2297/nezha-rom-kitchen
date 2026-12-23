@@ -1037,28 +1037,63 @@ if [[ "${NO_CUSTOM_BOOTANIM}" -eq 0 ]]; then
         log_err "（若要略過自訂開機動畫，可改加 --no-custom-bootanim）"
         exit 1
     fi
-    if [[ -d "${EXTRACTED_DIR}/product" ]]; then
-        GEN_ANIM_ZIP="${WORK_DIR}/bootanimation.zip"
-        log_info "Step 6.6: Generating Dark Eclipse bootanimation.zip (1200x2608@60fps, ZIP_STORED)..."
-        "${PYTHON3_BIN}" "${BOOTANIM_GEN}" --output "${GEN_ANIM_ZIP}"
+    GEN_ANIM_ZIP="${WORK_DIR}/bootanimation.zip"
+    log_info "Step 6.6: Generating Dark Eclipse bootanimation.zip (1200x2608@60fps, 24-bit RGB, ZIP_STORED)..."
+    "${PYTHON3_BIN}" "${BOOTANIM_GEN}" --output "${GEN_ANIM_ZIP}"
 
+    REPLACED_ANIM_COUNT=0
+    HAS_PROD_MEDIA_ANIM=0
+    for part in "${MODIFIABLE_PARTITIONS[@]}"; do
+        part_dir="${EXTRACTED_DIR}/${part}"
+        [[ ! -d "${part_dir}" ]] && continue
+
+        # 1) All bootanimation*.zip files across partition (exclude bin/lib directories)
+        while IFS= read -r -d '' anim_dst; do
+            install -m 0644 -o 0 -g 0 "${GEN_ANIM_ZIP}" "${anim_dst}" 2>/dev/null \
+                || install -m 0644 "${GEN_ANIM_ZIP}" "${anim_dst}"
+            rel_dst="${anim_dst#${EXTRACTED_DIR}/}"
+            log_ok "  Replaced boot animation -> ${rel_dst} (0644)"
+            REPLACED_ANIM_COUNT=$((REPLACED_ANIM_COUNT + 1))
+            [[ "${rel_dst}" == "product/media/bootanimation.zip" ]] && HAS_PROD_MEDIA_ANIM=1
+        done < <(
+            find "${part_dir}" -type f \
+                -not -path '*/bin/*' -not -path '*/lib/*' -not -path '*/lib64/*' \
+                -iname 'bootanimation*.zip' -print0
+        )
+
+        # 2) Any *theme* / precust_theme bootanimation file (non-.mtz) with ZIP magic PK\x03\x04
+        while IFS= read -r -d '' theme_dst; do
+            MAGIC_HEX="$("${PYTHON3_BIN}" -c "import sys; print(open(sys.argv[1],'rb').read(4).hex())" "${theme_dst}" 2>/dev/null || true)"
+            if [[ "${MAGIC_HEX}" == "504b0304" ]]; then
+                install -m 0644 -o 0 -g 0 "${GEN_ANIM_ZIP}" "${theme_dst}" 2>/dev/null \
+                    || install -m 0644 "${GEN_ANIM_ZIP}" "${theme_dst}"
+                rel_dst="${theme_dst#${EXTRACTED_DIR}/}"
+                log_ok "  Synced theme boot animation -> ${rel_dst} (ZIP magic PK\\x03\\x04)"
+                REPLACED_ANIM_COUNT=$((REPLACED_ANIM_COUNT + 1))
+            fi
+        done < <(
+            find "${part_dir}" -type f \
+                -not -path '*/bin/*' -not -path '*/lib/*' -not -path '*/lib64/*' \
+                \( -path '*theme*' -o -path '*precust_theme*' \) \
+                -iname '*bootanimation*' -not -iname '*.mtz' -not -iname 'bootanimation*.zip' -print0
+        )
+    done
+
+    # Fallback: ensure product/media/bootanimation.zip exists if product/ is unpacked
+    if [[ "${HAS_PROD_MEDIA_ANIM}" -eq 0 && -d "${EXTRACTED_DIR}/product" ]]; then
         PROD_MEDIA_DIR="${EXTRACTED_DIR}/product/media"
         mkdir -p "${PROD_MEDIA_DIR}"
         install -m 0644 -o 0 -g 0 "${GEN_ANIM_ZIP}" "${PROD_MEDIA_DIR}/bootanimation.zip" 2>/dev/null \
             || install -m 0644 "${GEN_ANIM_ZIP}" "${PROD_MEDIA_DIR}/bootanimation.zip"
-        CUSTOM_BOOTANIM_INSTALLED=1
-        log_ok "  Installed product/media/bootanimation.zip (0644, SELinux context preserved via product_file_contexts)"
+        log_ok "  Installed fallback product/media/bootanimation.zip (0644)"
+        REPLACED_ANIM_COUNT=$((REPLACED_ANIM_COUNT + 1))
+    fi
 
-        THEME_ANIM="${EXTRACTED_DIR}/product/etc/precust_theme/theme/.data/content/bootanimation"
-        if [[ -f "${THEME_ANIM}" ]]; then
-            MAGIC_HEX="$("${PYTHON3_BIN}" -c "import sys; print(open(sys.argv[1],'rb').read(4).hex())" "${THEME_ANIM}" 2>/dev/null || true)"
-            if [[ "${MAGIC_HEX}" == "504b0304" ]]; then
-                install -m 0644 "${GEN_ANIM_ZIP}" "${THEME_ANIM}"
-                log_ok "  Synced precust_theme bootanimation (ZIP magic PK\\x03\\x04 detected)"
-            fi
-        fi
+    if (( REPLACED_ANIM_COUNT > 0 )); then
+        CUSTOM_BOOTANIM_INSTALLED=1
+        log_ok "Step 6.6: Replaced/installed ${REPLACED_ANIM_COUNT} boot animation target(s) across ROM partitions."
     else
-        log_warn "Step 6.6: product/ partition missing; skipping bootanimation injection."
+        log_warn "Step 6.6: No modifiable partition found for bootanimation injection."
     fi
 else
     log_info "Step 6.6: Keeping stock bootanimation.zip (--no-custom-bootanim)."

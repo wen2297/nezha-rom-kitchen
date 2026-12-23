@@ -45,6 +45,8 @@ CORE_PROTECTED_PACKAGES = frozenset({
     "com.xiaomi.account",
     "com.miui.powerkeeper",
     "com.miui.home",
+    # HARD shared lib continuity_sdk_app required by com.android.phone
+    "com.xiaomi.continuity.sdkapp",
 })
 
 

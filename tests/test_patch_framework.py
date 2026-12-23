@@ -3036,7 +3036,7 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
 
     # 5. Version aligned in build_tweaks.prop
     prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
-    assert "ro.nezha.rom.version=2.8.1" in prop_txt
+    assert "ro.nezha.rom.version=2.8.2" in prop_txt
     assert "persist.sys.nezha.safe_mode=0" in prop_txt
     assert "persist.sys.nezha.scene_auto_enable=0" in prop_txt
 
@@ -4962,15 +4962,14 @@ def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
             if ln.split("#", 1)[0].strip()
         ]
 
-    # 1. Verify 15 remaining TW deep debloat packages, zero duplicates, and 4 telecom/SIM packages restored & protected
+    # 1. Verify 13 remaining TW deep debloat packages, zero duplicates, and telecom/continuity/ugd protection
     deb_tw = _parse(REPO_ROOT / "config" / "debloat_tw.list")
     keep_tw = set(_parse(REPO_ROOT / "config" / "keep_tw.list"))
     assert len(deb_tw) == len(set(deb_tw)), "Duplicate package in config/debloat_tw.list"
 
-    new_15 = (
+    new_13 = (
         "com.miui.powerinsight",
         "com.xiaomi.mi_connect_service",
-        "com.xiaomi.continuity.sdkapp",
         "com.xiaomi.mirror",
         "com.miui.tsmclient",
         "com.xiaomi.aiasst.vision",
@@ -4979,13 +4978,12 @@ def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
         "com.google.android.ondevicepersonalization.services",
         "com.google.android.gms.supervision",
         "com.miui.thirdappassistant",
-        "com.xiaomi.ugd",
         "com.android.hotwordenrollment.okgoogle",
         "com.android.hotwordenrollment.xgoogle",
         "com.android.marvin.talkback",
     )
-    assert len(new_15) == 15
-    for pkg in new_15:
+    assert len(new_13) == 13
+    for pkg in new_13:
         assert pkg in deb_tw, f"config/debloat_tw.list missing {pkg}"
 
     restored_telecom = (
@@ -4993,10 +4991,27 @@ def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
         "com.miui.vsimcore",
         "com.xiaomi.mircs",
         "com.xiaomi.entitlement.o2",
+        "com.xiaomi.continuity.sdkapp",
+        "com.xiaomi.ugd",
     )
     for pkg in restored_telecom:
-        assert pkg not in deb_tw, f"Telecom/SIM package must NOT be in debloat_tw.list: {pkg}"
-        assert pkg in keep_tw, f"Telecom/SIM package MUST be protected in keep_tw.list: {pkg}"
+        assert pkg not in deb_tw, f"Protected package must NOT be in debloat_tw.list: {pkg}"
+        assert pkg in keep_tw, f"Protected package MUST be in keep_tw.list: {pkg}"
+    for deb_list_path in sorted((REPO_ROOT / "config").glob("debloat_*.list")):
+        entries = set(_parse(deb_list_path))
+        for must_keep in ("com.xiaomi.continuity.sdkapp", "com.xiaomi.ugd"):
+            assert must_keep not in entries, f"{must_keep} must not appear in {deb_list_path.name}"
+
+    # Verify Gate 2 hard-protects com.xiaomi.continuity.sdkapp
+    import selinux_merge as sm
+    assert "com.xiaomi.continuity.sdkapp" in sm.CORE_PROTECTED_PACKAGES
+    bad_list = tmp_path / "bad_debloat.list"
+    bad_list.write_text("com.xiaomi.continuity.sdkapp\n", encoding="utf-8")
+    gate2_res = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "scripts" / "selinux_merge.py"), "check-debloat-safe", "--file", str(bad_list)],
+        capture_output=True, text=True,
+    )
+    assert gate2_res.returncode != 0, "Gate 2 check-debloat-safe must reject com.xiaomi.continuity.sdkapp"
 
     core_protected = {
         "com.miui.powerkeeper",
@@ -5035,7 +5050,7 @@ def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
     ):
         assert cmd in hw_txt, f"nezha_hw_boot.sh missing {cmd}"
 
-    # 4. Verify tools/gen_bootanimation.py output (ZIP_STORED, desc.txt, 1200x2608 PNG frames)
+    # 4. Verify tools/gen_bootanimation.py output (ZIP_STORED, desc.txt, 1200x2608 24-bit RGB PNG frames)
     import shutil
     gen_script = REPO_ROOT / "tools" / "gen_bootanimation.py"
     assert gen_script.is_file()
@@ -5051,16 +5066,27 @@ def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
             "infos = zf.infolist(); "
             "assert all(i.compress_type == zipfile.ZIP_STORED for i in infos); "
             "assert zf.read('desc.txt').decode('ascii') == '1200 2608 60\\np 1 0 part0\\np 0 0 part1\\n'; "
-            "p0 = [i.filename for i in infos if i.filename.startswith('part0/') and i.filename.endswith('.png')]; "
-            "p1 = [i.filename for i in infos if i.filename.startswith('part1/') and i.filename.endswith('.png')]; "
+            "p0 = sorted(i.filename for i in infos if i.filename.startswith('part0/') and i.filename.endswith('.png')); "
+            "p1 = sorted(i.filename for i in infos if i.filename.startswith('part1/') and i.filename.endswith('.png')); "
             "assert len(p0) == 48 and len(p1) == 90; "
-            "assert Image.open(io.BytesIO(zf.read(p0[0]))).size == (1200, 2608); "
-            "assert Image.open(io.BytesIO(zf.read(p1[0]))).size == (1200, 2608)"
+            "im0 = Image.open(io.BytesIO(zf.read(p0[0]))); im1 = Image.open(io.BytesIO(zf.read(p1[0]))); "
+            "assert im0.size == (1200, 2608) and im0.mode == 'RGB', f'bad p0: {im0.size} {im0.mode}'; "
+            "assert im1.size == (1200, 2608) and im1.mode == 'RGB', f'bad p1: {im1.size} {im1.mode}'; "
+            "assert zf.read(p0[0])[25] == 2 and zf.read(p1[0])[25] == 2"
         ),
         str(out_zip),
     ])
 
-    # 5. Verify build_rom.sh --no-custom-bootanim dry-run & verify_rom_package.py bootanim check
+    # 5. Verify build_rom.sh multi-partition scan, --no-custom-bootanim dry-run, upgrade cleaner & verify_rom_package.py
+    build_txt = (REPO_ROOT / "build_rom.sh").read_text(encoding="utf-8")
+    assert "bootanimation*.zip" in build_txt
+    assert "precust_theme" in build_txt
+    assert "-not -path '*/bin/*'" in build_txt
+    cleaner_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_upgrade_cleaner.sh").read_text(encoding="utf-8")
+    assert "/data/system/theme/boots" in cleaner_txt
+    assert "/data/system/theme/bootanimation*" in cleaner_txt
+    assert "/data/local/bootanimation.zip" in cleaner_txt
+
     dummy_in = tmp_path / "rom_in"
     dummy_in.mkdir()
     dry_def = subprocess.run(
@@ -5075,6 +5101,7 @@ def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
     assert "Stock (--no-custom-bootanim)" in dry_no.stdout
     vrp_txt = (REPO_ROOT / "scripts" / "verify_rom_package.py").read_text(encoding="utf-8")
     assert "media/bootanimation.zip" in vrp_txt and "ZIP_STORED" in vrp_txt and "1200 2608 60" in vrp_txt
+    assert "color_type" in vrp_txt and "mi_ext_a" in vrp_txt
 
 
 def test_v280_boot_script_autosync_obsidian_ui_and_icons(tmp_path: Path):

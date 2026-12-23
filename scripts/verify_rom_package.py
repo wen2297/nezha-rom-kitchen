@@ -969,35 +969,84 @@ def inspect_super_and_erofs(
                         anim_file = found_anim
                         extracted_anim = True
                         break
-            if extracted_anim and anim_file.is_file():
+            def _check_bootanim_zip(zip_path: Path, label: str, require_rgb: bool = True) -> None:
                 try:
+                    import struct as _struct
                     import zipfile as _zf
-                    with _zf.ZipFile(anim_file, "r") as zf:
+                    with _zf.ZipFile(zip_path, "r") as zf:
                         infos = zf.infolist()
                         bad_comp = [i.filename for i in infos if i.compress_type != _zf.ZIP_STORED]
                         desc_raw = zf.read("desc.txt").decode("ascii", errors="replace") if "desc.txt" in zf.namelist() else ""
                         first_line = desc_raw.splitlines()[0].strip() if desc_raw.splitlines() else ""
-                        p0 = [i.filename for i in infos if i.filename.startswith("part0/") and i.filename.endswith(".png")]
-                        p1 = [i.filename for i in infos if i.filename.startswith("part1/") and i.filename.endswith(".png")]
+                        p0 = sorted(i.filename for i in infos if i.filename.startswith("part0/") and i.filename.endswith(".png"))
+                        p1 = sorted(i.filename for i in infos if i.filename.startswith("part1/") and i.filename.endswith(".png"))
                         if bad_comp:
-                            report.fail("開機動畫 bootanimation.zip 檢查", f"存在非 ZIP_STORED 壓縮項目：{bad_comp[:3]}")
-                        elif first_line != "1200 2608 60":
-                            report.fail("開機動畫 bootanimation.zip 檢查", f"desc.txt 首行非 '1200 2608 60'（實際：{first_line!r}）")
-                        elif not p0 or not p1:
-                            report.fail("開機動畫 bootanimation.zip 檢查", f"缺少 PNG 影格（part0={len(p0)}, part1={len(p1)}）")
-                        else:
-                            report.ok(
-                                "開機動畫 bootanimation.zip 檢查",
-                                f"ZIP_STORED 合法 · 1200x2608@60fps · part0={len(p0)} part1={len(p1)}",
-                            )
+                            report.fail(label, f"存在非 ZIP_STORED 壓縮項目：{bad_comp[:3]}")
+                            return
+                        if first_line != "1200 2608 60":
+                            report.fail(label, f"desc.txt 首行非 '1200 2608 60'（實際：{first_line!r}）")
+                            return
+                        if not p0 or not p1:
+                            report.fail(label, f"缺少 PNG 影格（part0={len(p0)}, part1={len(p1)}）")
+                            return
+                        color_types = set()
+                        if require_rgb:
+                            for sample_name in (p0[0], p1[0]):
+                                hdr = zf.read(sample_name)[:26]
+                                if len(hdr) < 26 or hdr[:8] != b"\x89PNG\r\n\x1a\n" or hdr[12:16] != b"IHDR":
+                                    report.fail(label, f"無效的 PNG IHDR 標頭：{sample_name}")
+                                    return
+                                ctype = hdr[25]
+                                color_types.add(ctype)
+                                if ctype not in (2, 6):
+                                    report.fail(label, f"影格 {sample_name} 使用不相容 PNG color_type={ctype}（必須為 2=RGB 或 6=RGBA，禁止索引色 3=P）")
+                                    return
+                        ct_desc = "RGB/RGBA" if color_types else "ZIP_STORED"
+                        if color_types == {2}:
+                            ct_desc = "24-bit RGB (color_type=2)"
+                        elif color_types == {6}:
+                            ct_desc = "32-bit RGBA (color_type=6)"
+                        report.ok(
+                            label,
+                            f"ZIP_STORED 合法 · 1200x2608@60fps · {ct_desc} · part0={len(p0)} part1={len(p1)}",
+                        )
                 except Exception as exc:
-                    report.fail("開機動畫 bootanimation.zip 檢查", f"ZIP 解析失敗：{exc}")
+                    report.fail(label, f"ZIP 解析失敗：{exc}")
+
+            if extracted_anim and anim_file.is_file():
+                _check_bootanim_zip(anim_file, "開機動畫 bootanimation.zip 檢查", require_rgb=True)
             else:
                 info_txt = (release_dir / "BUILD_INFO.txt").read_text(encoding="utf-8", errors="ignore") if (release_dir / "BUILD_INFO.txt").is_file() else ""
                 if "Custom Nezha Dark Eclipse" in info_txt:
                     report.fail("開機動畫 bootanimation.zip 檢查", "BUILD_INFO 宣稱已啟用客製動畫，但未在 product_a.img 找到 media/bootanimation.zip")
                 else:
                     report.warn("開機動畫 bootanimation.zip 檢查", "未在 product_a.img 找到 media/bootanimation.zip（合成測試可略過）")
+
+            # Also verify optional bootanimation.zip copies in system_a or mi_ext_a if present
+            for sys_anim in (
+                sys_root / "system" / "media" / "bootanimation.zip",
+                sys_root / "media" / "bootanimation.zip",
+            ):
+                if sys_anim.is_file():
+                    _check_bootanim_zip(sys_anim, f"開機動畫 {sys_anim.relative_to(ext_dir)} 檢查", require_rgb=True)
+
+            mi_ext_img = parts_dir / "mi_ext_a.img"
+            if mi_ext_img.is_file() and mi_ext_img.stat().st_size > 0:
+                mi_anim = ext_dir / "mi_ext_a_bootanimation.zip"
+                mi_hit = False
+                if fsck_erofs is not None:
+                    for ma_arg in ("/product/media/bootanimation.zip", "product/media/bootanimation.zip", "/media/bootanimation.zip", "media/bootanimation.zip"):
+                        mi_anim.unlink(missing_ok=True)
+                        rm = subprocess.run(
+                            [str(fsck_erofs), f"--path={ma_arg}", f"--extract={mi_anim}", str(mi_ext_img)],
+                            capture_output=True,
+                            text=True,
+                        )
+                        if rm.returncode == 0 and mi_anim.is_file() and mi_anim.stat().st_size > 0:
+                            mi_hit = True
+                            break
+                if mi_hit and mi_anim.is_file():
+                    _check_bootanim_zip(mi_anim, "開機動畫 mi_ext_a/bootanimation.zip 檢查", require_rgb=True)
 
             prod_img.unlink(missing_ok=True)
             if extracted_prod and prod_bp_file.is_file():

@@ -21,3 +21,6 @@ com.xiaomi.hypercomm
 com.miui.vsimcore
 com.xiaomi.mircs
 com.xiaomi.entitlement.o2
+# HARD shared lib continuity_sdk_app required by com.android.phone
+com.xiaomi.continuity.sdkapp
+com.xiaomi.ugd

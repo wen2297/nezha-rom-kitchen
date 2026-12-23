@@ -285,37 +285,16 @@ def _png_chunk(tag: bytes, data: bytes) -> bytes:
     return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
 
 
-def _find_black_palette_index(palette_img: Image.Image) -> int:
-    pal = palette_img.getpalette() or [0, 0, 0]
-    best_idx = 0
-    best_dist = 1 << 30
-    for idx in range(min(256, len(pal) // 3)):
-        r, g, b = pal[idx * 3], pal[idx * 3 + 1], pal[idx * 3 + 2]
-        d = r * r + g * g + b * b
-        if d == 0:
-            return idx
-        if d < best_dist:
-            best_dist = d
-            best_idx = idx
-    return best_idx
-
-
-class _FastIndexedPngAssembler:
+class _FastRgbPngAssembler:
     """
-    Ultra-fast 1200x2608 8-bit PLTE PNG encoder using filter=0 (None) scanlines.
-    Precomputes the 1,828 pure-black top/bottom rows and 420-px left/right black margins
-    once, avoiding 3.13M-pixel libpng multi-filter passes on every frame (~5x faster & smaller).
+    Ultra-fast 1200x2608 24-bit truecolor RGB PNG encoder (color_type=2, filter=0 scanlines).
+    Avoids indexed palette (color_type=3) which Android/HyperOS 4 bootanimation can reject,
+    while precomputing pure-black margins once for maximum speed and smooth gradients.
     """
 
-    def __init__(self, shared_palette: Image.Image) -> None:
-        self.shared_palette = shared_palette
-        black_idx = _find_black_palette_index(shared_palette)
-        raw_pal = bytes((shared_palette.getpalette() or [0, 0, 0])[:768])
-        if len(raw_pal) < 768:
-            raw_pal = raw_pal + b"\x00" * (768 - len(raw_pal))
-
-        ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 3, 0, 0, 0)
-        self.header_prefix = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"PLTE", raw_pal)
+    def __init__(self) -> None:
+        ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 2, 0, 0, 0)
+        self.header_prefix = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr)
         self.iend_suffix = _png_chunk(b"IEND", b"")
 
         top_rows = CY - CANVAS_SZ // 2
@@ -323,17 +302,16 @@ class _FastIndexedPngAssembler:
         left_px = CX - CANVAS_SZ // 2
         right_px = WIDTH - left_px - CANVAS_SZ
 
-        black_byte = bytes([black_idx])
-        full_black_scanline = b"\x00" + black_byte * WIDTH
+        black_px = b"\x00\x00\x00"
+        full_black_scanline = b"\x00" + black_px * WIDTH
         self.top_block = full_black_scanline * top_rows
         self.bot_block = full_black_scanline * bot_rows
-        self.row_prefix = b"\x00" + black_byte * left_px
-        self.row_suffix = black_byte * right_px
+        self.row_prefix = b"\x00" + black_px * left_px
+        self.row_suffix = black_px * right_px
 
     def encode_patch(self, rgb_local: Image.Image) -> bytes:
-        q_local = rgb_local.quantize(palette=self.shared_palette, dither=Image.Dither.NONE)
-        raw = q_local.tobytes()
-        stride = CANVAS_SZ
+        raw = rgb_local.tobytes()
+        stride = CANVAS_SZ * 3
         pre = self.row_prefix
         suf = self.row_suffix
         mid_rows: List[bytes] = [self.top_block]
@@ -350,15 +328,7 @@ def generate_bootanimation(output_zip: Path, preview_png: Optional[Path] = None)
     base_ring = _build_base_ring(CANVAS_SZ)
     arcs = _build_highlight_arcs(CANVAS_SZ)
     wordmark = _build_wordmark(CANVAS_SZ)
-
-    sample_local = Image.alpha_composite(
-        Image.alpha_composite(glow, Image.alpha_composite(base_ring, arcs)),
-        wordmark,
-    )
-    sample_rgb = Image.new("RGB", (CANVAS_SZ, CANVAS_SZ), (0, 0, 0))
-    sample_rgb.paste(sample_local, (0, 0), sample_local)
-    shared_palette = sample_rgb.quantize(colors=128, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
-    assembler = _FastIndexedPngAssembler(shared_palette)
+    assembler = _FastRgbPngAssembler()
 
     specs: List[Tuple[str, float, float, float, float, float, bool]] = []
     for i in range(PART0_FRAMES):

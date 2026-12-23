@@ -63,14 +63,14 @@
 | `flash_rom.bat` / `flash_rom.ps1` / `flash_rom.sh` | **第 4 關防死機安全線刷工具**（11 檔 1 對 1 白名單、`vbmeta*` 原廠 `Flags=0`、三清；模式 `[3]` 救磚支援 `init_boot_stock.img` 及選配還原 `vendor_boot_stock.img` / `boot_stock.img`） |
 | `scripts/patch_framework.py` + `scripts/hooks/*.java` | 無鎖零 Binder 讀取 `persist.sys.nezha.*`，`nezha_hooks.dex` 僅注入 `framework.jar`（含 `NezhaHooks`、`NezhaPropsUtils`、`NezhaKeyboxProvider`、`NezhaHideUtils`、`NezhaSceneHook` 含暫態覆蓋層與相機讓位、`NezhaBiometricHook`、`NezhaUiHook`） |
 | `tools/nezha_touchctl.c` / `tools/nezha_ringd.c` / `tools/gen_bootanimation.py` | 靜態 ARM64 原生工具（`/system_ext/bin/`，`0755`，`u:object_r:system_file:s0`）與「暗黑星環」`1200x2608@60fps` `ZIP_STORED` 開機動畫產生器 |
-| `scripts/ksu_boot/*.sh` | 一次性開機腳本：`nezha_upgrade_cleaner.sh`（複合指紋清 `package_cache`）、`nezha_zram_early.sh`（`post-fs-data`）、`nezha_hw_boot.sh`（BBRv3/CHT CGNAT/ADIOS/cgroup v2 凍結/舊投票交接/NTP）、`nezha_firewall_boot.sh`（`NEZHA_FW`）、`nezha_tw_tweaks_boot.sh`（內建於 `/system_ext/etc/nezha/ksu_boot/`，三清開機授權 Root 後自動同步至 `/data/adb/`） |
-| `config/debloat_tw.list` / `config/keep_tw.list` | 獨立台灣版（TW / TWXM）去重精簡清單與原生保護白名單（**ROM v2.8.1** 保留並保護 `hypercomm`/`vsimcore`/`mircs`/`entitlement.o2`） |
+| `scripts/ksu_boot/*.sh` | 一次性開機腳本：`nezha_upgrade_cleaner.sh`（複合指紋清 `package_cache` 與舊開機動畫快取）、`nezha_zram_early.sh`（`post-fs-data`）、`nezha_hw_boot.sh`（BBRv3/CHT CGNAT/ADIOS/cgroup v2 凍結/舊投票交接/NTP/廢棄磁貼冪等清理）、`nezha_firewall_boot.sh`（`NEZHA_FW`）、`nezha_tw_tweaks_boot.sh`（內建於 `/system_ext/etc/nezha/ksu_boot/`，三清開機授權 Root 後自動同步至 `/data/adb/`） |
+| `config/debloat_tw.list` / `config/keep_tw.list` | 獨立台灣版（TW / TWXM）去重精簡清單與原生保護白名單（**ROM v2.8.2** 硬保護 `continuity.sdkapp` 於 Gate 2，並保護 `ugd`/`hypercomm`/`vsimcore`/`mircs`/`entitlement.o2`） |
 | `app/` → `extras/apks/NezhaControl.apk` | 預編譯簽章 **v2.8.0**（`versionCode=280`）全 App 11 頁統一 OLED 曜石黑星環控制中心（`總覽` / `App 規則` / `工具`，單次 `su` 極速快照刷新、內建開機腳本自部署、`<service>` 嚴格 `8`、暗黑星環 Adaptive Icon + `ic_stat_nezha` 透明白狀態列小圖示，預裝於 `system_ext/app/NezhaControl/`） |
 | `Sync_With_Gemini.bat` / `scripts/export_gemini_context.py` | 一鍵匯出 `out/GEMINI_PROJECT_SYNC.md` 同步快照 |
 
 ---
 
-## 4. `NezhaHooks` ↔ `NezhaControl v2.8.0`（ROM **v2.8.1**）系統屬性協定 (`persist.sys.nezha.*`)
+## 4. `NezhaHooks` ↔ `NezhaControl v2.8.0`（ROM **v2.8.2**）系統屬性協定 (`persist.sys.nezha.*`)
 
 - `persist.sys.nezha.safe_mode` (`0`/`1`)：全域安全熔斷（立即旁路所有框架 Hook）
 - `persist.sys.nezha.allow_downgrade` / `disable_sig_verify` / `allow_sig_mismatch` (`0`/`1`)：核心破解開關
