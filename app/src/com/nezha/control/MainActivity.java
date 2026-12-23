@@ -6,9 +6,11 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -27,23 +29,25 @@ import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * NezhaControl v2.7.1 - Streamlined 3-Tab OLED Control Center for Xiaomi 17 Ultra (nezha).
+ * NezhaControl v2.8.0 - Unified OLED Obsidian Eclipse Control Center for Xiaomi 17 Ultra (nezha).
  *
- * Tabs:
- *   1. 總覽 (Overview): status strip, TW Profile one-tap buttons, daily controls & framework toggles
- *   2. App 規則 (App Rules): AppRulesActivity unified hub, hide/spoof/screenshot/debloat/Private DNS
- *   3. 工具 (Tools): ART optimizer (--full launcher), Play Integrity/Keybox, native hidden settings,
- *                   config backup/restore, and emergency Safe Mode Fuse isolation card.
+ * Key upgrades in v2.8:
+ *   - Unified Obsidian Eclipse design system with recessed SegmentedGroup & tinted Switches
+ *   - Single-`su` batched snapshot refresh on onResume() + automatic built-in KSU boot script sync
+ *   - Restored core framework switches (downgrade / sig bypass / sig mismatch / install scan bypass)
+ *   - Restored KernelSU module viewer & system rescue / sanitized debug bundle shortcuts
  */
 public class MainActivity extends Activity {
 
-    private static final String[] TAB_LABELS = { "總覽", "App 規則", "工具" };
+    private static final String[] TAB_LABELS = { "✦  總覽", "❖  App 規則", "⚙  工具" };
     private static final String[] CHARGE_LIMIT_LABELS = { "關閉", "80%", "85%", "90%" };
     private static final int[] CHARGE_LIMIT_VALUES = { 0, 80, 85, 90 };
 
@@ -69,39 +73,53 @@ public class MainActivity extends Activity {
     private LinearLayout mPkgCacheBanner;
     private TextView mPkgCacheMsgTv;
 
-    // Tab 1: Overview
+    // Tab 1: Live 2-col dashboard & controls
+    private TextView mStatPowerValTv;
+    private TextView mStatPowerSubTv;
+    private TextView mStatSysValTv;
+    private TextView mStatSysSubTv;
+
     private Switch mSwBypassCharge;
-    private final Button[] mChargeLimitButtons = new Button[4];
-    private Button mBtnLtpo, mBtnLock120;
+    private UiTheme.SegmentedGroup mSegChargeLimit;
+    private UiTheme.SegmentedGroup mSegHz;
     private TextView mDispStatusTv;
-    private boolean mAnimExpanded = false;
-    private Button mAnimCollapseBtn;
-    private LinearLayout mAnimCollapseBody;
     private Switch mSwSceneAuto;
-    private Switch mSwFaceWeak;
+
+    // Core Framework & Install Enhancements
+    private Switch mSwAllowDowngrade;
+    private Switch mSwAllowSigMismatch;
+    private Switch mSwDisableSigVerify;
+    private Switch mSwSkipInstallScan;
     private Switch mSwSkipCountdown;
+    private Switch mSwFaceWeak;
     private Switch mSwForceMultiWin;
-    private Switch mSwForceHighBlur;
     private Switch mSwFreeformLimit;
-    private final Button[] mTouchRateBtns = new Button[3];
+    private Switch mSwForceHighBlur;
+
+    // Focus Ring, Touch, Display Panel & Animation
+    private UiTheme.SegmentedGroup mSegRing;
+    private UiTheme.SegmentedGroup mSegTouchRate;
     private Switch mSwTouchWet;
-    private final Button[] mTouchEdgeBtns = new Button[4];
+    private UiTheme.SegmentedGroup mSegTouchEdge;
     private Switch mSwHbm;
     private Switch mSwCabc;
     private Switch mSwHwDc;
-    private final Button[] mRingBtns = new Button[4];
+    private boolean mAnimExpanded = false;
+    private Button mAnimCollapseBtn;
+    private LinearLayout mAnimCollapseBody;
     private TextView mDiagTv;
 
     // Tab 2: DNS host input
     private EditText mDnsHostEt;
 
-    // Tab 3: Kernel tuning & Safe mode fuse
-    private Button mBtnCcBbr3, mBtnCcCubic;
+    // Tab 3: Kernel tuning, KSU scripts & Safe mode fuse
+    private UiTheme.SegmentedGroup mSegCc;
     private Switch mSwCgnat;
-    private final Button[] mKeepaliveBtns = new Button[3];
+    private UiTheme.SegmentedGroup mSegKeepalive;
     private Switch mSwAdios;
-    private final Button[] mZramBtns = new Button[4];
+    private UiTheme.SegmentedGroup mSegZram;
     private TextView mZramStatusTv;
+    private TextView mBootScriptStatusTv;
     private Switch mSwSafeMode;
 
     private boolean isUiAlive() {
@@ -160,7 +178,7 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
         ));
         int p = UiTheme.dp(this, 14);
-        content.setPadding(p, p, p, p);
+        content.setPadding(p, p, p, UiTheme.dp(this, 20));
         sv.addView(content);
         return sv;
     }
@@ -175,33 +193,84 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    private LinearLayout makeTwoColRow(View left, View right) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        lp2.leftMargin = UiTheme.dp(this, 8);
+        left.setLayoutParams(lp1);
+        right.setLayoutParams(lp2);
+        row.addView(left);
+        row.addView(right);
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        rlp.topMargin = UiTheme.dp(this, 8);
+        row.setLayoutParams(rlp);
+        return row;
+    }
+
+    private Switch addAsyncPropSwitch(
+            LinearLayout parent,
+            String title,
+            String subtitle,
+            String propKey,
+            boolean defaultChecked,
+            String toastOnToggle
+    ) {
+        Switch sw = UiTheme.makeSwitchRow(this, parent, title, subtitle, defaultChecked);
+        sw.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                boolean ok = PrivilegedHelper.setProp(propKey, checked ? "1" : "0");
+                if (toastOnToggle != null || !ok) {
+                    mMainHandler.post(() -> {
+                        if (!isUiAlive()) return;
+                        Toast.makeText(
+                                this,
+                                ok ? toastOnToggle : "寫入屬性失敗（請確認 Root 授權）",
+                                Toast.LENGTH_SHORT
+                        ).show();
+                    });
+                }
+            });
+        });
+        return sw;
+    }
+
     private LinearLayout buildTopHeader() {
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.setBackgroundColor(UiTheme.COLOR_BG_CARD);
+
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.VERTICAL);
-        bar.setBackgroundColor(UiTheme.COLOR_BG_CARD);
         int p = UiTheme.dp(this, 14);
-        bar.setPadding(p, UiTheme.dp(this, 12), p, UiTheme.dp(this, 10));
+        bar.setPadding(p, UiTheme.dp(this, 12), p, UiTheme.dp(this, 12));
 
         LinearLayout topRow = new LinearLayout(this);
         topRow.setOrientation(LinearLayout.HORIZONTAL);
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         TextView title = new TextView(this);
-        title.setText("NezhaControl v2.7");
+        title.setText("NezhaControl v2.8");
         title.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
-        title.setTextSize(19f);
+        title.setTextSize(19.5f);
+        title.setLetterSpacing(0.01f);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         title.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         topRow.addView(title);
 
-        Button refreshBtn = UiTheme.makePillButton(this, "重新整理", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button refreshBtn = UiTheme.makePillButton(this, "↻ 重新整理", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         refreshBtn.setMinHeight(UiTheme.dp(this, 34));
+        refreshBtn.setMinimumHeight(UiTheme.dp(this, 34));
         refreshBtn.setOnClickListener(v -> refreshAllStatesAsync());
         topRow.addView(refreshBtn);
         bar.addView(topRow);
 
         TextView sub = new TextView(this);
-        sub.setText(Build.MODEL + " (" + Build.DEVICE + ") · ROM 原生控制中心");
+        sub.setText(Build.MODEL + " (" + Build.DEVICE + ") · Obsidian Eclipse 原生控制中心");
         sub.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         sub.setTextSize(11.5f);
         sub.setPadding(0, UiTheme.dp(this, 2), 0, UiTheme.dp(this, 8));
@@ -210,7 +279,7 @@ public class MainActivity extends Activity {
         LinearLayout pillRow = new LinearLayout(this);
         pillRow.setOrientation(LinearLayout.HORIZONTAL);
         mRootPillTv = UiTheme.makePillBadge(this, "檢查 Root...", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
-        mSafeModePillTv = UiTheme.makePillBadge(this, "正常模式", UiTheme.COLOR_GREEN, Color.WHITE);
+        mSafeModePillTv = UiTheme.makePillBadge(this, "正常模式", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
         mIntegrityPillTv = UiTheme.makePillBadge(this, "認證檢查中", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
 
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
@@ -228,7 +297,15 @@ public class MainActivity extends Activity {
         pillRow.addView(mSafeModePillTv);
         pillRow.addView(mIntegrityPillTv);
         bar.addView(pillRow);
-        return bar;
+        wrapper.addView(bar);
+
+        View hairline = new View(this);
+        hairline.setBackgroundColor(UiTheme.COLOR_BORDER);
+        hairline.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, UiTheme.dp(this, 1))
+        ));
+        wrapper.addView(hairline);
+        return wrapper;
     }
 
     private LinearLayout buildReadOnlyBanner() {
@@ -239,7 +316,7 @@ public class MainActivity extends Activity {
         mReadOnlyBanner.setPadding(p, UiTheme.dp(this, 8), p, UiTheme.dp(this, 8));
         mReadOnlyBanner.setVisibility(View.GONE);
         TextView tv = new TextView(this);
-        tv.setText("尚未取得 KernelSU Root 授權：目前為唯讀模式，請先授權後按「重新整理」。");
+        tv.setText("尚未取得 KernelSU Root 授權：目前為唯讀預覽模式，請至 KernelSU 授權後按「重新整理」。");
         tv.setTextColor(UiTheme.COLOR_RED);
         tv.setTextSize(12f);
         mReadOnlyBanner.addView(tv);
@@ -267,22 +344,48 @@ public class MainActivity extends Activity {
     }
 
     private LinearLayout buildBottomTabBar() {
+        LinearLayout outer = new LinearLayout(this);
+        outer.setOrientation(LinearLayout.VERTICAL);
+        outer.setBackgroundColor(UiTheme.COLOR_BG_CARD);
+
+        View topLine = new View(this);
+        topLine.setBackgroundColor(UiTheme.COLOR_BORDER);
+        topLine.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, UiTheme.dp(this, 1))
+        ));
+        outer.addView(topLine);
+
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackgroundColor(UiTheme.COLOR_BG_CARD);
-        bar.setPadding(UiTheme.dp(this, 10), UiTheme.dp(this, 8), UiTheme.dp(this, 10), UiTheme.dp(this, 8));
+        bar.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_SUNKEN, 14, UiTheme.COLOR_BORDER));
+        int pad = UiTheme.dp(this, 4);
+        bar.setPadding(pad, pad, pad, pad);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        int m = UiTheme.dp(this, 10);
+        barLp.setMargins(m, UiTheme.dp(this, 8), m, UiTheme.dp(this, 10));
+        bar.setLayoutParams(barLp);
 
         for (int i = 0; i < 3; i++) {
             final int idx = i;
-            Button btn = UiTheme.makePillButton(this, TAB_LABELS[i], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
+            Button btn = new Button(this);
+            btn.setAllCaps(false);
+            btn.setText(TAB_LABELS[i]);
+            btn.setTextSize(13f);
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+            btn.setMinHeight(UiTheme.dp(this, 38));
+            btn.setMinimumHeight(UiTheme.dp(this, 38));
+            btn.setStateListAnimator(null);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiTheme.dp(this, 8);
+            if (i > 0) lp.leftMargin = UiTheme.dp(this, 4);
             btn.setLayoutParams(lp);
             btn.setOnClickListener(v -> selectTab(idx));
             mTabButtons[i] = btn;
             bar.addView(btn);
         }
-        return bar;
+        outer.addView(bar);
+        return outer;
     }
 
     private void selectTab(int index) {
@@ -290,8 +393,7 @@ public class MainActivity extends Activity {
             boolean active = (i == index);
             mTabPages[i].setVisibility(active ? View.VISIBLE : View.GONE);
             mTabButtons[i].setBackground(UiTheme.roundedRect(
-                    this, active ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 12,
-                    active ? 0 : UiTheme.COLOR_BORDER
+                    this, active ? UiTheme.COLOR_ACCENT : Color.TRANSPARENT, 10, 0
             ));
             mTabButtons[i].setTextColor(active ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
         }
@@ -304,150 +406,300 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 1: 總覽 (TW Profile + Daily Controls + Framework Switches)
+    // TAB 1: 總覽 (Dashboard + TW Profile + Battery/Hz + Core Hooks + Ring)
     // =========================================================================
     private LinearLayout buildTab1Overview() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Taiwan Profile Card
+        // 0. 2-Column Live Status Dashboard Strip
+        LinearLayout dashRow = new LinearLayout(this);
+        dashRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams dashLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        dashLp.bottomMargin = UiTheme.dp(this, 12);
+        dashRow.setLayoutParams(dashLp);
+
+        LinearLayout leftTile = new LinearLayout(this);
+        leftTile.setOrientation(LinearLayout.VERTICAL);
+        leftTile.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_CARD, 16, UiTheme.COLOR_BORDER));
+        int tp = UiTheme.dp(this, 13);
+        leftTile.setPadding(tp, tp, tp, tp);
+        leftTile.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView lTitle = new TextView(this);
+        lTitle.setText("⚡ 電池與供電狀態");
+        lTitle.setTextColor(UiTheme.COLOR_CYAN);
+        lTitle.setTextSize(11.5f);
+        lTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        leftTile.addView(lTitle);
+        mStatPowerValTv = new TextView(this);
+        mStatPowerValTv.setText("--% · --°C");
+        mStatPowerValTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
+        mStatPowerValTv.setTextSize(16f);
+        mStatPowerValTv.setTypeface(Typeface.DEFAULT_BOLD);
+        mStatPowerValTv.setPadding(0, UiTheme.dp(this, 4), 0, UiTheme.dp(this, 2));
+        leftTile.addView(mStatPowerValTv);
+        mStatPowerSubTv = new TextView(this);
+        mStatPowerSubTv.setText("旁路關閉 · 無上限");
+        mStatPowerSubTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        mStatPowerSubTv.setTextSize(11f);
+        leftTile.addView(mStatPowerSubTv);
+
+        LinearLayout rightTile = new LinearLayout(this);
+        rightTile.setOrientation(LinearLayout.VERTICAL);
+        rightTile.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_CARD, 16, UiTheme.COLOR_BORDER));
+        rightTile.setPadding(tp, tp, tp, tp);
+        LinearLayout.LayoutParams rTileLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rTileLp.leftMargin = UiTheme.dp(this, 10);
+        rightTile.setLayoutParams(rTileLp);
+        TextView rTitle = new TextView(this);
+        rTitle.setText("✦ 螢幕與核心狀態");
+        rTitle.setTextColor(UiTheme.COLOR_ACCENT);
+        rTitle.setTextSize(11.5f);
+        rTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        rightTile.addView(rTitle);
+        mStatSysValTv = new TextView(this);
+        mStatSysValTv.setText("LTPO 自適應");
+        mStatSysValTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
+        mStatSysValTv.setTextSize(16f);
+        mStatSysValTv.setTypeface(Typeface.DEFAULT_BOLD);
+        mStatSysValTv.setPadding(0, UiTheme.dp(this, 4), 0, UiTheme.dp(this, 2));
+        rightTile.addView(mStatSysValTv);
+        mStatSysSubTv = new TextView(this);
+        mStatSysSubTv.setText("開機腳本檢查中...");
+        mStatSysSubTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        mStatSysSubTv.setTextSize(11f);
+        rightTile.addView(mStatSysSubTv);
+
+        dashRow.addView(leftTile);
+        dashRow.addView(rightTile);
+        page.addView(dashRow);
+
+        // 1. Taiwan Profile Card
         LinearLayout twCard = UiTheme.makeCard(this);
         twCard.addView(UiTheme.makeSectionHeader(this, "台灣版一鍵優化（TW Profile）"));
         TextView twSub = new TextView(this);
-        twSub.setText("自動偵測本機實際已安裝之台灣常用 App；嚴格不動 Doze 白名單以維持待機續航。");
+        twSub.setText("自動掃描已安裝之台灣常用 App；嚴守零 Doze 白名單以維持極致待機續航。");
         twSub.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         twSub.setTextSize(12f);
         twCard.addView(twSub);
 
-        Button btnTwKeep = makeFullBtn("一鍵套用通訊／外送／交通保活", UiTheme.COLOR_ACCENT, Color.WHITE);
+        Button btnTwKeep = UiTheme.makePillButton(this, "通訊／外送保活", UiTheme.COLOR_ACCENT, Color.WHITE);
         btnTwKeep.setOnClickListener(v -> {
             if (!requireRootOrWarn()) return;
             previewAndRunTwKeepAlive();
         });
-        twCard.addView(btnTwKeep);
-
-        Button btnTwBank = makeFullBtn("一鍵套用台灣銀行／支付隱藏防護", UiTheme.COLOR_GREEN, Color.WHITE);
+        Button btnTwBank = UiTheme.makePillButton(this, "銀行／支付防護", UiTheme.COLOR_GREEN, Color.WHITE);
         btnTwBank.setOnClickListener(v -> {
             if (!requireRootOrWarn()) return;
             previewAndRunTwFinance();
         });
-        twCard.addView(btnTwBank);
+        twCard.addView(makeTwoColRow(btnTwKeep, btnTwBank));
         page.addView(twCard);
 
-        // Daily Controls: Battery & Refresh Rate
+        // 2. Daily Controls: Battery & Refresh Rate
         LinearLayout dailyCard = UiTheme.makeCard(this);
         dailyCard.addView(UiTheme.makeSectionHeader(this, "電池與顯示高頻控制"));
-        mSwBypassCharge = UiTheme.makeSwitchRow(this, dailyCard, "旁路供電保護", "插電遊玩時減少電池發熱與老化", false);
+        mSwBypassCharge = UiTheme.makeSwitchRow(this, dailyCard, "旁路供電保護", "插電遊玩直供系統，減少電池發熱與循環老化", false);
         mSwBypassCharge.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
             mExecutor.execute(() -> {
                 BatteryChargeHelper.setBypassCharging(checked);
                 BatteryWatchdogService.syncServiceState(this);
+                mMainHandler.post(this::refreshAllStatesAsync);
             });
         });
 
         TextView limLabel = new TextView(this);
-        limLabel.setText("充電上限");
+        limLabel.setText("充電上限（2% 遲滯回差自動復充）");
         limLabel.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        limLabel.setTextSize(12f);
-        limLabel.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 4));
+        limLabel.setTextSize(11.5f);
+        limLabel.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
         dailyCard.addView(limLabel);
 
-        LinearLayout limRow = new LinearLayout(this);
-        limRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < 4; i++) {
-            final int val = CHARGE_LIMIT_VALUES[i];
-            Button lb = UiTheme.makePillButton(this, CHARGE_LIMIT_LABELS[i], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiTheme.dp(this, 6);
-            lb.setLayoutParams(lp);
-            lb.setOnClickListener(v -> {
-                if (!requireRootOrWarn()) return;
-                mExecutor.execute(() -> {
-                    BatteryChargeHelper.setChargeLimit(val);
-                    BatteryWatchdogService.syncServiceState(this);
-                    mMainHandler.post(() -> {
-                        if (!isUiAlive()) return;
-                        highlightChargeLimit(val);
-                    });
-                });
+        mSegChargeLimit = new UiTheme.SegmentedGroup(this, CHARGE_LIMIT_LABELS, UiTheme.COLOR_ACCENT, idx -> {
+            if (!requireRootOrWarn()) return;
+            final int val = CHARGE_LIMIT_VALUES[idx];
+            mSegChargeLimit.selectIndex(idx);
+            mExecutor.execute(() -> {
+                BatteryChargeHelper.setChargeLimit(val);
+                BatteryWatchdogService.syncServiceState(this);
+                mMainHandler.post(this::refreshAllStatesAsync);
             });
-            mChargeLimitButtons[i] = lb;
-            limRow.addView(lb);
-        }
-        dailyCard.addView(limRow);
+        });
+        dailyCard.addView(mSegChargeLimit.container);
 
         dailyCard.addView(UiTheme.makeDivider(this));
-        LinearLayout hzRow = new LinearLayout(this);
-        hzRow.setOrientation(LinearLayout.HORIZONTAL);
-        mBtnLtpo = UiTheme.makePillButton(this, "LTPO 自適應", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
-        mBtnLock120 = UiTheme.makePillButton(this, "鎖定 120Hz", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
-        LinearLayout.LayoutParams hzLp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        LinearLayout.LayoutParams hzLp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        hzLp2.leftMargin = UiTheme.dp(this, 8);
-        mBtnLtpo.setLayoutParams(hzLp1);
-        mBtnLock120.setLayoutParams(hzLp2);
-        mBtnLtpo.setOnClickListener(v -> {
-            if (!requireRootOrWarn()) return;
-            mExecutor.execute(() -> {
-                DisplayRefreshHelper.setRefreshMode(this, false);
-                mMainHandler.post(() -> { if (isUiAlive()) highlightHz(false); });
-            });
-        });
-        mBtnLock120.setOnClickListener(v -> {
-            if (!requireRootOrWarn()) return;
-            mExecutor.execute(() -> {
-                DisplayRefreshHelper.setRefreshMode(this, true);
-                mMainHandler.post(() -> { if (isUiAlive()) highlightHz(true); });
-            });
-        });
-        hzRow.addView(mBtnLtpo);
-        hzRow.addView(mBtnLock120);
-        dailyCard.addView(hzRow);
+
+        mSegHz = new UiTheme.SegmentedGroup(
+                this,
+                new String[]{ "LTPO 1~120Hz 自適應", "鎖定 120Hz 滿血" },
+                UiTheme.COLOR_ACCENT,
+                idx -> {
+                    if (!requireRootOrWarn()) return;
+                    final boolean lock120 = (idx == 1);
+                    mSegHz.selectIndex(idx);
+                    mExecutor.execute(() -> {
+                        DisplayRefreshHelper.setRefreshMode(this, lock120);
+                        DisplayRefreshHelper.DisplayRefreshStatus st = DisplayRefreshHelper.inspectStatus(this);
+                        mMainHandler.post(() -> {
+                            if (!isUiAlive()) return;
+                            mStatSysValTv.setText(st.lock120Hz ? "鎖定 120Hz" : "LTPO 自適應");
+                            mDispStatusTv.setText("目前 min=" + st.minRefreshRate + "Hz / peak=" + st.peakRefreshRate
+                                    + "Hz / dynamic_fps=" + st.dynamicFps + "\n" + DisplayRefreshHelper.LOW_BRIGHTNESS_NOTICE);
+                        });
+                    });
+                }
+        );
+        dailyCard.addView(mSegHz.container);
 
         mDispStatusTv = new TextView(this);
         mDispStatusTv.setText(DisplayRefreshHelper.LOW_BRIGHTNESS_NOTICE);
         mDispStatusTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         mDispStatusTv.setTextSize(11f);
-        mDispStatusTv.setPadding(0, UiTheme.dp(this, 6), 0, 0);
+        mDispStatusTv.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 4));
         dailyCard.addView(mDispStatusTv);
 
-        mSwSceneAuto = UiTheme.makeSwitchRow(this, dailyCard, "遊戲／相機自動場景檔位", "離開自動還原 LTPO 1Hz 與 standard（零輪詢）", false);
+        mSwSceneAuto = UiTheme.makeSwitchRow(this, dailyCard, "遊戲／相機自動場景檔位", "離開自動還原 LTPO 1Hz 與 standard（事件驅動零輪詢）", false);
         mSwSceneAuto.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
             mExecutor.execute(() -> SceneRulesHelper.setSceneAutoEnabled(checked));
         });
         page.addView(dailyCard);
 
-        // 300Hz Touch / Wet-Hand / Edge Palm-Rejection Card (nezha_touchctl)
-        LinearLayout touchCard = UiTheme.makeCard(this);
-        touchCard.addView(UiTheme.makeSectionHeader(this, "300Hz 高頻觸控取樣偏好"));
-        LinearLayout tRateRow = new LinearLayout(this);
-        tRateRow.setOrientation(LinearLayout.HORIZONTAL);
-        String[] tRateModes = {TouchControlHelper.RATE_AUTO, TouchControlHelper.RATE_300, TouchControlHelper.RATE_ECO};
-        String[] tRateLabels = {"自動", "300Hz", "省電"};
-        for (int i = 0; i < 3; i++) {
-            final String rm = tRateModes[i];
-            Button tb = UiTheme.makePillButton(this, tRateLabels[i], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiTheme.dp(this, 6);
-            tb.setLayoutParams(lp);
-            tb.setOnClickListener(v -> {
-                if (!requireRootOrWarn()) return;
-                mExecutor.execute(() -> {
-                    IntegrityHelper.OpResult r = TouchControlHelper.setRateMode(rm);
-                    mMainHandler.post(() -> {
-                        if (!isUiAlive()) return;
-                        highlightTouchRate(rm);
-                        Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
-                    });
+        // 3. System & Package Installer Framework Hooks Card (Restored all 4 core switches!)
+        LinearLayout fwCard = UiTheme.makeCard(this);
+        fwCard.addView(UiTheme.makeSectionHeader(this, "系統與安裝強化（NezhaHooks）"));
+
+        mSwAllowDowngrade = addAsyncPropSwitch(
+                fwCard,
+                "允許應用降級安裝",
+                "免解除安裝直接覆蓋舊版 APK（保留 App 資料）",
+                NezhaProps.PROP_ALLOW_DOWNGRADE,
+                false,
+                null
+        );
+        mSwAllowSigMismatch = addAsyncPropSwitch(
+                fwCard,
+                "允許不同簽章覆蓋安裝",
+                "官改版／自簽版可直接覆蓋原版 APK",
+                NezhaProps.PROP_ALLOW_SIG_MISMATCH,
+                false,
+                null
+        );
+        mSwDisableSigVerify = addAsyncPropSwitch(
+                fwCard,
+                "停用 APK 簽章雜湊校驗",
+                "⚠ 僅建議於測試修改版 APK 時臨時開啟，日常建議關閉",
+                NezhaProps.PROP_DISABLE_SIG_VERIFY,
+                false,
+                null
+        );
+        mSwSkipInstallScan = UiTheme.makeSwitchRow(
+                this, fwCard,
+                "略過小米安裝安全掃描／USB 免確認",
+                "跳過安裝前雲端掃描與 ADB USB 安裝攔截",
+                false
+        );
+        mSwSkipInstallScan.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> InstallerHelper.applySkipInstallScan(checked));
+        });
+
+        fwCard.addView(UiTheme.makeDivider(this));
+
+        mSwSkipCountdown = addAsyncPropSwitch(
+                fwCard,
+                "免等安全警告 10 秒倒數",
+                "將手機管家 4~15 秒倒數警告自動縮短至 0.1 秒",
+                PROP_SKIP_COUNTDOWN,
+                true,
+                null
+        );
+        mSwFaceWeak = addAsyncPropSwitch(
+                fwCard,
+                "臉部辨識提權至 Class 2（需重開機）",
+                "⚠ 僅提權臉部至 BIOMETRIC_WEAK，絕不動指紋 Class 3",
+                PROP_FACE_WEAK,
+                false,
+                "已更新臉部 Class 2 開關，重開機後生效"
+        );
+        mSwForceMultiWin = UiTheme.makeSwitchRow(
+                this, fwCard,
+                "強制所有 App 支援自由小窗／分屏",
+                "透過 Android 原生全域旗標解除不可縮放限制",
+                false
+        );
+        mSwForceMultiWin.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            final String v = checked ? "1" : "0";
+            mExecutor.execute(() -> SuExecutor.execBatch(Arrays.asList(
+                    "settings put global force_resizable_activities " + v,
+                    "settings put global enable_freeform_support " + v,
+                    "settings put global enable_non_resizable_multi_window " + v
+            ), SuExecutor.DEFAULT_TIMEOUT_MS));
+        });
+        mSwFreeformLimit = addAsyncPropSwitch(
+                fwCard,
+                "解除同時開啟小窗數量上限",
+                "HyperOS 自由小窗上限 2 → 8 個",
+                NezhaProps.PROP_FREEFORM_UNLIMITED,
+                false,
+                null
+        );
+        mSwForceHighBlur = addAsyncPropSwitch(
+                fwCard,
+                "強制開啟高階即時模糊",
+                "跨視窗即時毛玻璃渲染效果",
+                NezhaProps.PROP_FORCE_HIGH_BLUR,
+                false,
+                null
+        );
+        page.addView(fwCard);
+
+        // 4. Master Focus Ring Global Mapping (nezha_ringd)
+        LinearLayout ringCard = UiTheme.makeCard(this);
+        ringCard.addView(UiTheme.makeSectionHeader(this, "大師變焦環全域映射"));
+        TextView ringSub = new TextView(this);
+        ringSub.setText("關閉時零常駐；開啟前景相機時自動讓位（免 logcat 輪詢）。");
+        ringSub.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        ringSub.setTextSize(11.5f);
+        ringSub.setPadding(0, 0, 0, UiTheme.dp(this, 8));
+        ringCard.addView(ringSub);
+        mSegRing = new UiTheme.SegmentedGroup(this, FocusRingHelper.MODE_LABELS, UiTheme.COLOR_ACCENT, idx -> {
+            if (!requireRootOrWarn()) return;
+            final String rMode = FocusRingHelper.MODES[idx];
+            mSegRing.selectIndex(idx);
+            mExecutor.execute(() -> {
+                IntegrityHelper.OpResult r = FocusRingHelper.setMode(rMode);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
                 });
             });
-            mTouchRateBtns[i] = tb;
-            tRateRow.addView(tb);
-        }
-        touchCard.addView(tRateRow);
-        mSwTouchWet = UiTheme.makeSwitchRow(this, touchCard, "濕手觸控模式", "透過 /system_ext/bin/nezha_touchctl 控制", false);
+        });
+        ringCard.addView(mSegRing.container);
+        page.addView(ringCard);
+
+        // 5. Collapsible 300Hz Touch / Wet-Hand / Edge Palm-Rejection Card
+        LinearLayout touchCard = UiTheme.makeCollapsibleSection(this, page, "300Hz 高頻觸控與防誤觸調校", false);
+        final String[] tRateModes = {TouchControlHelper.RATE_AUTO, TouchControlHelper.RATE_300, TouchControlHelper.RATE_ECO};
+        mSegTouchRate = new UiTheme.SegmentedGroup(this, new String[]{"自動取樣", "300Hz 極速", "省電取樣"}, UiTheme.COLOR_ACCENT, idx -> {
+            if (!requireRootOrWarn()) return;
+            final String rm = tRateModes[idx];
+            mSegTouchRate.selectIndex(idx);
+            mExecutor.execute(() -> {
+                IntegrityHelper.OpResult r = TouchControlHelper.setRateMode(rm);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
+        touchCard.addView(mSegTouchRate.container);
+
+        mSwTouchWet = UiTheme.makeSwitchRow(this, touchCard, "濕手觸控增強模式", "透過 /system_ext/bin/nezha_touchctl 控制", false);
         mSwTouchWet.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
             mExecutor.execute(() -> {
@@ -458,35 +710,29 @@ public class MainActivity extends Activity {
                 });
             });
         });
-        LinearLayout edgeRow = new LinearLayout(this);
-        edgeRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < 4; i++) {
-            final int lv = i;
-            Button eb = UiTheme.makePillButton(this, "防誤觸 " + lv, UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
-            eb.setTextSize(11f);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiTheme.dp(this, 5);
-            eb.setLayoutParams(lp);
-            eb.setOnClickListener(v -> {
-                if (!requireRootOrWarn()) return;
-                mExecutor.execute(() -> {
-                    IntegrityHelper.OpResult r = TouchControlHelper.setEdgeLevel(lv);
-                    mMainHandler.post(() -> {
-                        if (!isUiAlive()) return;
-                        highlightTouchEdge(lv);
-                        Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
-                    });
+
+        TextView edgeLbl = new TextView(this);
+        edgeLbl.setText("邊緣防誤觸等級");
+        edgeLbl.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        edgeLbl.setTextSize(11.5f);
+        edgeLbl.setPadding(0, UiTheme.dp(this, 4), 0, UiTheme.dp(this, 6));
+        touchCard.addView(edgeLbl);
+
+        mSegTouchEdge = new UiTheme.SegmentedGroup(this, new String[]{"等級 0", "等級 1", "等級 2", "等級 3"}, UiTheme.COLOR_ACCENT, idx -> {
+            if (!requireRootOrWarn()) return;
+            mSegTouchEdge.selectIndex(idx);
+            mExecutor.execute(() -> {
+                IntegrityHelper.OpResult r = TouchControlHelper.setEdgeLevel(idx);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
                 });
             });
-            mTouchEdgeBtns[i] = eb;
-            edgeRow.addView(eb);
-        }
-        touchCard.addView(edgeRow);
-        page.addView(touchCard);
+        });
+        touchCard.addView(mSegTouchEdge.container);
 
-        // TCL M10 mi_disp Advanced Display Controls (HBM / CABC / Hardware DC)
-        LinearLayout dispAdvCard = UiTheme.makeCard(this);
-        dispAdvCard.addView(UiTheme.makeSectionHeader(this, "影像與顯示進階調校"));
+        // 6. Collapsible TCL M10 mi_disp Advanced Display Controls
+        LinearLayout dispAdvCard = UiTheme.makeCollapsibleSection(this, page, "影像與顯示面板進階調校（HBM / DC）", false);
         mSwHbm = UiTheme.makeSwitchRow(this, dispAdvCard, "HBM 高亮度（1 1 / 1 0）", DisplayDimmingHelper.HBM_WARNING, false);
         mSwHbm.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
@@ -509,7 +755,7 @@ public class MainActivity extends Activity {
                 });
             });
         });
-        mSwHwDc = UiTheme.makeSwitchRow(this, dispAdvCard, "硬體 DC 調光（8 1 / 8 0）", "直寫 mi_disp disp_param（絕非假遮罩）", false);
+        mSwHwDc = UiTheme.makeSwitchRow(this, dispAdvCard, "硬體 DC 調光（8 1 / 8 0）", "直寫 mi_disp disp_param（絕非軟體黑遮罩）", false);
         mSwHwDc.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
             mExecutor.execute(() -> {
@@ -536,103 +782,8 @@ public class MainActivity extends Activity {
             });
         });
         dispAdvCard.addView(btnPanelDiag);
-        page.addView(dispAdvCard);
 
-        // Master Focus Ring Global Mapping (nezha_ringd, zero logcat polling)
-        LinearLayout ringCard = UiTheme.makeCard(this);
-        ringCard.addView(UiTheme.makeSectionHeader(this, "大師變焦環全域映射"));
-        TextView ringSub = new TextView(this);
-        ringSub.setText("關閉時零常駐；進入相機自動讓位（免 logcat 輪詢）。");
-        ringSub.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        ringSub.setTextSize(11.5f);
-        ringSub.setPadding(0, 0, 0, UiTheme.dp(this, 6));
-        ringCard.addView(ringSub);
-        LinearLayout ringRow = new LinearLayout(this);
-        ringRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < 4; i++) {
-            final String rMode = FocusRingHelper.MODES[i];
-            Button rb = UiTheme.makePillButton(this, FocusRingHelper.MODE_LABELS[i], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiTheme.dp(this, 5);
-            rb.setLayoutParams(lp);
-            rb.setOnClickListener(v -> {
-                if (!requireRootOrWarn()) return;
-                mExecutor.execute(() -> {
-                    IntegrityHelper.OpResult r = FocusRingHelper.setMode(rMode);
-                    mMainHandler.post(() -> {
-                        if (!isUiAlive()) return;
-                        highlightRingMode(rMode);
-                        Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
-                    });
-                });
-            });
-            mRingBtns[i] = rb;
-            ringRow.addView(rb);
-        }
-        ringCard.addView(ringRow);
-        page.addView(ringCard);
-
-        // System & Framework Enhancements Card
-        LinearLayout fwCard = UiTheme.makeCard(this);
-        fwCard.addView(UiTheme.makeSectionHeader(this, "系統強化開關"));
-        mSwFaceWeak = UiTheme.makeSwitchRow(
-                this, fwCard,
-                "臉部辨識提權至 Class 2（需重開機）",
-                "⚠ 安全提醒：2D 臉部強度低於指紋，僅提升至 BIOMETRIC_WEAK，絕不動指紋 Class 3",
-                false
-        );
-        mSwFaceWeak.setOnCheckedChangeListener((b, checked) -> {
-            if (mSyncingUi || !requireRootOrWarn()) return;
-            mExecutor.execute(() -> {
-                PrivilegedHelper.setProp(PROP_FACE_WEAK, checked ? "1" : "0");
-                mMainHandler.post(() -> {
-                    if (!isUiAlive()) return;
-                    Toast.makeText(this, "已更新臉部 Class 2 開關，重開機後生效", Toast.LENGTH_LONG).show();
-                });
-            });
-        });
-
-        mSwSkipCountdown = UiTheme.makeSwitchRow(
-                this, fwCard,
-                "免等安全警告 10 秒倒數",
-                "僅將手機管家 4~15 秒警告倒數縮短至 0.1 秒",
-                true
-        );
-        mSwSkipCountdown.setOnCheckedChangeListener((b, checked) -> {
-            if (mSyncingUi || !requireRootOrWarn()) return;
-            mExecutor.execute(() -> PrivilegedHelper.setProp(PROP_SKIP_COUNTDOWN, checked ? "1" : "0"));
-        });
-
-        mSwForceMultiWin = UiTheme.makeSwitchRow(
-                this, fwCard,
-                "強制所有 App 支援自由小窗／分屏",
-                "透過 Android 原生全域旗標解除不可縮放限制",
-                false
-        );
-        mSwForceMultiWin.setOnCheckedChangeListener((b, checked) -> {
-            if (mSyncingUi || !requireRootOrWarn()) return;
-            final String v = checked ? "1" : "0";
-            mExecutor.execute(() -> SuExecutor.execBatch(java.util.Arrays.asList(
-                    "settings put global force_resizable_activities " + v,
-                    "settings put global enable_freeform_support " + v,
-                    "settings put global enable_non_resizable_multi_window " + v
-            ), SuExecutor.DEFAULT_TIMEOUT_MS));
-        });
-
-        mSwFreeformLimit = UiTheme.makeSwitchRow(this, fwCard, "解除同時開啟小窗數量上限", "HyperOS 自由小窗 2 → 8 個", false);
-        mSwFreeformLimit.setOnCheckedChangeListener((b, checked) -> {
-            if (mSyncingUi || !requireRootOrWarn()) return;
-            mExecutor.execute(() -> PrivilegedHelper.setProp(NezhaProps.PROP_FREEFORM_UNLIMITED, checked ? "1" : "0"));
-        });
-
-        mSwForceHighBlur = UiTheme.makeSwitchRow(this, fwCard, "強制開啟高階即時模糊", "跨視窗即時毛玻璃效果", false);
-        mSwForceHighBlur.setOnCheckedChangeListener((b, checked) -> {
-            if (mSyncingUi || !requireRootOrWarn()) return;
-            mExecutor.execute(() -> PrivilegedHelper.setProp(NezhaProps.PROP_FORCE_HIGH_BLUR, checked ? "1" : "0"));
-        });
-        page.addView(fwCard);
-
-        // Collapsible animation speed presets card (default collapsed)
+        // 7. Collapsible animation speed presets card (default collapsed)
         LinearLayout animCard = UiTheme.makeCard(this);
         animCard.addView(UiTheme.makeSectionHeader(this, "動畫倍速微調（選配）"));
         mAnimCollapseBtn = makeFullBtn("展開進階動畫微調（預設不改動畫倍速） ▼", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
@@ -676,12 +827,13 @@ public class MainActivity extends Activity {
         animCard.addView(mAnimCollapseBody);
         page.addView(animCard);
 
-        // Collapsible low-level diagnostics
+        // 8. Collapsible low-level diagnostics
         LinearLayout diagContent = UiTheme.makeCollapsibleSection(this, page, "底層診斷資訊（點擊展開）", false);
         mDiagTv = new TextView(this);
         mDiagTv.setText("重新整理後顯示核心模式與關鍵旗標...");
         mDiagTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         mDiagTv.setTextSize(11.5f);
+        mDiagTv.setTypeface(Typeface.MONOSPACE);
         diagContent.addView(mDiagTv);
 
         return page;
@@ -695,34 +847,31 @@ public class MainActivity extends Activity {
         page.setOrientation(LinearLayout.VERTICAL);
 
         LinearLayout hero = UiTheme.makeCard(this);
-        hero.addView(UiTheme.makeSectionHeader(this, "統一 App 規則中心"));
+        hero.addView(UiTheme.makeSectionHeader(this, "統一單一 App 規則中心"));
         TextView desc = new TextView(this);
-        desc.setText("支援橫向快速篩選（全部／遊戲／台灣金融／已隱藏／已斷網／已改語系／已改圖形）與 4 組折疊卡片細管。");
+        desc.setText("集中管理單一 App 的選擇性隱藏、NEZHA_FW 獨立斷網、AppOps 隱私細管、指定語系與 Vulkan / ANGLE 圖形轉譯。");
         desc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         desc.setTextSize(12.5f);
         hero.addView(desc);
-        Button openRules = makeFullBtn("開啟單一 App 規則管理清單", UiTheme.COLOR_ACCENT, Color.WHITE);
+        Button openRules = makeFullBtn("開啟單一 App 規則管理清單 →", UiTheme.COLOR_ACCENT, Color.WHITE);
         openRules.setOnClickListener(v -> startActivity(new Intent(this, AppRulesActivity.class)));
         hero.addView(openRules);
         page.addView(hero);
 
         LinearLayout quickCard = UiTheme.makeCard(this);
         quickCard.addView(UiTheme.makeSectionHeader(this, "專項管理捷徑"));
-        Button bHide = makeFullBtn("隱藏應用空間（選擇性隱藏）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+
+        Button bHide = UiTheme.makePillButton(this, "隱藏應用空間", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bHide.setOnClickListener(v -> startActivity(new Intent(this, HiddenAppsActivity.class)));
-        quickCard.addView(bHide);
-
-        Button bSpoof = makeFullBtn("機型模擬管理（Google 相簿 Pixel XL 等）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button bSpoof = UiTheme.makePillButton(this, "機型模擬 (相簿無限)", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bSpoof.setOnClickListener(v -> startActivity(new Intent(this, SpoofManagerActivity.class)));
-        quickCard.addView(bSpoof);
+        quickCard.addView(makeTwoColRow(bHide, bSpoof));
 
-        Button bSs = makeFullBtn("截圖白／黑名單管理", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button bSs = UiTheme.makePillButton(this, "截圖白／黑名單", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bSs.setOnClickListener(v -> startActivity(new Intent(this, AppListActivity.class)));
-        quickCard.addView(bSs);
-
-        Button bDebloat = makeFullBtn("系統應用管理（凍結箱／移除）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button bDebloat = UiTheme.makePillButton(this, "系統應用凍結箱", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bDebloat.setOnClickListener(v -> startActivity(new Intent(this, DebloatManagerActivity.class)));
-        quickCard.addView(bDebloat);
+        quickCard.addView(makeTwoColRow(bSs, bDebloat));
 
         Button bFast = makeFullBtn("遊戲讀取與 Page Cache 加速", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bFast.setOnClickListener(v -> startActivity(new Intent(this, FastLaunchActivity.class)));
@@ -730,19 +879,16 @@ public class MainActivity extends Activity {
         page.addView(quickCard);
 
         LinearLayout dnsCard = UiTheme.makeCard(this);
-        dnsCard.addView(UiTheme.makeSectionHeader(this, "私人 DNS 快速磚設定"));
+        dnsCard.addView(UiTheme.makeSectionHeader(this, "私人 DNS 快捷磚設定"));
         TextView dnsNote = new TextView(this);
         dnsNote.setText("下拉控制中心「私人 DNS」磁貼將循環：自動 → 加密 DNS → 關閉。");
         dnsNote.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         dnsNote.setTextSize(12f);
+        dnsNote.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         dnsCard.addView(dnsNote);
 
-        mDnsHostEt = new EditText(this);
-        mDnsHostEt.setSingleLine(true);
-        mDnsHostEt.setHint(PrivateDnsTileService.DEFAULT_HOSTNAME);
+        mDnsHostEt = UiTheme.makeStyledInput(this, PrivateDnsTileService.DEFAULT_HOSTNAME);
         mDnsHostEt.setText(PrivateDnsTileService.getSavedHostname(this));
-        mDnsHostEt.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
-        mDnsHostEt.setHintTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         dnsCard.addView(mDnsHostEt);
 
         Button saveDnsBtn = makeFullBtn("儲存加密 DNS 主機名稱", UiTheme.COLOR_ACCENT, Color.WHITE);
@@ -761,56 +907,40 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 3: 工具 (ART, Play Integrity, Hidden Settings, Backup, Safe Mode)
+    // TAB 3: 工具 (Network/IO/ZRAM, KSU & Boot Scripts, ART, Keybox, Rescue, Safe Mode)
     // =========================================================================
     private LinearLayout buildTab3Tools() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // Network / Taiwan CHT CGNAT / ADIOS / ZRAM Tuning Card (one-shot boot scripts)
+        // 1. Network / Taiwan CHT CGNAT / ADIOS / ZRAM Tuning Card
         LinearLayout tuneCard = UiTheme.makeCard(this);
         tuneCard.addView(UiTheme.makeSectionHeader(this, "底層網路 / I/O / ZRAM 調校"));
         TextView tuneNote = new TextView(this);
         tuneNote.setText("一次性開機腳本套用（零輪詢）；tc qdisc 僅作用於預設對外介面以保護 VoLTE/VoWiFi。");
         tuneNote.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         tuneNote.setTextSize(11.5f);
-        tuneNote.setPadding(0, 0, 0, UiTheme.dp(this, 6));
+        tuneNote.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         tuneCard.addView(tuneNote);
 
-        LinearLayout ccRow = new LinearLayout(this);
-        ccRow.setOrientation(LinearLayout.HORIZONTAL);
-        mBtnCcBbr3 = UiTheme.makePillButton(this, "BBRv3/BBR + fq", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
-        mBtnCcCubic = UiTheme.makePillButton(this, "CUBIC + fq_codel", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
-        LinearLayout.LayoutParams c1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        LinearLayout.LayoutParams c2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        c2.leftMargin = UiTheme.dp(this, 8);
-        mBtnCcBbr3.setLayoutParams(c1);
-        mBtnCcCubic.setLayoutParams(c2);
-        mBtnCcBbr3.setOnClickListener(v -> {
-            if (!requireRootOrWarn()) return;
-            mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = KernelTuningHelper.setNetCcMode("bbr3");
-                mMainHandler.post(() -> {
-                    if (!isUiAlive()) return;
-                    highlightCc("bbr3");
-                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
-                });
-            });
-        });
-        mBtnCcCubic.setOnClickListener(v -> {
-            if (!requireRootOrWarn()) return;
-            mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = KernelTuningHelper.setNetCcMode("cubic");
-                mMainHandler.post(() -> {
-                    if (!isUiAlive()) return;
-                    highlightCc("cubic");
-                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
-                });
-            });
-        });
-        ccRow.addView(mBtnCcBbr3);
-        ccRow.addView(mBtnCcCubic);
-        tuneCard.addView(ccRow);
+        mSegCc = new UiTheme.SegmentedGroup(
+                this,
+                new String[]{ "BBRv3 / BBR + fq", "CUBIC + fq_codel" },
+                UiTheme.COLOR_GREEN,
+                idx -> {
+                    if (!requireRootOrWarn()) return;
+                    final String mode = (idx == 0) ? "bbr3" : "cubic";
+                    mSegCc.selectIndex(idx);
+                    mExecutor.execute(() -> {
+                        IntegrityHelper.OpResult r = KernelTuningHelper.setNetCcMode(mode);
+                        mMainHandler.post(() -> {
+                            if (!isUiAlive()) return;
+                            Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                        });
+                    });
+                }
+        );
+        tuneCard.addView(mSegCc.container);
 
         mSwCgnat = UiTheme.makeSwitchRow(this, tuneCard, "中華電信 CGNAT / 464XLAT 優化", "MTU probing / ECN / idle slow-start", true);
         mSwCgnat.setOnCheckedChangeListener((b, checked) -> {
@@ -824,30 +954,24 @@ public class MainActivity extends Activity {
             });
         });
 
-        LinearLayout kaRow = new LinearLayout(this);
-        kaRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < 3; i++) {
-            final int sec = KernelTuningHelper.KEEPALIVE_OPTIONS[i];
-            Button kb = UiTheme.makePillButton(this, "Keepalive " + sec + "s", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
-            kb.setTextSize(11f);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiTheme.dp(this, 6);
-            kb.setLayoutParams(lp);
-            kb.setOnClickListener(v -> {
-                if (!requireRootOrWarn()) return;
-                mExecutor.execute(() -> {
-                    IntegrityHelper.OpResult r = KernelTuningHelper.setKeepaliveTime(sec);
-                    mMainHandler.post(() -> {
-                        if (!isUiAlive()) return;
-                        highlightKeepalive(sec);
-                        Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+        mSegKeepalive = new UiTheme.SegmentedGroup(
+                this,
+                new String[]{ "Keepalive 240s", "Keepalive 300s", "Keepalive 480s" },
+                UiTheme.COLOR_ACCENT,
+                idx -> {
+                    if (!requireRootOrWarn()) return;
+                    final int sec = KernelTuningHelper.KEEPALIVE_OPTIONS[idx];
+                    mSegKeepalive.selectIndex(idx);
+                    mExecutor.execute(() -> {
+                        IntegrityHelper.OpResult r = KernelTuningHelper.setKeepaliveTime(sec);
+                        mMainHandler.post(() -> {
+                            if (!isUiAlive()) return;
+                            Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                        });
                     });
-                });
-            });
-            mKeepaliveBtns[i] = kb;
-            kaRow.addView(kb);
-        }
-        tuneCard.addView(kaRow);
+                }
+        );
+        tuneCard.addView(mSegKeepalive.container);
 
         mSwAdios = UiTheme.makeSwitchRow(this, tuneCard, "ADIOS I/O 排程器", "僅對支援 adios 之 sd* 磁碟生效並備份原排程", true);
         mSwAdios.setOnCheckedChangeListener((b, checked) -> {
@@ -861,30 +985,19 @@ public class MainActivity extends Activity {
             });
         });
 
-        LinearLayout zRow = new LinearLayout(this);
-        zRow.setOrientation(LinearLayout.HORIZONTAL);
-        for (int i = 0; i < 4; i++) {
-            final String algo = KernelTuningHelper.ZRAM_ALGOS[i];
-            Button zb = UiTheme.makePillButton(this, algo, UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
-            zb.setTextSize(11f);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiTheme.dp(this, 5);
-            zb.setLayoutParams(lp);
-            zb.setOnClickListener(v -> {
-                if (!requireRootOrWarn()) return;
-                mExecutor.execute(() -> {
-                    IntegrityHelper.OpResult r = KernelTuningHelper.setZramAlgo(algo);
-                    mMainHandler.post(() -> {
-                        if (!isUiAlive()) return;
-                        highlightZram(algo);
-                        Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
-                    });
+        mSegZram = new UiTheme.SegmentedGroup(this, KernelTuningHelper.ZRAM_ALGOS, UiTheme.COLOR_ACCENT, idx -> {
+            if (!requireRootOrWarn()) return;
+            final String algo = KernelTuningHelper.ZRAM_ALGOS[idx];
+            mSegZram.selectIndex(idx);
+            mExecutor.execute(() -> {
+                IntegrityHelper.OpResult r = KernelTuningHelper.setZramAlgo(algo);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
                 });
             });
-            mZramBtns[i] = zb;
-            zRow.addView(zb);
-        }
-        tuneCard.addView(zRow);
+        });
+        tuneCard.addView(mSegZram.container);
 
         mZramStatusTv = new TextView(this);
         mZramStatusTv.setText("ZRAM 早開機狀態：讀取中...");
@@ -894,63 +1007,108 @@ public class MainActivity extends Activity {
         tuneCard.addView(mZramStatusTv);
         page.addView(tuneCard);
 
-        // ART Card
-        LinearLayout artCard = UiTheme.makeCard(this);
-        artCard.addView(UiTheme.makeSectionHeader(this, "ART 效能加速"));
+        // 2. ART & Play Integrity / Keybox Card
+        LinearLayout optCard = UiTheme.makeCard(this);
+        optCard.addView(UiTheme.makeSectionHeader(this, "ART 編譯加速與 Play Integrity"));
         TextView artDesc = new TextView(this);
-        artDesc.setText("一鍵使用 --full 強制編譯系統桌面／SystemUI／設定，並執行增量背景最佳化。");
+        artDesc.setText("支援刷機後 --full 桌面／系統介面極速編譯，以及單軌 Keybox 憑證鏈管理。");
         artDesc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         artDesc.setTextSize(12f);
-        artCard.addView(artDesc);
-        Button btnArt = makeFullBtn("開啟 ART 效能整理", UiTheme.COLOR_ACCENT, Color.WHITE);
+        optCard.addView(artDesc);
+
+        Button btnArt = UiTheme.makePillButton(this, "ART 效能整理", UiTheme.COLOR_ACCENT, Color.WHITE);
         btnArt.setOnClickListener(v -> startActivity(new Intent(this, ArtOptimizerActivity.class)));
-        artCard.addView(btnArt);
-        page.addView(artCard);
-
-        // Play Integrity / Keybox Card
-        LinearLayout kbCard = UiTheme.makeCard(this);
-        kbCard.addView(UiTheme.makeSectionHeader(this, "Play Integrity / Keybox"));
-        Button btnKb = makeFullBtn("開啟單軌 Keybox 與認證管理", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button btnKb = UiTheme.makePillButton(this, "Keybox 認證管理", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         btnKb.setOnClickListener(v -> startActivity(new Intent(this, IntegrityManagerActivity.class)));
-        kbCard.addView(btnKb);
-        page.addView(kbCard);
+        optCard.addView(makeTwoColRow(btnArt, btnKb));
+        page.addView(optCard);
 
-        // Hidden Native Settings Shortcuts
+        // 3. KernelSU Modules & Built-in Boot Scripts Self-Deployment Card
+        LinearLayout ksuCard = UiTheme.makeCard(this);
+        ksuCard.addView(UiTheme.makeSectionHeader(this, "KernelSU 模組與內建開機腳本"));
+        mBootScriptStatusTv = new TextView(this);
+        mBootScriptStatusTv.setText("ROM 內建 5 支開機腳本（/system_ext/etc/nezha/ksu_boot）：檢查中...");
+        mBootScriptStatusTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        mBootScriptStatusTv.setTextSize(12f);
+        ksuCard.addView(mBootScriptStatusTv);
+
+        Button btnSyncBoot = UiTheme.makePillButton(this, "同步並套用開機腳本", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_CYAN);
+        btnSyncBoot.setOnClickListener(v -> {
+            if (!requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                IntegrityHelper.OpResult r = BootScriptSyncHelper.syncBuiltInScripts(true);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
+                    refreshAllStatesAsync();
+                });
+            });
+        });
+        Button btnKsuMods = UiTheme.makePillButton(this, "KernelSU 模組狀態", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        btnKsuMods.setOnClickListener(v -> startActivity(new Intent(this, KsuModulesActivity.class)));
+        ksuCard.addView(makeTwoColRow(btnSyncBoot, btnKsuMods));
+        page.addView(ksuCard);
+
+        // 4. Quick Reboot & Sanitized Debug Rescue Card (Restored RescueHelper)
+        LinearLayout rescueCard = UiTheme.makeCard(this);
+        rescueCard.addView(UiTheme.makeSectionHeader(this, "快捷重啟與脫敏除錯救援"));
+        Button bSysUi = UiTheme.makePillButton(this, "重啟 SystemUI", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        bSysUi.setOnClickListener(v -> {
+            if (!requireRootOrWarn()) return;
+            mExecutor.execute(() -> RescueHelper.restartSystemUi());
+        });
+        Button bDbg = UiTheme.makePillButton(this, "匯出脫敏除錯包", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_ACCENT);
+        bDbg.setOnClickListener(v -> {
+            if (!requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                IntegrityHelper.OpResult r = RescueHelper.exportDebugLog(this);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
+                });
+            });
+        });
+        rescueCard.addView(makeTwoColRow(bSysUi, bDbg));
+
+        Button bFb = UiTheme.makePillButton(this, "重啟至 Fastboot", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_AMBER);
+        bFb.setOnClickListener(v -> confirmPowerAction("重啟至 Fastboot 模式", () -> RescueHelper.rebootFastboot()));
+        Button bRec = UiTheme.makePillButton(this, "重啟至 Recovery", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_AMBER);
+        bRec.setOnClickListener(v -> confirmPowerAction("重啟至 Recovery 模式", () -> RescueHelper.rebootRecovery()));
+        rescueCard.addView(makeTwoColRow(bFb, bRec));
+        page.addView(rescueCard);
+
+        // 5. Hidden Native Settings Shortcuts (Compact 2x2 Grid)
         LinearLayout hsCard = UiTheme.makeCard(this);
         hsCard.addView(UiTheme.makeSectionHeader(this, "原生隱藏設定直達車"));
-        Button bNotif = makeFullBtn("通知歷程", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button bNotif = UiTheme.makePillButton(this, "通知歷程", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bNotif.setOnClickListener(v -> {
             if (!HiddenSettingsHelper.openNotificationHistory(this)) {
                 Toast.makeText(this, "系統未開放通知歷程頁面", Toast.LENGTH_SHORT).show();
             }
         });
-        hsCard.addView(bNotif);
-
-        Button bRadio = makeFullBtn("工程網路資訊 (*#*#4636#*#*)", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button bRadio = UiTheme.makePillButton(this, "工程網路 (4636)", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bRadio.setOnClickListener(v -> HiddenSettingsHelper.openRadioInfo(this));
-        hsCard.addView(bRadio);
+        hsCard.addView(makeTwoColRow(bNotif, bRadio));
 
-        Button bBatt = makeFullBtn("原生電池詳情", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button bBatt = UiTheme.makePillButton(this, "原生電池詳情", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bBatt.setOnClickListener(v -> {
             if (!HiddenSettingsHelper.openBatteryUsage(this)) {
                 Toast.makeText(this, "系統未開放原生電池頁面", Toast.LENGTH_SHORT).show();
             }
         });
-        hsCard.addView(bBatt);
-
-        Button bDev = makeFullBtn("開發者選項／圖形驅動", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button bDev = UiTheme.makePillButton(this, "開發者選項", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bDev.setOnClickListener(v -> {
             if (!HiddenSettingsHelper.openDeveloperOptions(this)) {
                 Toast.makeText(this, "請先開啟開發者選項", Toast.LENGTH_SHORT).show();
             }
         });
-        hsCard.addView(bDev);
+        hsCard.addView(makeTwoColRow(bBatt, bDev));
         page.addView(hsCard);
 
-        // Backup & Restore Card
+        // 6. Backup & Restore Card
         LinearLayout bkCard = UiTheme.makeCard(this);
-        bkCard.addView(UiTheme.makeSectionHeader(this, "設定備份與還原（不含 Keybox 私鑰）"));
-        Button bExp = makeFullBtn("匯出 JSON 設定備份", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_ACCENT);
+        bkCard.addView(UiTheme.makeSectionHeader(this, "設定備份與還原（絕不含 Keybox 私鑰）"));
+        Button bExp = UiTheme.makePillButton(this, "匯出 JSON 備份", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_ACCENT);
         bExp.setOnClickListener(v -> {
             if (!requireRootOrWarn()) return;
             mExecutor.execute(() -> {
@@ -961,17 +1119,15 @@ public class MainActivity extends Activity {
                 });
             });
         });
-        bkCard.addView(bExp);
-
-        Button bImp = makeFullBtn("從最新備份檔還原（差異預覽）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button bImp = UiTheme.makePillButton(this, "從備份還原（預覽）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bImp.setOnClickListener(v -> {
             if (!requireRootOrWarn()) return;
             promptImportBackup();
         });
-        bkCard.addView(bImp);
+        bkCard.addView(makeTwoColRow(bExp, bImp));
         page.addView(bkCard);
 
-        // Danger / Safe Mode Fuse Card
+        // 7. Danger / Safe Mode Fuse Card
         LinearLayout dangerCard = UiTheme.makeDangerCard(this);
         TextView dHdr = UiTheme.makeSectionHeader(this, "緊急安全模式（Safe Mode 熔斷）");
         dHdr.setTextColor(UiTheme.COLOR_RED);
@@ -985,7 +1141,10 @@ public class MainActivity extends Activity {
         );
         mSwSafeMode.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
-            mExecutor.execute(() -> PrivilegedHelper.setProp(NezhaProps.PROP_SAFE_MODE, checked ? "1" : "0"));
+            mExecutor.execute(() -> {
+                PrivilegedHelper.setProp(NezhaProps.PROP_SAFE_MODE, checked ? "1" : "0");
+                mMainHandler.post(this::refreshAllStatesAsync);
+            });
         });
 
         TextView cmdTv = new TextView(this);
@@ -1029,8 +1188,18 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // Actions & State Sync
+    // Actions & Single-`su` Batched State Sync
     // =========================================================================
+    private void confirmPowerAction(String label, Runnable rootTask) {
+        if (!requireRootOrWarn()) return;
+        new AlertDialog.Builder(this)
+                .setTitle(label)
+                .setMessage("確定要立即執行「" + label + "」嗎？")
+                .setPositiveButton("立即執行", (d, w) -> mExecutor.execute(rootTask))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void previewAndRunTwKeepAlive() {
         mExecutor.execute(() -> {
             Set<String> installed = TwProfileHelper.queryInstalledPackages();
@@ -1121,73 +1290,6 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void highlightChargeLimit(int val) {
-        for (int i = 0; i < 4; i++) {
-            boolean on = CHARGE_LIMIT_VALUES[i] == val;
-            mChargeLimitButtons[i].setBackground(UiTheme.roundedRect(
-                    this, on ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10,
-                    on ? 0 : UiTheme.COLOR_BORDER
-            ));
-            mChargeLimitButtons[i].setTextColor(on ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-        }
-    }
-
-    private void highlightHz(boolean locked120) {
-        mBtnLtpo.setBackground(UiTheme.roundedRect(this, !locked120 ? UiTheme.COLOR_GREEN : UiTheme.COLOR_BG_ELEVATED, 10, !locked120 ? 0 : UiTheme.COLOR_BORDER));
-        mBtnLtpo.setTextColor(!locked120 ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-        mBtnLock120.setBackground(UiTheme.roundedRect(this, locked120 ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, locked120 ? 0 : UiTheme.COLOR_BORDER));
-        mBtnLock120.setTextColor(locked120 ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-    }
-
-    private void highlightTouchRate(String mode) {
-        String[] vals = {TouchControlHelper.RATE_AUTO, TouchControlHelper.RATE_300, TouchControlHelper.RATE_ECO};
-        for (int i = 0; i < 3; i++) {
-            boolean on = vals[i].equals(mode);
-            mTouchRateBtns[i].setBackground(UiTheme.roundedRect(this, on ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, on ? 0 : UiTheme.COLOR_BORDER));
-            mTouchRateBtns[i].setTextColor(on ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-        }
-    }
-
-    private void highlightTouchEdge(int level) {
-        for (int i = 0; i < 4; i++) {
-            boolean on = (i == level);
-            mTouchEdgeBtns[i].setBackground(UiTheme.roundedRect(this, on ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, on ? 0 : UiTheme.COLOR_BORDER));
-            mTouchEdgeBtns[i].setTextColor(on ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-        }
-    }
-
-    private void highlightRingMode(String mode) {
-        for (int i = 0; i < 4; i++) {
-            boolean on = FocusRingHelper.MODES[i].equals(mode);
-            mRingBtns[i].setBackground(UiTheme.roundedRect(this, on ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, on ? 0 : UiTheme.COLOR_BORDER));
-            mRingBtns[i].setTextColor(on ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-        }
-    }
-
-    private void highlightCc(String mode) {
-        boolean bbr = "bbr3".equals(mode);
-        mBtnCcBbr3.setBackground(UiTheme.roundedRect(this, bbr ? UiTheme.COLOR_GREEN : UiTheme.COLOR_BG_ELEVATED, 10, bbr ? 0 : UiTheme.COLOR_BORDER));
-        mBtnCcBbr3.setTextColor(bbr ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-        mBtnCcCubic.setBackground(UiTheme.roundedRect(this, !bbr ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, !bbr ? 0 : UiTheme.COLOR_BORDER));
-        mBtnCcCubic.setTextColor(!bbr ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-    }
-
-    private void highlightKeepalive(int sec) {
-        for (int i = 0; i < 3; i++) {
-            boolean on = (KernelTuningHelper.KEEPALIVE_OPTIONS[i] == sec);
-            mKeepaliveBtns[i].setBackground(UiTheme.roundedRect(this, on ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, on ? 0 : UiTheme.COLOR_BORDER));
-            mKeepaliveBtns[i].setTextColor(on ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-        }
-    }
-
-    private void highlightZram(String algo) {
-        for (int i = 0; i < 4; i++) {
-            boolean on = KernelTuningHelper.ZRAM_ALGOS[i].equals(algo);
-            mZramBtns[i].setBackground(UiTheme.roundedRect(this, on ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, on ? 0 : UiTheme.COLOR_BORDER));
-            mZramBtns[i].setTextColor(on ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-        }
-    }
-
     private void applyAnimPresetAsync(AnimationHelper.AnimConfig cfg, String label) {
         if (!requireRootOrWarn()) return;
         mExecutor.execute(() -> {
@@ -1199,14 +1301,39 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static int indexOfInt(int[] arr, int target, int fallback) {
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i] == target) return i;
+        }
+        return fallback;
+    }
+
+    private static int indexOfStr(String[] arr, String target, int fallback) {
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i].equals(target)) return i;
+        }
+        return fallback;
+    }
+
     private void refreshAllStatesAsync() {
         mExecutor.execute(() -> {
-            final boolean rootOk = PrivilegedHelper.isRootAvailable();
+            // 1. Read sticky battery intent (zero-root, zero-fork)
+            int battLevel = -1;
+            float battTemp = 0f;
+            try {
+                Intent bi = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                if (bi != null) {
+                    battLevel = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                    battTemp = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0f;
+                }
+            } catch (Throwable ignored) {
+            }
+
+            // 2. Read SystemProperties via zero-fork in-process reflection first
             final boolean safeMode = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_SAFE_MODE, "0"));
             final boolean bypass = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_BYPASS_CHARGE, "0"));
             final int chargeLim = PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0);
             final boolean lock120 = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_LOCK_120HZ, "0"));
-            final DisplayRefreshHelper.DisplayRefreshStatus dispStatus = DisplayRefreshHelper.inspectStatus(this);
             final String touchRate = TouchControlHelper.getSavedRateMode();
             final boolean touchWet = TouchControlHelper.getSavedWetMode();
             final int touchEdge = TouchControlHelper.getSavedEdgeLevel();
@@ -1216,17 +1343,44 @@ public class MainActivity extends Activity {
             final int kaSec = KernelTuningHelper.getKeepaliveTime();
             final boolean adiosOn = KernelTuningHelper.isAdiosEnabled();
             final String zramAlgo = KernelTuningHelper.getZramAlgo();
-            final String zramStatus = KernelTuningHelper.readZramStatus();
             final boolean sceneAuto = SceneRulesHelper.isSceneAutoEnabled();
+            final boolean allowDown = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_ALLOW_DOWNGRADE, "0"));
+            final boolean allowMismatch = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_ALLOW_SIG_MISMATCH, "0"));
+            final boolean disableSig = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_DISABLE_SIG_VERIFY, "0"));
+            final boolean skipScan = InstallerHelper.isSkipInstallScanEnabled();
             final boolean faceWeak = "1".equals(PrivilegedHelper.getProp(PROP_FACE_WEAK, "0"));
             final boolean skipCd = !"0".equals(PrivilegedHelper.getProp(PROP_SKIP_COUNTDOWN, "1"));
             final boolean freeform = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FREEFORM_UNLIMITED, "0"));
             final boolean blur = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
-            final boolean multiWin = "1".equals(PrivilegedHelper.getSetting(this, "global", "force_resizable_activities", "0"));
             final boolean kbOn = "1".equals(PrivilegedHelper.getProp(IntegrityHelper.PROP_KEYBOX_ENABLE, "0"));
-            final String romVer = PrivilegedHelper.getProp("ro.nezha.rom.version", "2.7.1");
+            final String romVer = PrivilegedHelper.getProp("ro.nezha.rom.version", "2.8.0");
             final String romCtrlCode = PrivilegedHelper.getProp(PROP_RO_CTRL_VERSION_CODE, "");
             final String buildTs = PrivilegedHelper.getProp("ro.nezha.rom.build_ts", "");
+
+            // 3. Single batched `su` call: verify root + auto-sync built-in boot scripts + read root-only nodes
+            String batchCmd = "echo \"UID=$(id -u)\"\n"
+                    + BootScriptSyncHelper.buildSyncShellSnippet(true)
+                    + "echo \"ZRAM=$(cat " + KernelTuningHelper.ZRAM_STATUS_FILE + " 2>/dev/null || echo unknown)\"\n"
+                    + "echo \"DFPS=$(cat " + DisplayRefreshHelper.MI_DISPLAY_DYNAMIC_FPS_PATH + " 2>/dev/null || echo -)\"\n";
+            SuExecutor.Result batchRes = SuExecutor.execRoot(batchCmd);
+
+            boolean rootUidZero = false;
+            String zramStatusRaw = "unknown";
+            String dynFpsRaw = "-";
+            if (batchRes.ok && batchRes.stdout != null) {
+                for (String line : batchRes.stdout.split("\\r?\\n")) {
+                    String t = line.trim();
+                    if ("UID=0".equals(t)) rootUidZero = true;
+                    else if (t.startsWith("ZRAM=")) zramStatusRaw = t.substring(5).trim();
+                    else if (t.startsWith("DFPS=")) dynFpsRaw = t.substring(5).trim();
+                }
+            }
+            final boolean rootOk = rootUidZero;
+            final String zramStatus = zramStatusRaw.isEmpty() ? "unknown" : zramStatusRaw;
+            final String bootSyncSummary = rootOk ? BootScriptSyncHelper.parseSyncTag(batchRes.stdout) : "等待 Root 授權";
+            final String minHz = PrivilegedHelper.getSetting(this, "system", "min_refresh_rate", "未設定");
+            final String peakHz = PrivilegedHelper.getSetting(this, "system", "peak_refresh_rate", "未設定");
+            final boolean multiWin = "1".equals(PrivilegedHelper.getSetting(this, "global", "force_resizable_activities", "0"));
 
             String localVcode = "";
             try {
@@ -1234,17 +1388,26 @@ public class MainActivity extends Activity {
                 localVcode = String.valueOf(pi.getLongVersionCode());
             } catch (Throwable ignored) {
             }
-            final boolean cacheMismatch = !romCtrlCode.isEmpty() && !localVcode.isEmpty() && !romCtrlCode.equals(localVcode);
-            final String dispSummary = "目前 min=" + dispStatus.minRefreshRate
-                    + "Hz / peak=" + dispStatus.peakRefreshRate
-                    + "Hz / dynamic_fps=" + (dispStatus.dynamicFps == null || dispStatus.dynamicFps.isEmpty() ? "-" : dispStatus.dynamicFps);
+            final String appVcode = localVcode;
+            final boolean cacheMismatch = !romCtrlCode.isEmpty() && !appVcode.isEmpty() && !romCtrlCode.equals(appVcode);
+            final String dispSummary = "目前 min=" + minHz
+                    + "Hz / peak=" + peakHz
+                    + "Hz / dynamic_fps=" + (dynFpsRaw.isEmpty() ? "-" : dynFpsRaw);
+            final String powerHeadline = (battLevel >= 0 ? (battLevel + "%") : "--%")
+                    + " · " + String.format(Locale.US, "%.1f°C", battTemp);
+            final String powerSub = (bypass ? "旁路直供 ON" : "正常供電")
+                    + " · " + (chargeLim > 0 ? ("上限 " + chargeLim + "%") : "無上限");
             final String diag = "ROM v" + romVer + " | build_ts=" + (buildTs.isEmpty() ? "-" : buildTs)
                     + "\nprop control_code=" + (romCtrlCode.isEmpty() ? "-" : romCtrlCode)
-                    + " | apk=" + localVcode
+                    + " | apk=" + appVcode
+                    + "\nboot_scripts=" + bootSyncSummary
                     + "\n" + dispSummary
                     + "\ntouch=" + touchRate + " wet=" + (touchWet ? "1" : "0") + " edge=" + touchEdge
                     + " | ring=" + ringMode
                     + "\nnet=" + ccMode + " cgnat=" + (cgnatOn ? "1" : "0") + " ka=" + kaSec + " adios=" + (adiosOn ? "1" : "0")
+                    + "\ndowngrade=" + (allowDown ? "1" : "0")
+                    + " | sig_mismatch=" + (allowMismatch ? "1" : "0")
+                    + " | sig_verify_off=" + (disableSig ? "1" : "0")
                     + "\nface_weak_enable=" + (faceWeak ? "1" : "0")
                     + " | skip_countdown=" + (skipCd ? "1" : "0")
                     + " | safe_mode=" + (safeMode ? "1" : "0");
@@ -1258,39 +1421,56 @@ public class MainActivity extends Activity {
                 mRootPillTv.setTextColor(Color.WHITE);
 
                 mSafeModePillTv.setText(safeMode ? "安全熔斷 ON" : "正常模式");
-                mSafeModePillTv.setBackground(UiTheme.roundedRect(this, safeMode ? UiTheme.COLOR_RED : UiTheme.COLOR_BG_ELEVATED, 999, 0));
+                mSafeModePillTv.setBackground(UiTheme.roundedRect(this, safeMode ? UiTheme.COLOR_RED : UiTheme.COLOR_BG_ELEVATED, 999, safeMode ? 0 : UiTheme.COLOR_BORDER));
                 mSafeModePillTv.setTextColor(safeMode ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
 
                 mIntegrityPillTv.setText(kbOn ? "Keybox 啟用" : "Keybox 關閉");
-                mIntegrityPillTv.setBackground(UiTheme.roundedRect(this, kbOn ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 999, 0));
+                mIntegrityPillTv.setBackground(UiTheme.roundedRect(this, kbOn ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 999, kbOn ? 0 : UiTheme.COLOR_BORDER));
                 mIntegrityPillTv.setTextColor(kbOn ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
+
+                mStatPowerValTv.setText(powerHeadline);
+                mStatPowerSubTv.setText(powerSub);
+                mStatSysValTv.setText(lock120 ? "鎖定 120Hz" : "LTPO 自適應");
+                mStatSysSubTv.setText("開機腳本：" + bootSyncSummary);
+                mBootScriptStatusTv.setText("ROM 內建 5 支開機腳本狀態：" + bootSyncSummary + "（三清刷機免接電腦自動部署）");
 
                 mPkgCacheBanner.setVisibility(cacheMismatch ? View.VISIBLE : View.GONE);
                 if (cacheMismatch) {
-                    mPkgCacheMsgTv.setText("偵測到 NezhaControl 版本不符（ROM=" + romCtrlCode + ", App 實際執行），建議清除 package_cache。");
+                    mPkgCacheMsgTv.setText("偵測到 NezhaControl 版本不符（ROM=" + romCtrlCode + ", App=" + appVcode + "），建議清除 package_cache。");
                 }
 
                 mSyncingUi = true;
                 mSwBypassCharge.setChecked(bypass);
-                highlightChargeLimit(chargeLim);
-                highlightHz(lock120);
+                mSegChargeLimit.selectIndex(indexOfInt(CHARGE_LIMIT_VALUES, chargeLim, 0));
+                mSegHz.selectIndex(lock120 ? 1 : 0);
                 mDispStatusTv.setText(dispSummary + "\n" + DisplayRefreshHelper.LOW_BRIGHTNESS_NOTICE);
-                highlightTouchRate(touchRate);
-                mSwTouchWet.setChecked(touchWet);
-                highlightTouchEdge(touchEdge);
-                highlightRingMode(ringMode);
-                highlightCc(ccMode);
-                mSwCgnat.setChecked(cgnatOn);
-                highlightKeepalive(kaSec);
-                mSwAdios.setChecked(adiosOn);
-                highlightZram(zramAlgo);
-                mZramStatusTv.setText("ZRAM 早開機狀態：" + zramStatus);
                 mSwSceneAuto.setChecked(sceneAuto);
-                mSwFaceWeak.setChecked(faceWeak);
+
+                mSwAllowDowngrade.setChecked(allowDown);
+                mSwAllowSigMismatch.setChecked(allowMismatch);
+                mSwDisableSigVerify.setChecked(disableSig);
+                mSwSkipInstallScan.setChecked(skipScan);
                 mSwSkipCountdown.setChecked(skipCd);
+                mSwFaceWeak.setChecked(faceWeak);
                 mSwForceMultiWin.setChecked(multiWin);
                 mSwFreeformLimit.setChecked(freeform);
                 mSwForceHighBlur.setChecked(blur);
+
+                mSegRing.selectIndex(indexOfStr(FocusRingHelper.MODES, ringMode, 0));
+                mSegTouchRate.selectIndex(indexOfStr(
+                        new String[]{TouchControlHelper.RATE_AUTO, TouchControlHelper.RATE_300, TouchControlHelper.RATE_ECO},
+                        touchRate, 0
+                ));
+                mSwTouchWet.setChecked(touchWet);
+                mSegTouchEdge.selectIndex(Math.max(0, Math.min(3, touchEdge)));
+
+                mSegCc.selectIndex("cubic".equals(ccMode) ? 1 : 0);
+                mSwCgnat.setChecked(cgnatOn);
+                mSegKeepalive.selectIndex(indexOfInt(KernelTuningHelper.KEEPALIVE_OPTIONS, kaSec, 0));
+                mSwAdios.setChecked(adiosOn);
+                mSegZram.selectIndex(indexOfStr(KernelTuningHelper.ZRAM_ALGOS, zramAlgo, 0));
+                mZramStatusTv.setText("ZRAM 早開機狀態：" + zramStatus);
+
                 mSwSafeMode.setChecked(safeMode);
                 mSyncingUi = false;
 

@@ -105,9 +105,11 @@ public final class KernelTuningHelper {
     }
 
     private static String applyLiveHardwareBootScript() {
-        SuExecutor.Result r = SuExecutor.execRoot(
-                "if [ -f " + HW_BOOT_SCRIPT + " ]; then NEZHA_DRY_RUN=1 sh " + HW_BOOT_SCRIPT + " && echo APPLIED; fi"
-        );
+        String cmd = "if [ ! -f " + HW_BOOT_SCRIPT + " ]; then\n"
+                + BootScriptSyncHelper.buildSyncShellSnippet(false)
+                + "fi\n"
+                + "if [ -f " + HW_BOOT_SCRIPT + " ]; then NEZHA_DRY_RUN=1 sh " + HW_BOOT_SCRIPT + " && echo APPLIED; fi";
+        SuExecutor.Result r = SuExecutor.execRoot(cmd);
         return (r.ok && r.stdout != null && r.stdout.contains("APPLIED")) ? "（已即時套用）" : "（將於下次開機套用）";
     }
 }

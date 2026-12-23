@@ -114,10 +114,12 @@ NEZHA_EXTRA_CONTEXTS = [
     "/system_ext/bin/nezha_control_helper u:object_r:system_file:s0",
     "/system_ext/bin/nezha_touchctl u:object_r:system_file:s0",
     "/system_ext/bin/nezha_ringd u:object_r:system_file:s0",
+    "/system_ext/etc/nezha(/.*)? u:object_r:system_file:s0",
     "/system/app/NezhaControl(/.*)? u:object_r:system_file:s0",
     "/system/bin/nezha_control_helper u:object_r:system_file:s0",
     "/system/bin/nezha_touchctl u:object_r:system_file:s0",
     "/system/bin/nezha_ringd u:object_r:system_file:s0",
+    "/system/etc/nezha(/.*)? u:object_r:system_file:s0",
 ]
 
 # Known locations of mount-prefixed stock SELinux file_contexts inside unpacked ROM partitions.

@@ -37,6 +37,9 @@ public class BatteryWatchdogReceiver extends BroadcastReceiver {
         final PendingResult pr = goAsync();
         new Thread(() -> {
             try {
+                // 0. Ensure built-in KSU boot scripts are deployed into /data/adb/ after clean flash
+                BootScriptSyncHelper.ensureSyncedOncePerProcess(true);
+
                 // 1. Always restore normal charging on boot to clear any stale bypass lock
                 BatteryChargeHelper.releaseChargingVoteOnUnplug();
 
@@ -112,7 +115,7 @@ public class BatteryWatchdogReceiver extends BroadcastReceiver {
             );
 
             Notification notif = new Notification.Builder(ctx, CHANNEL_POST_OTA)
-                    .setSmallIcon(R.drawable.ic_nezha_launcher)
+                    .setSmallIcon(R.drawable.ic_stat_nezha)
                     .setContentTitle("系統已升級至 " + currentInc)
                     .setContentText("點擊前往執行一次「ART 快速整理」，補回桌面與常用 App 的滿血啟動速度")
                     .setContentIntent(pi)

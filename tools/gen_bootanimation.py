@@ -2,16 +2,18 @@
 """
 Nezha Dark Eclipse Boot Animation Generator (1200x2608 @ 60fps, ZIP_STORED).
 
-Design: "Dark Eclipse" (暗黑星環)
-  - Pure OLED black (#000000) background, low-glare luminance.
-  - Centered (600, 1304) anti-aliased eclipse ring (~620px diameter) with soft
-    midnight-blue outer halo (#0D2448 / #1E3A5F) and symmetric dual silver-white
-    (#CBD5E1 -> #F1F5F9) rotating arc highlights.
-  - Minimalist wide-tracked thin wordmark "N E Z H A" centered inside the ring
-    (prefers thin sans-serif TTF with subtle cool-blue outer glow; falls back to
-    anti-aliased geometric vector strokes — NEVER ImageFont.load_default()).
+Design: "Dark Eclipse" (暗黑星環 · Flagship Edition)
+  - Pure OLED black (#000000) background, low-glare luxury luminance.
+  - Centered (600, 1304) anti-aliased eclipse ring (~620px diameter) with deep
+    midnight-blue atmospheric halo (#0D2448 / #1E3A5F), symmetric dual silver-white
+    (#CBD5E1 -> #F8FAFC) rotating eclipse arcs, and ice-blue specular corona peaks.
+  - Precision hairline wide-tracked "N E Z H A" wordmark centered inside the ring
+    (prefers authentic Thin/Light TTF if present; otherwise renders 2x-supersampled
+    hairline geometric vector typography — NEVER thick regular fonts or load_default()).
   - part0: 48 frames (0.8s) smooth ease-out fade & expand (0.94x -> 1.00x).
   - part1: 90 frames (1.5s) seamless 0 -> 360 deg rotation + gentle breathing glow.
+  - Fast local-patch palette quantization: only quantizes the active 920x920 center
+    patch and pastes directly into a pre-indexed 1200x2608 P-mode black template (~5x faster).
 
 Requires only Python stdlib + Pillow (PIL).
 """
@@ -21,12 +23,16 @@ import argparse
 import io
 import math
 import sys
+from concurrent.futures import ThreadPoolExecutor
+import os
+import struct
+import zlib
 import zipfile
 from pathlib import Path
-from typing import Optional, Tuple
+from typing import List, Optional, Tuple
 
 try:
-    from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
 except ImportError as exc:
     raise SystemExit(
         "[bootanim] Missing Pillow (PIL). Install via: sudo apt install -y python3-pil"
@@ -41,21 +47,21 @@ CY = HEIGHT // 2
 PART0_FRAMES = 48
 PART1_FRAMES = 90
 
-# Supersampled local canvas for the eclipse ring (keeps rotation crisp & fast)
-CANVAS_SZ = 920
+# Supersampled local canvas for the 620px eclipse ring + soft outer corona
+CANVAS_SZ = 780
 SUPERSAMPLE = 2
 RING_DIAMETER = 620
 RING_RADIUS = RING_DIAMETER / 2.0
 
 DESC_TEXT = f"{WIDTH} {HEIGHT} {FPS}\np 1 0 part0\np 0 0 part1\n"
 
-FONT_CANDIDATES = (
-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-    "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Light.ttf",
+# Only select genuinely thin/light fonts; otherwise our 2x-supersampled hairline
+# geometric vector wordmark produces a far cleaner luxury flagship aesthetic.
+THIN_FONT_CANDIDATES = (
     "/usr/share/fonts/truetype/noto/NotoSans-Thin.ttf",
-    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSans-Light.ttf",
+    "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Thin.ttf",
+    "/usr/share/fonts/truetype/roboto/unhinted/RobotoTTF/Roboto-Light.ttf",
 )
 
 
@@ -72,16 +78,15 @@ def _build_static_glow(size: int) -> Image.Image:
     c = ss / 2.0
     r_px = RING_RADIUS * 2.0
 
-    # Broad deep midnight blue aura
     for width, alpha, color in (
-        (110, 40, (13, 36, 72)),
-        (68, 62, (20, 46, 84)),
-        (36, 82, (30, 58, 95)),
+        (116, 38, (11, 31, 66)),
+        (70, 64, (18, 45, 86)),
+        (34, 88, (32, 66, 112)),
     ):
         bbox = [c - r_px, c - r_px, c + r_px, c + r_px]
         draw.ellipse(bbox, outline=(color[0], color[1], color[2], alpha), width=width)
 
-    img = img.filter(ImageFilter.GaussianBlur(radius=46))
+    img = img.filter(ImageFilter.GaussianBlur(radius=42))
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
@@ -93,14 +98,14 @@ def _build_base_ring(size: int) -> Image.Image:
     c = ss / 2.0
     r = RING_RADIUS * SUPERSAMPLE
     bbox = [c - r, c - r, c + r, c + r]
-    draw.ellipse(bbox, outline=(28, 56, 94, 155), width=7)
-    r_in = r - 4
-    draw.ellipse([c - r_in, c - r_in, c + r_in, c + r_in], outline=(100, 128, 165, 58), width=2)
+    draw.ellipse(bbox, outline=(26, 54, 94, 165), width=6)
+    r_in = r - 5
+    draw.ellipse([c - r_in, c - r_in, c + r_in, c + r_in], outline=(96, 132, 178, 56), width=2)
     return img.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def _build_highlight_arcs(size: int) -> Image.Image:
-    """Symmetric dual silver-white (#CBD5E1 -> #F1F5F9) gradient eclipse arcs."""
+    """Symmetric dual silver-white (#CBD5E1 -> #F8FAFC) eclipse arcs with specular corona peak."""
     ss = size * SUPERSAMPLE
     core = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
     halo = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
@@ -110,68 +115,76 @@ def _build_highlight_arcs(size: int) -> Image.Image:
     r = RING_RADIUS * SUPERSAMPLE
     bbox = [c - r, c - r, c + r, c + r]
 
-    # Two symmetric arcs (each 108 deg) tapering smoothly to zero alpha at ends
-    steps = 72
-    span_deg = 108.0
+    steps = 80
+    span_deg = 114.0
     seg_deg = span_deg / steps
     for base_deg in (0.0, 180.0):
         for i in range(steps):
             u = i / float(steps - 1) if steps > 1 else 0.5
-            # Bell taper so arc tips dissolve seamlessly into the base ring
-            envelope = math.sin(u * math.pi) ** 1.35
-            a_core = int(round(235 * envelope))
-            a_halo = int(round(92 * envelope))
-            # Blend #CBD5E1 (203,213,225) -> #F1F5F9 (241,245,249) at peak
-            cr = int(round(203 + (241 - 203) * envelope))
-            cg = int(round(213 + (245 - 213) * envelope))
-            cb = int(round(225 + (249 - 225) * envelope))
+            s = math.sin(u * math.pi)
+            envelope = s ** 1.4
+            peak = s ** 6.0  # Sharp specular crest at arc center
+            a_core = int(round(244 * envelope))
+            a_halo = int(round(108 * envelope + 46 * peak))
+            cr = int(round(203 + (248 - 203) * envelope))
+            cg = int(round(213 + (250 - 213) * envelope))
+            cb = int(round(225 + (252 - 225) * envelope))
             start = base_deg - span_deg / 2.0 + i * seg_deg
             end = start + seg_deg + 0.45
             if a_halo > 2:
-                hdraw.arc(bbox, start=start, end=end, fill=(138, 178, 224, a_halo), width=16)
+                hw = int(round(15 + 9 * peak))
+                hdraw.arc(bbox, start=start, end=end, fill=(116, 174, 238, min(255, a_halo)), width=hw)
             if a_core > 2:
-                w = max(3, int(round(4 + 5 * envelope)))
+                w = max(2, int(round(3 + 5.5 * envelope + 1.5 * peak)))
                 cdraw.arc(bbox, start=start, end=end, fill=(cr, cg, cb, a_core), width=w)
 
-    halo = halo.filter(ImageFilter.GaussianBlur(radius=10))
+    halo = halo.filter(ImageFilter.GaussianBlur(radius=12))
     combined = Image.alpha_composite(halo, core)
     return combined.resize((size, size), Image.Resampling.LANCZOS)
 
 
-def _draw_vector_wordmark(draw: ImageDraw.ImageDraw, cx: float, cy: float, color: Tuple[int, int, int, int], width: int) -> None:
-    """Anti-aliased geometric stroke fallback for 'NEZHA' (never uses bitmap default font)."""
-    h = 46.0
-    w = 34.0
-    gap = 40.0
+def _draw_hairline_wordmark(
+    draw: ImageDraw.ImageDraw,
+    cx: float,
+    cy: float,
+    color: Tuple[int, int, int, int],
+    stroke_w: int,
+) -> None:
+    """Precision 2x-supersampled luxury hairline geometric typography for 'N E Z H A'."""
+    h = 74.0
+    w = 52.0
+    gap = 78.0
     glyphs = ("N", "E", "Z", "H", "A")
     total_w = len(glyphs) * w + (len(glyphs) - 1) * gap
     x0 = cx - total_w / 2.0
     y0 = cy - h / 2.0
     y1 = cy + h / 2.0
-    ym = cy
+    ym = cy - h * 0.02
 
     for idx, ch in enumerate(glyphs):
         lx = x0 + idx * (w + gap)
         rx = lx + w
         mx = (lx + rx) / 2.0
         if ch == "N":
-            draw.line([(lx, y1), (lx, y0), (rx, y1), (rx, y0)], fill=color, width=width, joint="curve")
+            draw.line([(lx, y1), (lx, y0), (rx, y1), (rx, y0)], fill=color, width=stroke_w, joint="curve")
         elif ch == "E":
-            draw.line([(rx, y0), (lx, y0), (lx, y1), (rx, y1)], fill=color, width=width, joint="curve")
-            draw.line([(lx, ym), (rx - 4, ym)], fill=color, width=width)
+            draw.line([(rx - 2, y0), (lx, y0), (lx, y1), (rx, y1)], fill=color, width=stroke_w, joint="curve")
+            draw.line([(lx, ym), (rx - w * 0.16, ym)], fill=color, width=stroke_w)
         elif ch == "Z":
-            draw.line([(lx, y0), (rx, y0), (lx, y1), (rx, y1)], fill=color, width=width, joint="curve")
+            draw.line([(lx, y0), (rx, y0), (lx, y1), (rx, y1)], fill=color, width=stroke_w, joint="curve")
         elif ch == "H":
-            draw.line([(lx, y0), (lx, y1)], fill=color, width=width)
-            draw.line([(rx, y0), (rx, y1)], fill=color, width=width)
-            draw.line([(lx, ym), (rx, ym)], fill=color, width=width)
+            draw.line([(lx, y0), (lx, y1)], fill=color, width=stroke_w)
+            draw.line([(rx, y0), (rx, y1)], fill=color, width=stroke_w)
+            draw.line([(lx, ym), (rx, ym)], fill=color, width=stroke_w)
         elif ch == "A":
-            draw.line([(lx, y1), (mx, y0), (rx, y1)], fill=color, width=width, joint="curve")
-            draw.line([(lx + w * 0.22, ym + h * 0.14), (rx - w * 0.22, ym + h * 0.14)], fill=color, width=width)
+            draw.line([(lx, y1), (mx, y0), (rx, y1)], fill=color, width=stroke_w, joint="curve")
+            bar_y = y0 + h * 0.64
+            inset = w * 0.18
+            draw.line([(lx + inset, bar_y), (rx - inset, bar_y)], fill=color, width=stroke_w)
 
 
-def _find_ttf_font(size_px: int) -> Optional[ImageFont.FreeTypeFont]:
-    for cand in FONT_CANDIDATES:
+def _find_thin_ttf(size_px: int) -> Optional[ImageFont.FreeTypeFont]:
+    for cand in THIN_FONT_CANDIDATES:
         p = Path(cand)
         if p.is_file():
             try:
@@ -182,7 +195,7 @@ def _find_ttf_font(size_px: int) -> Optional[ImageFont.FreeTypeFont]:
 
 
 def _build_wordmark(size: int) -> Image.Image:
-    """Wide-tracked thin cool-silver 'N E Z H A' with subtle cool-blue outer glow."""
+    """Wide-tracked hairline cool-silver 'N E Z H A' with subtle ice-blue outer glow."""
     ss = size * SUPERSAMPLE
     text_layer = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
     tdraw = ImageDraw.Draw(text_layer)
@@ -190,13 +203,13 @@ def _build_wordmark(size: int) -> Image.Image:
     gdraw = ImageDraw.Draw(glow_layer)
 
     c = ss / 2.0
-    fg = (226, 232, 240, 236)
-    gl = (66, 128, 198, 115)
+    fg = (232, 238, 246, 238)
+    gl = (72, 142, 220, 118)
 
-    font = _find_ttf_font(int(48 * SUPERSAMPLE))
+    font = _find_thin_ttf(int(44 * SUPERSAMPLE))
     if font is not None:
         letters = ["N", "E", "Z", "H", "A"]
-        tracking = 34 * SUPERSAMPLE
+        tracking = 38 * SUPERSAMPLE
         widths = []
         max_h = 0
         for ch in letters:
@@ -212,10 +225,10 @@ def _build_wordmark(size: int) -> Image.Image:
             tdraw.text(pos, ch, font=font, fill=fg)
             x += lw + tracking
     else:
-        _draw_vector_wordmark(gdraw, c, c, gl, width=7)
-        _draw_vector_wordmark(tdraw, c, c, fg, width=3)
+        _draw_hairline_wordmark(gdraw, c, c, gl, stroke_w=10)
+        _draw_hairline_wordmark(tdraw, c, c, fg, stroke_w=4)
 
-    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=9))
+    glow_layer = glow_layer.filter(ImageFilter.GaussianBlur(radius=11))
     combined = Image.alpha_composite(glow_layer, text_layer)
     return combined.resize((size, size), Image.Resampling.LANCZOS)
 
@@ -226,11 +239,12 @@ def _scale_alpha(img: Image.Image, factor: float) -> Image.Image:
     if factor <= 0.001:
         return Image.new("RGBA", img.size, (0, 0, 0, 0))
     r, g, b, a = img.split()
-    a = a.point(lambda px: int(round(px * factor)))
+    lut = [int(round(px * factor)) for px in range(256)]
+    a = a.point(lut)
     return Image.merge("RGBA", (r, g, b, a))
 
 
-def _compose_frame(
+def _compose_local_patch(
     glow_img: Image.Image,
     base_ring: Image.Image,
     arcs_img: Image.Image,
@@ -241,6 +255,7 @@ def _compose_frame(
     ring_alpha: float,
     text_alpha: float,
 ) -> Image.Image:
+    """Render only the active center patch onto pure OLED black RGB."""
     local = Image.new("RGBA", (CANVAS_SZ, CANVAS_SZ), (0, 0, 0, 0))
 
     if glow_alpha > 0.01:
@@ -261,19 +276,72 @@ def _compose_frame(
     if text_alpha > 0.01:
         local = Image.alpha_composite(local, _scale_alpha(wordmark, text_alpha))
 
-    # Quantize dark RGB onto pure OLED black canvas for compact PNG frames
-    frame = Image.new("RGB", (WIDTH, HEIGHT), (0, 0, 0))
     rgb_local = Image.new("RGB", (CANVAS_SZ, CANVAS_SZ), (0, 0, 0))
     rgb_local.paste(local, (0, 0), local)
-    frame.paste(rgb_local, (CX - CANVAS_SZ // 2, CY - CANVAS_SZ // 2))
-    return frame
+    return rgb_local
 
 
-def _encode_png(img: Image.Image, palette_img: Image.Image) -> bytes:
-    buf = io.BytesIO()
-    q = img.quantize(palette=palette_img, dither=Image.Dither.NONE)
-    q.save(buf, format="PNG", optimize=False, compress_level=5)
-    return buf.getvalue()
+def _png_chunk(tag: bytes, data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+
+def _find_black_palette_index(palette_img: Image.Image) -> int:
+    pal = palette_img.getpalette() or [0, 0, 0]
+    best_idx = 0
+    best_dist = 1 << 30
+    for idx in range(min(256, len(pal) // 3)):
+        r, g, b = pal[idx * 3], pal[idx * 3 + 1], pal[idx * 3 + 2]
+        d = r * r + g * g + b * b
+        if d == 0:
+            return idx
+        if d < best_dist:
+            best_dist = d
+            best_idx = idx
+    return best_idx
+
+
+class _FastIndexedPngAssembler:
+    """
+    Ultra-fast 1200x2608 8-bit PLTE PNG encoder using filter=0 (None) scanlines.
+    Precomputes the 1,828 pure-black top/bottom rows and 420-px left/right black margins
+    once, avoiding 3.13M-pixel libpng multi-filter passes on every frame (~5x faster & smaller).
+    """
+
+    def __init__(self, shared_palette: Image.Image) -> None:
+        self.shared_palette = shared_palette
+        black_idx = _find_black_palette_index(shared_palette)
+        raw_pal = bytes((shared_palette.getpalette() or [0, 0, 0])[:768])
+        if len(raw_pal) < 768:
+            raw_pal = raw_pal + b"\x00" * (768 - len(raw_pal))
+
+        ihdr = struct.pack(">IIBBBBB", WIDTH, HEIGHT, 8, 3, 0, 0, 0)
+        self.header_prefix = b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr) + _png_chunk(b"PLTE", raw_pal)
+        self.iend_suffix = _png_chunk(b"IEND", b"")
+
+        top_rows = CY - CANVAS_SZ // 2
+        bot_rows = HEIGHT - top_rows - CANVAS_SZ
+        left_px = CX - CANVAS_SZ // 2
+        right_px = WIDTH - left_px - CANVAS_SZ
+
+        black_byte = bytes([black_idx])
+        full_black_scanline = b"\x00" + black_byte * WIDTH
+        self.top_block = full_black_scanline * top_rows
+        self.bot_block = full_black_scanline * bot_rows
+        self.row_prefix = b"\x00" + black_byte * left_px
+        self.row_suffix = black_byte * right_px
+
+    def encode_patch(self, rgb_local: Image.Image) -> bytes:
+        q_local = rgb_local.quantize(palette=self.shared_palette, dither=Image.Dither.NONE)
+        raw = q_local.tobytes()
+        stride = CANVAS_SZ
+        pre = self.row_prefix
+        suf = self.row_suffix
+        mid_rows: List[bytes] = [self.top_block]
+        for y in range(0, len(raw), stride):
+            mid_rows.append(pre + raw[y : y + stride] + suf)
+        mid_rows.append(self.bot_block)
+        compressed = zlib.compress(b"".join(mid_rows), level=6)
+        return self.header_prefix + _png_chunk(b"IDAT", compressed) + self.iend_suffix
 
 
 def generate_bootanimation(output_zip: Path, preview_png: Optional[Path] = None) -> None:
@@ -283,7 +351,6 @@ def generate_bootanimation(output_zip: Path, preview_png: Optional[Path] = None)
     arcs = _build_highlight_arcs(CANVAS_SZ)
     wordmark = _build_wordmark(CANVAS_SZ)
 
-    # Compute a single shared 128-color palette from the peak-brightness local canvas (zero flicker + ~5x faster)
     sample_local = Image.alpha_composite(
         Image.alpha_composite(glow, Image.alpha_composite(base_ring, arcs)),
         wordmark,
@@ -291,52 +358,60 @@ def generate_bootanimation(output_zip: Path, preview_png: Optional[Path] = None)
     sample_rgb = Image.new("RGB", (CANVAS_SZ, CANVAS_SZ), (0, 0, 0))
     sample_rgb.paste(sample_local, (0, 0), sample_local)
     shared_palette = sample_rgb.quantize(colors=128, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE)
+    assembler = _FastIndexedPngAssembler(shared_palette)
 
-    preview_saved = False
+    specs: List[Tuple[str, float, float, float, float, float, bool]] = []
+    for i in range(PART0_FRAMES):
+        t = i / float(PART0_FRAMES - 1) if PART0_FRAMES > 1 else 1.0
+        e = _ease_out_cubic(t)
+        text_t = max(0.0, (t - 0.18) / 0.82)
+        specs.append((
+            f"part0/{i:05d}.png",
+            -18.0 * (1.0 - e),
+            0.94 + 0.06 * e,
+            0.85 * e,
+            e,
+            _ease_out_cubic(text_t),
+            False,
+        ))
+
+    for i in range(PART1_FRAMES):
+        u = i / float(PART1_FRAMES)
+        specs.append((
+            f"part1/{i:05d}.png",
+            360.0 * u,
+            1.0,
+            0.86 + 0.14 * math.sin(2.0 * math.pi * u),
+            1.0,
+            1.0,
+            preview_png is not None and i == 12,
+        ))
+
+    def _render_one(spec: Tuple[str, float, float, float, float, float, bool]) -> Tuple[str, bytes]:
+        name, angle, r_scale, g_alpha, r_alpha, t_alpha, save_prev = spec
+        patch = _compose_local_patch(
+            glow, base_ring, arcs, wordmark,
+            angle_deg=angle,
+            ring_scale=r_scale,
+            glow_alpha=g_alpha,
+            ring_alpha=r_alpha,
+            text_alpha=t_alpha,
+        )
+        if save_prev and preview_png is not None:
+            preview_png.parent.mkdir(parents=True, exist_ok=True)
+            full_rgb = Image.new("RGB", (WIDTH, HEIGHT), (0, 0, 0))
+            full_rgb.paste(patch, (CX - CANVAS_SZ // 2, CY - CANVAS_SZ // 2))
+            full_rgb.save(preview_png, format="PNG")
+        return name, assembler.encode_patch(patch)
+
+    workers = max(2, min(8, os.cpu_count() or 2))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        rendered = list(pool.map(_render_one, specs))
+
     with zipfile.ZipFile(output_zip, "w", compression=zipfile.ZIP_STORED) as zf:
         zf.writestr("desc.txt", DESC_TEXT.encode("ascii"))
-
-        # part0: 48 frames (0.8s) fade-in & subtle ring expand (0.94x -> 1.00x)
-        for i in range(PART0_FRAMES):
-            t = i / float(PART0_FRAMES - 1) if PART0_FRAMES > 1 else 1.0
-            e = _ease_out_cubic(t)
-            ring_scale = 0.94 + 0.06 * e
-            ring_alpha = e
-            glow_alpha = 0.85 * e
-            text_t = max(0.0, (t - 0.18) / 0.82)
-            text_alpha = _ease_out_cubic(text_t)
-            angle = -18.0 * (1.0 - e)
-            frame = _compose_frame(
-                glow, base_ring, arcs, wordmark,
-                angle_deg=angle,
-                ring_scale=ring_scale,
-                glow_alpha=glow_alpha,
-                ring_alpha=ring_alpha,
-                text_alpha=text_alpha,
-            )
-            zf.writestr(f"part0/{i:05d}.png", _encode_png(frame, shared_palette))
-
-        # part1: 90 frames (1.5s) seamless 0 -> 360 deg loop + gentle glow breathing
-        for i in range(PART1_FRAMES):
-            u = i / float(PART1_FRAMES)
-            angle = 360.0 * u
-            breath = 0.86 + 0.14 * math.sin(2.0 * math.pi * u)
-            frame = _compose_frame(
-                glow, base_ring, arcs, wordmark,
-                angle_deg=angle,
-                ring_scale=1.0,
-                glow_alpha=breath,
-                ring_alpha=1.0,
-                text_alpha=1.0,
-            )
-            if preview_png is not None and not preview_saved and i == 12:
-                preview_png.parent.mkdir(parents=True, exist_ok=True)
-                frame.save(preview_png, format="PNG")
-                preview_saved = True
-            zf.writestr(f"part1/{i:05d}.png", _encode_png(frame, shared_palette))
-
-    # Avoid unused import warning in case ImageChops is inspected
-    _ = ImageChops
+        for name, png_bytes in rendered:
+            zf.writestr(name, png_bytes)
 
 
 def main() -> int:

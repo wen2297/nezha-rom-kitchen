@@ -526,8 +526,8 @@ def test_prebuilt_nezha_control_system_app_apk():
     if aapt2.is_file():
         badging = subprocess.check_output([str(aapt2), "dump", "badging", str(apk_path)], text=True)
         assert "package: name='com.nezha.control'" in badging
-        assert "versionCode='271'" in badging
-        assert "versionName='2.7.1'" in badging
+        assert "versionCode='280'" in badging
+        assert "versionName='2.8.0'" in badging
     if apksigner.is_file():
         verify = subprocess.check_output([str(apksigner), "verify", "--verbose", str(apk_path)], text=True)
         assert "Verifies" in verify
@@ -2430,7 +2430,7 @@ def test_art_optimizer_and_animation_native_implementation():
     assert "FastLaunchActivity.class" in main_act
     assert "HiddenAppsActivity.class" in main_act
     assert "NezhaProps.PROP_FORCE_HIGH_BLUR" in main_act
-    assert "NezhaControl v2.7" in main_act
+    assert "NezhaControl v2.8" in main_act
 
 
 def test_manifest_covers_all_activities_and_intent_targets():
@@ -3036,7 +3036,7 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
 
     # 5. Version aligned in build_tweaks.prop
     prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
-    assert "ro.nezha.rom.version=2.7.1" in prop_txt
+    assert "ro.nezha.rom.version=2.8.0" in prop_txt
     assert "persist.sys.nezha.safe_mode=0" in prop_txt
     assert "persist.sys.nezha.scene_auto_enable=0" in prop_txt
 
@@ -3524,8 +3524,8 @@ public class TestRedact {
 def test_wave2_manifest_full_coverage_and_qs_tiles():
     import re
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert 'android:versionCode="271"' in manifest_txt
-    assert 'android:versionName="2.7.1"' in manifest_txt
+    assert 'android:versionCode="280"' in manifest_txt
+    assert 'android:versionName="2.8.0"' in manifest_txt
 
     for act in ("IntegrityManagerActivity", "AppRulesActivity"):
         assert f'android:name=".{act}"' in manifest_txt, f"Missing Manifest activity {act}"
@@ -5064,3 +5064,64 @@ def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
     assert "Stock (--no-custom-bootanim)" in dry_no.stdout
     vrp_txt = (REPO_ROOT / "scripts" / "verify_rom_package.py").read_text(encoding="utf-8")
     assert "media/bootanimation.zip" in vrp_txt and "ZIP_STORED" in vrp_txt and "1200 2608 60" in vrp_txt
+
+
+def test_v280_boot_script_autosync_obsidian_ui_and_icons(tmp_path: Path):
+    # 1. Verify setup_nezha_control.sh bundles all 5 KSU boot scripts into system_ext/etc/nezha/ksu_boot/
+    ext = tmp_path / "extracted"
+    (ext / "system_ext").mkdir(parents=True)
+    subprocess.check_call([
+        "bash",
+        str(REPO_ROOT / "scripts" / "setup_nezha_control.sh"),
+        "--extracted-dir",
+        str(ext),
+    ])
+    bundled_dir = ext / "system_ext" / "etc" / "nezha" / "ksu_boot"
+    for script_name in (
+        "nezha_zram_early.sh",
+        "nezha_upgrade_cleaner.sh",
+        "nezha_hw_boot.sh",
+        "nezha_firewall_boot.sh",
+        "nezha_tw_tweaks_boot.sh",
+    ):
+        f = bundled_dir / script_name
+        assert f.is_file() and f.stat().st_size > 50, f"Missing bundled ROM boot script: {f}"
+
+    # 2. Verify BootScriptSyncHelper, restored core/rescue controls, and single-su batch sync in MainActivity
+    app_ctrl = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control"
+    sync_txt = (app_ctrl / "BootScriptSyncHelper.java").read_text(encoding="utf-8")
+    assert "/system_ext/etc/nezha/ksu_boot" in sync_txt
+    assert "cmp -s" in sync_txt
+    assert "chmod 0755" in sync_txt
+
+    main_txt = (app_ctrl / "MainActivity.java").read_text(encoding="utf-8")
+    for token in (
+        "NezhaProps.PROP_ALLOW_DOWNGRADE",
+        "NezhaProps.PROP_ALLOW_SIG_MISMATCH",
+        "NezhaProps.PROP_DISABLE_SIG_VERIFY",
+        "InstallerHelper.applySkipInstallScan",
+        "KsuModulesActivity.class",
+        "RescueHelper.restartSystemUi",
+        "RescueHelper.exportDebugLog",
+        "BootScriptSyncHelper.buildSyncShellSnippet",
+        "UiTheme.SegmentedGroup",
+    ):
+        assert token in main_txt, f"MainActivity v2.8 missing token: {token}"
+
+    # 3. Verify UiKit delegates cleanly to UiTheme and AppRulesActivity has unified TopBar back navigation
+    uikit_txt = (app_ctrl / "UiKit.java").read_text(encoding="utf-8")
+    assert "UiTheme.COLOR_BG_PAGE" in uikit_txt and "UiTheme.makeSwitchRow" in uikit_txt
+    rules_txt = (app_ctrl / "AppRulesActivity.java").read_text(encoding="utf-8")
+    assert "UiTheme.makeTopBar(" in rules_txt and "this::finish" in rules_txt
+
+    # 4. Verify monochrome transparent notification small icon (ic_stat_nezha) + Adaptive Launcher Icon
+    stat_xml = (REPO_ROOT / "app" / "res" / "drawable" / "ic_stat_nezha.xml").read_text(encoding="utf-8")
+    assert "#FFFFFFFF" in stat_xml and "M0,0h" not in stat_xml
+    for notif_caller in ("BatteryWatchdogService.java", "RefreshRateOverlayService.java", "BatteryWatchdogReceiver.java"):
+        ntxt = (app_ctrl / notif_caller).read_text(encoding="utf-8")
+        assert "R.drawable.ic_stat_nezha" in ntxt, f"{notif_caller} must use monochrome ic_stat_nezha"
+        assert "setSmallIcon(R.drawable.ic_nezha_launcher)" not in ntxt
+
+    adaptive_xml = REPO_ROOT / "app" / "res" / "drawable-anydpi-v26" / "ic_nezha_launcher.xml"
+    assert adaptive_xml.is_file() and "<adaptive-icon" in adaptive_xml.read_text(encoding="utf-8")
+

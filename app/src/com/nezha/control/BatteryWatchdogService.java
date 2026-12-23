@@ -202,7 +202,7 @@ public class BatteryWatchdogService extends Service {
 
     private Notification buildNotification(String text) {
         return new Notification.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_nezha_launcher)
+                .setSmallIcon(R.drawable.ic_stat_nezha)
                 .setContentTitle("Nezha 電池保養看門狗")
                 .setContentText(text)
                 .setOngoing(true)

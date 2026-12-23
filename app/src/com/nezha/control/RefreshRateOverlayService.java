@@ -205,7 +205,7 @@ public class RefreshRateOverlayService extends Service {
         Notification notif = new Notification.Builder(this, CHANNEL_ID)
                 .setContentTitle("即時效能監控疊層運行中")
                 .setContentText("顯示即時更新率 Hz / FPS / 電池溫度與功耗，可拖曳調整位置")
-                .setSmallIcon(R.drawable.ic_nezha_launcher)
+                .setSmallIcon(R.drawable.ic_stat_nezha)
                 .setOngoing(true)
                 .build();
         if (Build.VERSION.SDK_INT >= 34) {

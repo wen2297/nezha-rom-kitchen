@@ -107,31 +107,25 @@ public class AppRulesActivity extends Activity {
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(UiTheme.COLOR_BG_PAGE);
         root.setFitsSystemWindows(true);
-        int p = UiTheme.dp(this, 12);
-        root.setPadding(p, p, p, p);
 
-        TextView header = new TextView(this);
-        header.setText("單一 App 規則管理");
-        header.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
-        header.setTextSize(17f);
-        header.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
-        root.addView(header);
+        root.addView(UiTheme.makeTopBar(this, "單一 App 規則管理", "橫向快速篩選與 4 組折疊規則細管", this::finish));
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+        int p = UiTheme.dp(this, 12);
+        body.setPadding(p, UiTheme.dp(this, 10), p, p);
 
         mCountTv = new TextView(this);
         mCountTv.setText("正在載入已安裝 App（優先顯示使用者下載 App）...");
         mCountTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         mCountTv.setTextSize(12f);
-        mCountTv.setPadding(0, UiTheme.dp(this, 2), 0, UiTheme.dp(this, 8));
-        root.addView(mCountTv);
+        mCountTv.setPadding(0, 0, 0, UiTheme.dp(this, 8));
+        body.addView(mCountTv);
 
-        EditText search = new EditText(this);
-        search.setHint("搜尋 App 名稱或套件名稱...");
-        search.setSingleLine(true);
-        search.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
-        search.setHintTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        search.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_CARD, 12, UiTheme.COLOR_BORDER));
-        int sp = UiTheme.dp(this, 10);
-        search.setPadding(sp, sp, sp, sp);
+        EditText search = UiTheme.makeStyledInput(this, "搜尋 App 名稱或套件名稱...");
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -140,7 +134,7 @@ public class AppRulesActivity extends Activity {
             }
             @Override public void afterTextChanged(Editable s) {}
         });
-        root.addView(search);
+        body.addView(search);
 
         HorizontalScrollView hsv = new HorizontalScrollView(this);
         hsv.setHorizontalScrollBarEnabled(false);
@@ -169,7 +163,7 @@ public class AppRulesActivity extends Activity {
             pillRow.addView(pill);
         }
         hsv.addView(pillRow);
-        root.addView(hsv);
+        body.addView(hsv);
 
         ScrollView sv = new ScrollView(this);
         sv.setLayoutParams(new LinearLayout.LayoutParams(
@@ -178,7 +172,8 @@ public class AppRulesActivity extends Activity {
         mListContainer = new LinearLayout(this);
         mListContainer.setOrientation(LinearLayout.VERTICAL);
         sv.addView(mListContainer);
-        root.addView(sv);
+        body.addView(sv);
+        root.addView(body);
 
         setContentView(root);
         updateFilterPillStyles();

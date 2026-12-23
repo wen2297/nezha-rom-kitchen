@@ -351,7 +351,13 @@ public final class ConfigBackupHelper {
                 if (fwArr.length() > 0) root.put("app_firewall_blocked", fwArr);
             }
 
-            // Display & hardware preferences
+            // Display, framework & hardware preferences
+            root.put("allow_downgrade", PrivilegedHelper.getProp(NezhaProps.PROP_ALLOW_DOWNGRADE, "0"));
+            root.put("disable_sig_verify", PrivilegedHelper.getProp(NezhaProps.PROP_DISABLE_SIG_VERIFY, "0"));
+            root.put("allow_sig_mismatch", PrivilegedHelper.getProp(NezhaProps.PROP_ALLOW_SIG_MISMATCH, "0"));
+            root.put("skip_install_scan", PrivilegedHelper.getProp(InstallerHelper.PROP_SKIP_INSTALL_SCAN, "0"));
+            root.put("face_weak_enable", PrivilegedHelper.getProp("persist.sys.nezha.face_weak_enable", "0"));
+            root.put("skip_countdown", PrivilegedHelper.getProp("persist.sys.nezha.skip_countdown", "1"));
             root.put("lock_120hz", PrivilegedHelper.getProp(NezhaProps.PROP_LOCK_120HZ, "0"));
             root.put("force_high_blur", PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
             root.put("freeform_unlimited", PrivilegedHelper.getProp(NezhaProps.PROP_FREEFORM_UNLIMITED, "0"));
@@ -552,6 +558,24 @@ public final class ConfigBackupHelper {
                         }
                     }
                 }
+            }
+            if (cfg.has("allow_downgrade")) {
+                PrivilegedHelper.setProp(NezhaProps.PROP_ALLOW_DOWNGRADE, "1".equals(cfg.optString("allow_downgrade", "0")) ? "1" : "0");
+            }
+            if (cfg.has("disable_sig_verify")) {
+                PrivilegedHelper.setProp(NezhaProps.PROP_DISABLE_SIG_VERIFY, "1".equals(cfg.optString("disable_sig_verify", "0")) ? "1" : "0");
+            }
+            if (cfg.has("allow_sig_mismatch")) {
+                PrivilegedHelper.setProp(NezhaProps.PROP_ALLOW_SIG_MISMATCH, "1".equals(cfg.optString("allow_sig_mismatch", "0")) ? "1" : "0");
+            }
+            if (cfg.has("skip_install_scan")) {
+                InstallerHelper.applySkipInstallScan("1".equals(cfg.optString("skip_install_scan", "0")));
+            }
+            if (cfg.has("face_weak_enable")) {
+                PrivilegedHelper.setProp("persist.sys.nezha.face_weak_enable", "1".equals(cfg.optString("face_weak_enable", "0")) ? "1" : "0");
+            }
+            if (cfg.has("skip_countdown")) {
+                PrivilegedHelper.setProp("persist.sys.nezha.skip_countdown", "0".equals(cfg.optString("skip_countdown", "1")) ? "0" : "1");
             }
             if (cfg.has("lock_120hz")) {
                 DisplayRefreshHelper.setRefreshMode(ctx, "1".equals(cfg.optString("lock_120hz", "0")));

@@ -11,14 +11,13 @@
 # Pipeline:
 #   1. Unpack stock ROM & normalize logical dynamic partitions (<part>_a -> <part>)
 #   2. Unpack modifiable EROFS partitions preserving stock fs_config & file_contexts
-#   3. Debloat CN / Global apps via aapt2/aapt package-name matching
-#   4. Patch framework.jar & services.jar with lock-free NezhaHooks + clear ART/fsv_meta
-#   5. Inject privileged NezhaControl.apk + privapp-permissions-nezha.xml
-#   6. Apply safe build_tweaks.prop (zero conflicting GMS spoofing props) + overlays
-#   7. Patch init_boot.img with KernelSU LKM (auto KMI, default android16-6.12)
-#      while keeping init_boot_stock.img backup
+#   3. Debloat CN / Global / TW apps via aapt2/aapt package-name matching
+#   4. Patch framework.jar, services.jar & miui-services.jar with lock-free NezhaHooks
+#   5. Inject normal system app NezhaControl.apk + ARM64 native helpers + built-in KSU boot scripts
+#   6. Apply safe build_tweaks.prop (zero conflicting GMS spoofing props), overlays & Dark Eclipse bootanimation
+#   7. Patch init_boot.img with KernelSU LKM (or Custom No-KSU GKI + LKM) & strip vendor_boot fstab AVB
 #   8. Repack EROFS partitions (exact per-inode SELinux/UID/GID/caps/UUID) + super.img
-#   9. Bundle safe anti-hardbrick flashers + install_ksu_modules + SHA256SUMS.txt
+#   9. Bundle safe anti-hardbrick flashers + verify_rom_package + SHA256SUMS.txt
 # ==============================================================================
 set -euo pipefail
 
