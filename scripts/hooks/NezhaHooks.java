@@ -34,6 +34,8 @@ public final class NezhaHooks {
     public static final String PROP_FREEFORM_UNLIMITED = "persist.sys.nezha.freeform_unlimited";
     public static final String PROP_FORCE_HIGH_BLUR = "persist.sys.nezha.force_high_blur";
     public static final String PROP_SKIP_INSTALL_SCAN = "persist.sys.nezha.skip_install_scan";
+    public static final String PROP_UNLOCK_FPS_THROTTLE = "persist.sys.nezha.unlock_fps_throttle";
+    public static final String PROP_RELAX_BG_KILL = "persist.sys.nezha.relax_bg_kill";
 
     public static final int SCREENSHOT_MODE_OFF = 0;
     public static final int SCREENSHOT_MODE_GLOBAL = 1;
@@ -187,6 +189,39 @@ public final class NezhaHooks {
                 return true;
             }
             return "1".equals(SystemProperties.get(PROP_SKIP_INSTALL_SCAN, "0"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * HyperOS Refresh-Rate Unthrottle switch ({@code persist.sys.nezha.unlock_fps_throttle}, default false).
+     * Lock-free / zero-Binder read; bypassed immediately when {@code safe_mode=1}.
+     */
+    public static boolean isUnlockFpsThrottleEnabled() {
+        try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
+            String v = SystemProperties.get(PROP_UNLOCK_FPS_THROTTLE, "0");
+            return "1".equals(v) || "true".equalsIgnoreCase(v);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * HyperOS SmartPower / ProcessCleaner Relax Background Kill switch
+     * ({@code persist.sys.nezha.relax_bg_kill}, default false).
+     * Lock-free / zero-Binder read; bypassed immediately when {@code safe_mode=1}.
+     */
+    public static boolean isRelaxBgKillEnabled() {
+        try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
+            String v = SystemProperties.get(PROP_RELAX_BG_KILL, "0");
+            return "1".equals(v) || "true".equalsIgnoreCase(v);
         } catch (Throwable ignored) {
             return false;
         }

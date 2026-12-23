@@ -27,6 +27,9 @@ persist.sys.nezha.freeform_unlimited=0
 persist.sys.nezha.force_high_blur=0
 persist.sys.nezha.charge_limit=0
 persist.sys.nezha.hide_apps_enable=1
+persist.sys.nezha.uclamp_smooth=0
+persist.sys.nezha.unlock_fps_throttle=0
+persist.sys.nezha.relax_bg_kill=0
 
 # --- HyperOS 顯示微調 ---
 ro.surface_flinger.use_content_detection_for_refresh_rate=true

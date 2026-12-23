@@ -218,4 +218,52 @@ if [ -n "${CUR_TILES}" ] && [ "${CUR_TILES}" != "null" ]; then
     fi
 fi
 
+# 11. One-shot uclamp & latency_sensitive tuning for foreground smoothness
+#     Controlled by persist.sys.nezha.uclamp_smooth (default 0 = stock; 1 = apply).
+UCLAMP_SMOOTH="$(getprop persist.sys.nezha.uclamp_smooth 2>/dev/null || true)"
+[ -z "${UCLAMP_SMOOTH}" ] && UCLAMP_SMOOTH="0"
+
+backup_uclamp_once() {
+    local name="$1"
+    local path="$2"
+    local out="${BACKUP_DIR}/uclamp_${name}"
+    if [ ! -f "${out}" ] && [ -r "${path}" ]; then
+        cat "${path}" > "${out}" 2>/dev/null || true
+    fi
+}
+
+restore_uclamp_if_backed_up() {
+    local name="$1"
+    local path="$2"
+    local out="${BACKUP_DIR}/uclamp_${name}"
+    if [ -f "${out}" ] && [ -w "${path}" ]; then
+        cat "${out}" > "${path}" >/dev/null 2>&1 || true
+    fi
+}
+
+write_uclamp_node() {
+    local path="$1"
+    local val="$2"
+    if [ -w "${path}" ]; then
+        printf '%s\n' "${val}" > "${path}" >/dev/null 2>&1 || true
+    fi
+}
+
+if [ "${UCLAMP_SMOOTH}" = "1" ]; then
+    backup_uclamp_once top_app_min /dev/cpuctl/top-app/cpu.uclamp.min
+    backup_uclamp_once top_app_latency /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive
+    backup_uclamp_once fg_min /dev/cpuctl/foreground/cpu.uclamp.min
+    backup_uclamp_once bg_max /dev/cpuctl/background/cpu.uclamp.max
+
+    write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 15
+    write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
+    write_uclamp_node /dev/cpuctl/foreground/cpu.uclamp.min 5
+    write_uclamp_node /dev/cpuctl/background/cpu.uclamp.max 50
+else
+    restore_uclamp_if_backed_up top_app_min /dev/cpuctl/top-app/cpu.uclamp.min
+    restore_uclamp_if_backed_up top_app_latency /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive
+    restore_uclamp_if_backed_up fg_min /dev/cpuctl/foreground/cpu.uclamp.min
+    restore_uclamp_if_backed_up bg_max /dev/cpuctl/background/cpu.uclamp.max
+fi
+
 exit 0
