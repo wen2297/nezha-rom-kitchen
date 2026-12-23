@@ -45,33 +45,6 @@ fi
     rm -rf /data/system/package_cache/* 2>/dev/null || true
     rm -rf /data/resource-cache/* 2>/dev/null || true
     rm -f /data/system/users/0/package-restrictions-cache 2>/dev/null || true
-
-    # Remove deprecated QS tile entries to prevent SystemUI crash loops on dirty upgrade
-    CUR_TILES="$(settings get secure sysui_qs_tiles 2>/dev/null || true)"
-    if [ -n "$CUR_TILES" ] && [ "$CUR_TILES" != "null" ]; then
-        CLEAN_TILES=""
-        OLD_IFS="$IFS"
-        IFS=','
-        for t in $CUR_TILES; do
-            case "$t" in
-                "custom(com.nezha.control/.DcDimmingTileService)"|"custom(com.nezha.control/.BypassChargeTileService)")
-                    echo "[$(date '+%Y-%m-%d %H:%M:%S')] Removed deprecated QS tile: $t"
-                    ;;
-                *)
-                    if [ -z "$CLEAN_TILES" ]; then
-                        CLEAN_TILES="$t"
-                    else
-                        CLEAN_TILES="${CLEAN_TILES},${t}"
-                    fi
-                    ;;
-            esac
-        done
-        IFS="$OLD_IFS"
-        if [ "$CLEAN_TILES" != "$CUR_TILES" ]; then
-            settings put secure sysui_qs_tiles "$CLEAN_TILES" 2>/dev/null || true
-        fi
-    fi
-
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] Stale system caches cleared safely."
 } >> "$LOG_FILE" 2>&1
 

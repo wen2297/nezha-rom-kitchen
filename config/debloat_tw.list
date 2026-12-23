@@ -86,19 +86,15 @@ com.miui.powerinsight
 com.xiaomi.mi_connect_service
 com.xiaomi.continuity.sdkapp
 com.xiaomi.mirror
-com.xiaomi.hypercomm
 com.miui.tsmclient
 com.xiaomi.aiasst.vision
 com.xiaomi.aon
 
-# --- 背景遙測、異國電信與語音熱詞待機 ---
+# --- 背景遙測與語音熱詞待機 ---
 com.google.android.federatedcompute
 com.google.android.ondevicepersonalization.services
 com.google.android.gms.supervision
-com.xiaomi.entitlement.o2
-com.miui.vsimcore
 com.miui.thirdappassistant
-com.xiaomi.mircs
 com.xiaomi.ugd
 com.android.hotwordenrollment.okgoogle
 com.android.hotwordenrollment.xgoogle

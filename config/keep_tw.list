@@ -15,3 +15,9 @@ com.xiaomi.aicr
 com.miui.ai.preload
 com.google.android.as
 com.google.android.as.oss
+
+# --- 電信／SIM／VoLTE／RCS 核心保護 ---
+com.xiaomi.hypercomm
+com.miui.vsimcore
+com.xiaomi.mircs
+com.xiaomi.entitlement.o2

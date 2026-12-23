@@ -3036,7 +3036,7 @@ def test_standby_refinements_backup_v2_and_post_ota_reminder():
 
     # 5. Version aligned in build_tweaks.prop
     prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
-    assert "ro.nezha.rom.version=2.8.0" in prop_txt
+    assert "ro.nezha.rom.version=2.8.1" in prop_txt
     assert "persist.sys.nezha.safe_mode=0" in prop_txt
     assert "persist.sys.nezha.scene_auto_enable=0" in prop_txt
 
@@ -4735,11 +4735,15 @@ def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
         m = re.search(rf'<service[^>]*android:name="\.{svc_name}".*?</service>', manifest_txt, re.DOTALL)
         assert m is not None and f'android:icon="@drawable/{icon_name}"' in m.group(0), f"{svc_name} must bind @drawable/{icon_name}"
 
-    # Verify nezha_upgrade_cleaner.sh prunes deprecated QS tiles on dirty upgrade
+    # Verify deprecated QS tile pruning runs in nezha_hw_boot.sh (after sys.boot_completed=1), NOT in post-fs-data nezha_upgrade_cleaner.sh
     cleaner_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_upgrade_cleaner.sh").read_text(encoding="utf-8")
-    assert "sysui_qs_tiles" in cleaner_txt
-    assert "custom(com.nezha.control/.DcDimmingTileService)" in cleaner_txt
-    assert "custom(com.nezha.control/.BypassChargeTileService)" in cleaner_txt
+    assert "sysui_qs_tiles" not in cleaner_txt
+    assert "settings get" not in cleaner_txt and "settings put" not in cleaner_txt
+
+    hw_boot_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_hw_boot.sh").read_text(encoding="utf-8")
+    assert "sysui_qs_tiles" in hw_boot_txt
+    assert "custom(com.nezha.control/.DcDimmingTileService)" in hw_boot_txt
+    assert "custom(com.nezha.control/.BypassChargeTileService)" in hw_boot_txt
 
     # Verify install_ksu_modules.sh deploys all 5 boot scripts into proper directories with chmod 0755
     inst_txt = (REPO_ROOT / "scripts" / "install_ksu_modules.sh").read_text(encoding="utf-8")
@@ -4958,34 +4962,41 @@ def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
             if ln.split("#", 1)[0].strip()
         ]
 
-    # 1. Verify 19 new TW deep debloat packages, zero duplicates, zero protected overlap
+    # 1. Verify 15 remaining TW deep debloat packages, zero duplicates, and 4 telecom/SIM packages restored & protected
     deb_tw = _parse(REPO_ROOT / "config" / "debloat_tw.list")
     keep_tw = set(_parse(REPO_ROOT / "config" / "keep_tw.list"))
     assert len(deb_tw) == len(set(deb_tw)), "Duplicate package in config/debloat_tw.list"
 
-    new_19 = (
+    new_15 = (
         "com.miui.powerinsight",
         "com.xiaomi.mi_connect_service",
         "com.xiaomi.continuity.sdkapp",
         "com.xiaomi.mirror",
-        "com.xiaomi.hypercomm",
         "com.miui.tsmclient",
         "com.xiaomi.aiasst.vision",
         "com.xiaomi.aon",
         "com.google.android.federatedcompute",
         "com.google.android.ondevicepersonalization.services",
         "com.google.android.gms.supervision",
-        "com.xiaomi.entitlement.o2",
-        "com.miui.vsimcore",
         "com.miui.thirdappassistant",
-        "com.xiaomi.mircs",
         "com.xiaomi.ugd",
         "com.android.hotwordenrollment.okgoogle",
         "com.android.hotwordenrollment.xgoogle",
         "com.android.marvin.talkback",
     )
-    for pkg in new_19:
+    assert len(new_15) == 15
+    for pkg in new_15:
         assert pkg in deb_tw, f"config/debloat_tw.list missing {pkg}"
+
+    restored_telecom = (
+        "com.xiaomi.hypercomm",
+        "com.miui.vsimcore",
+        "com.xiaomi.mircs",
+        "com.xiaomi.entitlement.o2",
+    )
+    for pkg in restored_telecom:
+        assert pkg not in deb_tw, f"Telecom/SIM package must NOT be in debloat_tw.list: {pkg}"
+        assert pkg in keep_tw, f"Telecom/SIM package MUST be protected in keep_tw.list: {pkg}"
 
     core_protected = {
         "com.miui.powerkeeper",

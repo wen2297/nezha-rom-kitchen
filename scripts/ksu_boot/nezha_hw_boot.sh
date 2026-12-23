@@ -193,4 +193,29 @@ device_config put activity_manager use_compaction true >/dev/null 2>&1 || true
 device_config put activity_manager freeze_debounce_timeout 5000 >/dev/null 2>&1 || true
 device_config put activity_manager max_cached_processes 32 >/dev/null 2>&1 || true
 
+# 10. One-shot idempotent cleanup of deprecated QS tile entries (runs after sys.boot_completed=1)
+CUR_TILES="$(settings get secure sysui_qs_tiles 2>/dev/null || true)"
+if [ -n "${CUR_TILES}" ] && [ "${CUR_TILES}" != "null" ]; then
+    CLEAN_TILES=""
+    OLD_IFS="${IFS}"
+    IFS=','
+    for t in ${CUR_TILES}; do
+        case "${t}" in
+            "custom(com.nezha.control/.DcDimmingTileService)"|"custom(com.nezha.control/.BypassChargeTileService)")
+                ;;
+            *)
+                if [ -z "${CLEAN_TILES}" ]; then
+                    CLEAN_TILES="${t}"
+                else
+                    CLEAN_TILES="${CLEAN_TILES},${t}"
+                fi
+                ;;
+        esac
+    done
+    IFS="${OLD_IFS}"
+    if [ "${CLEAN_TILES}" != "${CUR_TILES}" ]; then
+        settings put secure sysui_qs_tiles "${CLEAN_TILES}" >/dev/null 2>&1 || true
+    fi
+fi
+
 exit 0
