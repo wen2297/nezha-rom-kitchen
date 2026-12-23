@@ -942,6 +942,63 @@ def inspect_super_and_erofs(
                         prod_bp_file = found_bp
                         extracted_prod = True
                         break
+            # Validate product_a/media/bootanimation.zip BEFORE unlinking product_a.img
+            anim_file = ext_dir / "product_a_bootanimation.zip"
+            extracted_anim = False
+            if fsck_erofs is not None:
+                for a_arg in ("/media/bootanimation.zip", "media/bootanimation.zip"):
+                    anim_file.unlink(missing_ok=True)
+                    ra = subprocess.run(
+                        [str(fsck_erofs), f"--path={a_arg}", f"--extract={anim_file}", str(prod_img)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if ra.returncode == 0 and anim_file.is_file() and anim_file.stat().st_size > 0:
+                        extracted_anim = True
+                        break
+            if not extracted_anim and extract_erofs is not None:
+                anim_dir = ext_dir / "product_a_bootanim"
+                (anim_dir / "product_a" / "media").mkdir(parents=True, exist_ok=True)
+                subprocess.run(
+                    [str(extract_erofs), "-i", str(prod_img), "-x", "-X", "/media/bootanimation.zip", "-o", str(anim_dir)],
+                    capture_output=True,
+                    text=True,
+                )
+                for found_anim in anim_dir.rglob("bootanimation.zip"):
+                    if found_anim.is_file() and found_anim.stat().st_size > 0:
+                        anim_file = found_anim
+                        extracted_anim = True
+                        break
+            if extracted_anim and anim_file.is_file():
+                try:
+                    import zipfile as _zf
+                    with _zf.ZipFile(anim_file, "r") as zf:
+                        infos = zf.infolist()
+                        bad_comp = [i.filename for i in infos if i.compress_type != _zf.ZIP_STORED]
+                        desc_raw = zf.read("desc.txt").decode("ascii", errors="replace") if "desc.txt" in zf.namelist() else ""
+                        first_line = desc_raw.splitlines()[0].strip() if desc_raw.splitlines() else ""
+                        p0 = [i.filename for i in infos if i.filename.startswith("part0/") and i.filename.endswith(".png")]
+                        p1 = [i.filename for i in infos if i.filename.startswith("part1/") and i.filename.endswith(".png")]
+                        if bad_comp:
+                            report.fail("開機動畫 bootanimation.zip 檢查", f"存在非 ZIP_STORED 壓縮項目：{bad_comp[:3]}")
+                        elif first_line != "1200 2608 60":
+                            report.fail("開機動畫 bootanimation.zip 檢查", f"desc.txt 首行非 '1200 2608 60'（實際：{first_line!r}）")
+                        elif not p0 or not p1:
+                            report.fail("開機動畫 bootanimation.zip 檢查", f"缺少 PNG 影格（part0={len(p0)}, part1={len(p1)}）")
+                        else:
+                            report.ok(
+                                "開機動畫 bootanimation.zip 檢查",
+                                f"ZIP_STORED 合法 · 1200x2608@60fps · part0={len(p0)} part1={len(p1)}",
+                            )
+                except Exception as exc:
+                    report.fail("開機動畫 bootanimation.zip 檢查", f"ZIP 解析失敗：{exc}")
+            else:
+                info_txt = (release_dir / "BUILD_INFO.txt").read_text(encoding="utf-8", errors="ignore") if (release_dir / "BUILD_INFO.txt").is_file() else ""
+                if "Custom Nezha Dark Eclipse" in info_txt:
+                    report.fail("開機動畫 bootanimation.zip 檢查", "BUILD_INFO 宣稱已啟用客製動畫，但未在 product_a.img 找到 media/bootanimation.zip")
+                else:
+                    report.warn("開機動畫 bootanimation.zip 檢查", "未在 product_a.img 找到 media/bootanimation.zip（合成測試可略過）")
+
             prod_img.unlink(missing_ok=True)
             if extracted_prod and prod_bp_file.is_file():
                 prop_candidates.append(("product_a/etc/build.prop", prod_bp_file))

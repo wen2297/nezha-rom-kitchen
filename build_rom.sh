@@ -52,6 +52,7 @@ SKIP_VENDOR_BOOT=0
 CUSTOM_BOOT=""
 SKIP_CUSTOM_BOOT=0
 CUSTOM_BOOT_HAS_KSU=0
+NO_CUSTOM_BOOTANIM=0
 FAST_BUILD=0
 REUSE_EXTRACTED=0
 KEEP_WORK=0
@@ -104,6 +105,7 @@ Options:
   --skip-app-hide           Skip ROM-native hidden app visibility hook in services.jar (AppsFilterBase)
   --skip-scene-hook         Skip event-driven top-activity scene switch hook in services.jar (NezhaSceneHook)
   --skip-art-tweaks         Skip Android 17 ART Service & USAP properties from build_tweaks.prop
+  --no-custom-bootanim      Keep stock bootanimation.zip instead of generating Dark Eclipse (1200x2608@60fps)
   --skip-ksu                Skip KernelSU init_boot.img patching
   --skip-vendor-boot        Skip vendor_boot.img fstab AVB stripping (for synthetic tests only)
   --skip-app                Skip injecting NezhaControl.apk
@@ -137,6 +139,7 @@ while [[ $# -gt 0 ]]; do
         --skip-app-hide)      SKIP_APP_HIDE=1; shift ;;
         --skip-scene-hook)    SKIP_SCENE_HOOK=1; shift ;;
         --skip-art-tweaks)    SKIP_ART_TWEAKS=1; shift ;;
+        --no-custom-bootanim) NO_CUSTOM_BOOTANIM=1; shift ;;
         --skip-ksu)           SKIP_KSU=1; shift ;;
         --skip-vendor-boot)   SKIP_VENDOR_BOOT=1; shift ;;
         --skip-app)           SKIP_APP=1; shift ;;
@@ -217,6 +220,7 @@ if [[ "${DRY_RUN}" -eq 1 ]]; then
     log_info "Scene Auto Hook : $([[ ${SKIP_SCENE_HOOK} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "NezhaControl    : $([[ ${SKIP_APP} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
     log_info "ART/USAP Tweaks : $([[ ${SKIP_ART_TWEAKS} -eq 0 ]] && echo ENABLED || echo SKIPPED)"
+    log_info "Boot Animation  : $([[ ${NO_CUSTOM_BOOTANIM} -eq 0 ]] && echo 'Custom Nezha Dark Eclipse (1200x2608@60fps)' || echo 'Stock (--no-custom-bootanim)')"
     if [[ "${CUSTOM_BOOT_MODE}" -eq 1 ]]; then
         if [[ "${CUSTOM_BOOT_HAS_KSU}" -eq 1 ]]; then
             log_info "Kernel Mode     : CUSTOM GKI (built-in KSU; skips patch_ksu.sh): ${CUSTOM_BOOT}"
@@ -1020,6 +1024,48 @@ if [[ -d "${OVERLAY_ROOT}" ]]; then
 fi
 
 # ==============================================================================
+# Step 6.6: Generate & Inject Custom "Dark Eclipse" Boot Animation (1200x2608@60fps)
+# ==============================================================================
+CUSTOM_BOOTANIM_INSTALLED=0
+if [[ "${NO_CUSTOM_BOOTANIM}" -eq 0 ]]; then
+    BOOTANIM_GEN="${REPO_ROOT}/tools/gen_bootanimation.py"
+    if [[ ! -f "${BOOTANIM_GEN}" ]]; then
+        log_err "找不到開機動畫產生器: ${BOOTANIM_GEN}"
+        exit 1
+    fi
+    if ! "${PYTHON3_BIN}" -c "import PIL" >/dev/null 2>&1; then
+        log_err "缺少 Pillow (PIL)！請先執行: sudo apt install -y python3-pil"
+        log_err "（若要略過自訂開機動畫，可改加 --no-custom-bootanim）"
+        exit 1
+    fi
+    if [[ -d "${EXTRACTED_DIR}/product" ]]; then
+        GEN_ANIM_ZIP="${WORK_DIR}/bootanimation.zip"
+        log_info "Step 6.6: Generating Dark Eclipse bootanimation.zip (1200x2608@60fps, ZIP_STORED)..."
+        "${PYTHON3_BIN}" "${BOOTANIM_GEN}" --output "${GEN_ANIM_ZIP}"
+
+        PROD_MEDIA_DIR="${EXTRACTED_DIR}/product/media"
+        mkdir -p "${PROD_MEDIA_DIR}"
+        install -m 0644 -o 0 -g 0 "${GEN_ANIM_ZIP}" "${PROD_MEDIA_DIR}/bootanimation.zip" 2>/dev/null \
+            || install -m 0644 "${GEN_ANIM_ZIP}" "${PROD_MEDIA_DIR}/bootanimation.zip"
+        CUSTOM_BOOTANIM_INSTALLED=1
+        log_ok "  Installed product/media/bootanimation.zip (0644, SELinux context preserved via product_file_contexts)"
+
+        THEME_ANIM="${EXTRACTED_DIR}/product/etc/precust_theme/theme/.data/content/bootanimation"
+        if [[ -f "${THEME_ANIM}" ]]; then
+            MAGIC_HEX="$("${PYTHON3_BIN}" -c "import sys; print(open(sys.argv[1],'rb').read(4).hex())" "${THEME_ANIM}" 2>/dev/null || true)"
+            if [[ "${MAGIC_HEX}" == "504b0304" ]]; then
+                install -m 0644 "${GEN_ANIM_ZIP}" "${THEME_ANIM}"
+                log_ok "  Synced precust_theme bootanimation (ZIP magic PK\\x03\\x04 detected)"
+            fi
+        fi
+    else
+        log_warn "Step 6.6: product/ partition missing; skipping bootanimation injection."
+    fi
+else
+    log_info "Step 6.6: Keeping stock bootanimation.zip (--no-custom-bootanim)."
+fi
+
+# ==============================================================================
 # Step 7: Kernel Mode (Custom No-KSU GKI + LKM KernelSU, Built-in KSU GKI, or Stock + LKM)
 # ==============================================================================
 CUSTOM_BOOT_SHA256=""
@@ -1304,6 +1350,7 @@ App Hide Hook    : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_APP_HIDE} -eq 0 ]] && 
 Scene Auto Hook  : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_SCENE_HOOK} -eq 0 ]] && echo "Enabled (NezhaSceneHook + transient overlay guard + camera yield)" || echo "Skipped")
 NezhaControl APK : ${APK_INFO}
 ART/USAP Tweaks  : $([[ ${SKIP_ART_TWEAKS} -eq 0 ]] && echo "Enabled (bg-dexopt=speed-profile, USAP pool)" || echo "Skipped (--skip-art-tweaks)")
+Boot Animation   : $([[ ${CUSTOM_BOOTANIM_INSTALLED} -eq 1 ]] && echo "Custom Nezha Dark Eclipse (1200x2608@60fps)" || echo "Stock")
 Kernel Mode      : ${KERNEL_MODE_INFO}
 KernelSU (LKM)   : $([[ ${CUSTOM_BOOT_MODE} -eq 1 && ${CUSTOM_BOOT_HAS_KSU} -eq 1 ]] && echo "Skipped (--custom-boot-has-ksu)" || ([[ ${SKIP_KSU} -eq 0 ]] && echo "Enabled (init_boot_stock.img preserved)" || echo "Skipped"))
 Vendor Boot AVB  : $([[ ${SKIP_VENDOR_BOOT} -eq 0 && -f "${OUT_DIR}/images/vendor_boot_stock.img" ]] && echo "Enabled (fstab avb stripped; vendor_boot_stock.img preserved; vbmeta Flags=0)" || echo "Skipped/Not present")

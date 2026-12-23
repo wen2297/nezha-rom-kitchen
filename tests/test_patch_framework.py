@@ -4946,3 +4946,121 @@ def test_disp_param_and_kernel_tuning_boot_scripts_safety():
     assert not re.search(r"for\s+\S+\s+in\s+.*rmnet_data", h_code)
 
 
+def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
+    import io
+    import zipfile
+    import verify_rom_package as vrp
+
+    def _parse(p: Path):
+        return [
+            ln.split("#", 1)[0].strip()
+            for ln in p.read_text(encoding="utf-8").splitlines()
+            if ln.split("#", 1)[0].strip()
+        ]
+
+    # 1. Verify 19 new TW deep debloat packages, zero duplicates, zero protected overlap
+    deb_tw = _parse(REPO_ROOT / "config" / "debloat_tw.list")
+    keep_tw = set(_parse(REPO_ROOT / "config" / "keep_tw.list"))
+    assert len(deb_tw) == len(set(deb_tw)), "Duplicate package in config/debloat_tw.list"
+
+    new_19 = (
+        "com.miui.powerinsight",
+        "com.xiaomi.mi_connect_service",
+        "com.xiaomi.continuity.sdkapp",
+        "com.xiaomi.mirror",
+        "com.xiaomi.hypercomm",
+        "com.miui.tsmclient",
+        "com.xiaomi.aiasst.vision",
+        "com.xiaomi.aon",
+        "com.google.android.federatedcompute",
+        "com.google.android.ondevicepersonalization.services",
+        "com.google.android.gms.supervision",
+        "com.xiaomi.entitlement.o2",
+        "com.miui.vsimcore",
+        "com.miui.thirdappassistant",
+        "com.xiaomi.mircs",
+        "com.xiaomi.ugd",
+        "com.android.hotwordenrollment.okgoogle",
+        "com.android.hotwordenrollment.xgoogle",
+        "com.android.marvin.talkback",
+    )
+    for pkg in new_19:
+        assert pkg in deb_tw, f"config/debloat_tw.list missing {pkg}"
+
+    core_protected = {
+        "com.miui.powerkeeper",
+        "com.xiaomi.touchservice",
+        "com.xiaomi.joyose",
+        "com.xiaomi.cameramind",
+        "com.xiaomi.cameratools",
+        "com.xiaomi.trustservice",
+        "com.xiaomi.devauth",
+        "com.xiaomi.incallui",
+        "com.xiaomi.phone",
+        "com.xiaomi.misettings",
+        "com.miui.securitycore",
+    }
+    assert not (set(deb_tw) & keep_tw), f"debloat_tw overlaps keep_tw: {set(deb_tw) & keep_tw}"
+    assert not (set(deb_tw) & core_protected), f"debloat_tw overlaps core protected: {set(deb_tw) & core_protected}"
+
+    # 2. Verify build_tweaks.prop low-noise props & Iron Rule 5 compliance
+    prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    for kv in (
+        "profiler.force_disable_err_rpt=1",
+        "profiler.force_disable_ulog=1",
+        "persist.sys.miui.powerkeeper.log=0",
+        "ro.kernel.android.checkjni=0",
+    ):
+        assert kv in prop_txt, f"config/build_tweaks.prop missing {kv}"
+    assert vrp.verify_build_prop_content(prop_txt, "config/build_tweaks.prop", strict_tweaks_file=True) == []
+
+    # 3. Verify nezha_hw_boot.sh cgroup v2 freezer & compaction commands
+    hw_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_hw_boot.sh").read_text(encoding="utf-8")
+    for cmd in (
+        "settings put global cached_apps_freezer enabled",
+        "device_config put activity_manager use_compaction true",
+        "device_config put activity_manager freeze_debounce_timeout 5000",
+        "device_config put activity_manager max_cached_processes 32",
+    ):
+        assert cmd in hw_txt, f"nezha_hw_boot.sh missing {cmd}"
+
+    # 4. Verify tools/gen_bootanimation.py output (ZIP_STORED, desc.txt, 1200x2608 PNG frames)
+    import shutil
+    gen_script = REPO_ROOT / "tools" / "gen_bootanimation.py"
+    assert gen_script.is_file()
+    py_bin = shutil.which("python3") or sys.executable
+    out_zip = tmp_path / "bootanimation.zip"
+    subprocess.check_call([py_bin, str(gen_script), "--output", str(out_zip)])
+    assert out_zip.is_file() and out_zip.stat().st_size > 100_000
+    subprocess.check_call([
+        py_bin, "-c",
+        (
+            "import io, sys, zipfile; from PIL import Image; "
+            "zf = zipfile.ZipFile(sys.argv[1], 'r'); "
+            "infos = zf.infolist(); "
+            "assert all(i.compress_type == zipfile.ZIP_STORED for i in infos); "
+            "assert zf.read('desc.txt').decode('ascii') == '1200 2608 60\\np 1 0 part0\\np 0 0 part1\\n'; "
+            "p0 = [i.filename for i in infos if i.filename.startswith('part0/') and i.filename.endswith('.png')]; "
+            "p1 = [i.filename for i in infos if i.filename.startswith('part1/') and i.filename.endswith('.png')]; "
+            "assert len(p0) == 48 and len(p1) == 90; "
+            "assert Image.open(io.BytesIO(zf.read(p0[0]))).size == (1200, 2608); "
+            "assert Image.open(io.BytesIO(zf.read(p1[0]))).size == (1200, 2608)"
+        ),
+        str(out_zip),
+    ])
+
+    # 5. Verify build_rom.sh --no-custom-bootanim dry-run & verify_rom_package.py bootanim check
+    dummy_in = tmp_path / "rom_in"
+    dummy_in.mkdir()
+    dry_def = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--dry-run"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "Custom Nezha Dark Eclipse (1200x2608@60fps)" in dry_def.stdout
+    dry_no = subprocess.run(
+        ["bash", str(REPO_ROOT / "build_rom.sh"), "--input", str(dummy_in), "--no-custom-bootanim", "--dry-run"],
+        capture_output=True, text=True, check=True,
+    )
+    assert "Stock (--no-custom-bootanim)" in dry_no.stdout
+    vrp_txt = (REPO_ROOT / "scripts" / "verify_rom_package.py").read_text(encoding="utf-8")
+    assert "media/bootanimation.zip" in vrp_txt and "ZIP_STORED" in vrp_txt and "1200 2608 60" in vrp_txt

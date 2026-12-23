@@ -41,6 +41,8 @@ audio.safemedia.bypass=true
 # --- 系統診斷減負（保留 logcat 即時除錯日誌）---
 profiler.force_disable_err_rpt=1
 profiler.force_disable_ulog=1
+persist.sys.miui.powerkeeper.log=0
+ro.kernel.android.checkjni=0
 
 # --- Android 17 ART Service 與多核資源配置（針對 SM8850 八核最佳化；可由 --skip-art-tweaks 跳過）---
 # 注意：嚴禁將 pm.dexopt.first-boot / boot-after-ota / boot-after-mainline-update

@@ -57,13 +57,13 @@
 | :--- | :--- |
 | `OneClick_Build_Nezha.bat` / `scripts/OneClick_Build_Nezha.ps1` | Windows 一鍵建置入口（支援自動偵測 / 中國版 `cn` / 國際版 `global` / **獨立台灣版 `tw`**） |
 | `scripts/wsl_oneclick.sh` | WSL 1/2 驅動器（支援 C 槽空間不足時的 F 槽 + `/tmp` 混合雙碟暫存） |
-| `build_rom.sh` | 核心建置流水線（支援 `--region tw`、`--custom-boot` 預設 **No-KSU GKI + LKM KernelSU**、`--custom-boot-has-ksu`、`--skip-custom-boot`、獨立 `config/debloat_tw.list` + `config/keep_tw.list`） |
+| `build_rom.sh` | 核心建置流水線（支援 `--region tw`、`--custom-boot` 預設 **No-KSU GKI + LKM KernelSU**、`--custom-boot-has-ksu`、`--skip-custom-boot`、`--no-custom-bootanim`、獨立 `config/debloat_tw.list` + `config/keep_tw.list`） |
 | `scripts/patch_vendor_boot.sh` | SM8850 `vendor_boot.img` 第一階段 ramdisk `fstab.*` 精準移除 `avb`/`avb=...`（保留 `vendor_boot_stock.img` 與 `VNDRBOOT` 校驗） |
-| `Check_ROM_Before_Flash.bat` / `scripts/verify_rom_package.py` | **第 3 關刷前深度體檢工具**：驗證 `super.img` 各子分區與餘裕 (`<50 MiB WARN`)、No-KSU GKI + LKM (`init_boot != init_boot_stock`)、header version / KMI / IKCONFIG、`NezhaHooks`、SHA256 與 11 檔白名單 |
+| `Check_ROM_Before_Flash.bat` / `scripts/verify_rom_package.py` | **第 3 關刷前深度體檢工具**：驗證 `super.img` 各子分區與餘裕 (`<50 MiB WARN`)、No-KSU GKI + LKM (`init_boot != init_boot_stock`)、header version / KMI / IKCONFIG、`NezhaHooks`、`bootanimation.zip`（`ZIP_STORED` / `1200 2608 60`）、SHA256 與 11 檔白名單 |
 | `flash_rom.bat` / `flash_rom.ps1` / `flash_rom.sh` | **第 4 關防死機安全線刷工具**（11 檔 1 對 1 白名單、`vbmeta*` 原廠 `Flags=0`、三清；模式 `[3]` 救磚支援 `init_boot_stock.img` 及選配還原 `vendor_boot_stock.img` / `boot_stock.img`） |
 | `scripts/patch_framework.py` + `scripts/hooks/*.java` | 無鎖零 Binder 讀取 `persist.sys.nezha.*`，`nezha_hooks.dex` 僅注入 `framework.jar`（含 `NezhaHooks`、`NezhaPropsUtils`、`NezhaKeyboxProvider`、`NezhaHideUtils`、`NezhaSceneHook` 含暫態覆蓋層與相機讓位、`NezhaBiometricHook`、`NezhaUiHook`） |
-| `tools/nezha_touchctl.c` / `tools/nezha_ringd.c` | 靜態 ARM64 原生工具（`-static -Os -Wall -Wextra -Werror -s`，打包至 `/system_ext/bin/`，`0755`，`u:object_r:system_file:s0`） |
-| `scripts/ksu_boot/*.sh` | 一次性開機腳本：`nezha_upgrade_cleaner.sh`（複合指紋清 `package_cache`）、`nezha_zram_early.sh`（`post-fs-data`）、`nezha_hw_boot.sh`（BBRv3/CHT CGNAT/ADIOS/舊投票交接/NTP）、`nezha_firewall_boot.sh`（`NEZHA_FW`）、`nezha_tw_tweaks_boot.sh` |
+| `tools/nezha_touchctl.c` / `tools/nezha_ringd.c` / `tools/gen_bootanimation.py` | 靜態 ARM64 原生工具（`/system_ext/bin/`，`0755`，`u:object_r:system_file:s0`）與「暗黑星環」`1200x2608@60fps` `ZIP_STORED` 開機動畫產生器 |
+| `scripts/ksu_boot/*.sh` | 一次性開機腳本：`nezha_upgrade_cleaner.sh`（複合指紋清 `package_cache`）、`nezha_zram_early.sh`（`post-fs-data`）、`nezha_hw_boot.sh`（BBRv3/CHT CGNAT/ADIOS/cgroup v2 凍結/舊投票交接/NTP）、`nezha_firewall_boot.sh`（`NEZHA_FW`）、`nezha_tw_tweaks_boot.sh` |
 | `config/debloat_tw.list` / `config/keep_tw.list` | 獨立台灣版（TW / TWXM）去重精簡清單與原生保護白名單 |
 | `app/` → `extras/apks/NezhaControl.apk` | 預編譯簽章 **v2.7.1**（`versionCode=271`）3 頁籤 OLED 深色控制中心（`總覽` / `App 規則` / `工具`，`<service>` 嚴格 `8`，移除重複 `BypassChargeTileService`，6 支透明白向量磁貼圖示，預裝於 `system_ext/app/NezhaControl/`） |
 | `Sync_With_Gemini.bat` / `scripts/export_gemini_context.py` | 一鍵匯出 `out/GEMINI_PROJECT_SYNC.md` 同步快照 |

@@ -187,4 +187,10 @@ if [ -z "${CUR_NTP}" ] || [ "${CUR_NTP}" = "null" ]; then
     settings put global ntp_server clock.stdtime.gov.tw >/dev/null 2>&1 || true
 fi
 
+# 9. One-shot Linux cgroup v2 background app freezer & memory compaction (zero polling)
+settings put global cached_apps_freezer enabled >/dev/null 2>&1 || true
+device_config put activity_manager use_compaction true >/dev/null 2>&1 || true
+device_config put activity_manager freeze_debounce_timeout 5000 >/dev/null 2>&1 || true
+device_config put activity_manager max_cached_processes 32 >/dev/null 2>&1 || true
+
 exit 0
