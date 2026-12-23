@@ -20,8 +20,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install pytest
-        run: python3 -m pip install --upgrade pytest
+      - name: Install system build dependencies (ARM64 static cross-compiler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu file
+
+      - name: Install pytest and Pillow
+        run: python3 -m pip install --upgrade pytest pillow
 
       - name: Validate shell script syntax (LF & POSIX/Bash)
         run: |
