@@ -47,6 +47,11 @@ public final class NezhaProps {
     public static final String PROP_SCENE_AUTO_ENABLE = "persist.sys.nezha.scene_auto_enable";
     public static final String PROP_SCENE_RULES_VER = "persist.sys.nezha.scene_rules_ver";
     public static final String PROP_SCENE_ACTIVE_LOCK = "persist.sys.nezha.scene_active_lock";
+    public static final String PROP_UCLAMP_SMOOTH = "persist.sys.nezha.uclamp_smooth";
+    public static final String PROP_UNLOCK_FPS_THROTTLE = "persist.sys.nezha.unlock_fps_throttle";
+    public static final String PROP_RELAX_BG_KILL = "persist.sys.nezha.relax_bg_kill";
+    public static final String PROP_NET_QDISC = "persist.sys.nezha.net_qdisc";
+    public static final String PROP_FACE_STRONG = "persist.sys.nezha.face_strong";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;
