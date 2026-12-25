@@ -62,9 +62,16 @@ if [ -f "${LINE_DOZE_FLAG}" ]; then
     rm -f "${LINE_DOZE_FLAG}" 2>/dev/null || true
 fi
 
-# 3. Network congestion control (default: bbr3 -> bbr fallback + fq; alt: cubic + fq_codel)
+# 3. Network congestion control & qdisc (default: bbr3 -> bbr fallback; qdisc: cake -> fq -> fq_codel)
 NET_MODE="$(getprop persist.sys.nezha.net_cc_mode 2>/dev/null || true)"
 [ -z "${NET_MODE}" ] && NET_MODE="bbr3"
+
+NET_QDISC="$(getprop persist.sys.nezha.net_qdisc 2>/dev/null || true)"
+[ -z "${NET_QDISC}" ] && NET_QDISC="cake"
+case "${NET_QDISC}" in
+    cake|fq) ;;
+    *) NET_QDISC="cake" ;;
+esac
 
 QDISC_TARGET="fq"
 CC_TARGET="cubic"
@@ -83,17 +90,41 @@ fi
 if [ -w /proc/sys/net/ipv4/tcp_congestion_control ]; then
     printf '%s\n' "${CC_TARGET}" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
 fi
-if [ -w /proc/sys/net/core/default_qdisc ]; then
-    printf '%s\n' "${QDISC_TARGET}" > /proc/sys/net/core/default_qdisc 2>/dev/null || true
-fi
 
 # Apply tc qdisc ONLY on the active default-route interface (protect VoLTE/VoWiFi IMS rmnet_data*)
+QDISC_APPLIED="${NET_QDISC}"
 DEFAULT_IFACE="$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
 if [ -n "${DEFAULT_IFACE}" ] && command -v tc >/dev/null 2>&1; then
-    tc qdisc replace dev "${DEFAULT_IFACE}" root "${QDISC_TARGET}" 2>/dev/null || true
+    if [ "${NET_QDISC}" = "cake" ]; then
+        if tc qdisc replace dev "${DEFAULT_IFACE}" root cake besteffort nat 2>/dev/null; then
+            QDISC_APPLIED="cake"
+        elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq 2>/dev/null; then
+            QDISC_APPLIED="fq"
+        elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
+            QDISC_APPLIED="fq_codel"
+        else
+            QDISC_APPLIED="${QDISC_TARGET}"
+        fi
+    else
+        if tc qdisc replace dev "${DEFAULT_IFACE}" root fq 2>/dev/null; then
+            QDISC_APPLIED="fq"
+        elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
+            QDISC_APPLIED="fq_codel"
+        else
+            QDISC_APPLIED="${QDISC_TARGET}"
+        fi
+    fi
 fi
 
-# 4. Taiwan CHT CGNAT / 464XLAT tuning (default enabled)
+if [ -w /proc/sys/net/core/default_qdisc ]; then
+    if ! printf '%s\n' "${QDISC_APPLIED}" > /proc/sys/net/core/default_qdisc 2>/dev/null; then
+        if ! printf '%s\n' "fq" > /proc/sys/net/core/default_qdisc 2>/dev/null; then
+            printf '%s\n' "fq_codel" > /proc/sys/net/core/default_qdisc 2>/dev/null || true
+        fi
+    fi
+fi
+
+# 4. Taiwan CHT CGNAT / 464XLAT tuning (default enabled; tcp_ecn=2 passive only for TW/APAC game servers)
 CGNAT_EN="$(getprop persist.sys.nezha.net_cgnat_enable 2>/dev/null || true)"
 [ -z "${CGNAT_EN}" ] && CGNAT_EN="1"
 KA_TIME="$(getprop persist.sys.nezha.net_keepalive_time 2>/dev/null || true)"
@@ -255,7 +286,7 @@ if [ "${UCLAMP_SMOOTH}" = "1" ]; then
     backup_uclamp_once fg_min /dev/cpuctl/foreground/cpu.uclamp.min
     backup_uclamp_once bg_max /dev/cpuctl/background/cpu.uclamp.max
 
-    write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 15
+    write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 10
     write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
     write_uclamp_node /dev/cpuctl/foreground/cpu.uclamp.min 5
     write_uclamp_node /dev/cpuctl/background/cpu.uclamp.max 50
