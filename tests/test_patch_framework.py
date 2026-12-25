@@ -5345,3 +5345,288 @@ def test_miui_refresh_rate_unthrottle_and_smartpower_relax_kill(tmp_path: Path):
     assert b"persist.sys.nezha.face_strong" in dex_bytes
 
 
+def test_keybox_tag709_deterministic_rot_sec1_and_spoof_diagnostics(tmp_path: Path):
+    # 1. Static safety & diagnostic checks
+    gen_txt = (REPO_ROOT / "scripts" / "hooks" / "NezhaKeyboxChainGenerator.java").read_text(encoding="utf-8")
+    assert "RNG.nextBytes" not in gen_txt, "verifiedBootKey/Hash must never be randomized per call"
+    assert "FIXED_VERIFIED_BOOT_KEY" in gen_txt and "FIXED_VERIFIED_BOOT_HASH" in gen_txt
+    assert "TreeMap<Integer, byte[]>" in gen_txt
+    assert "DER_OID_SECP384R1" in gen_txt and "DER_OID_PRIME256V1" in gen_txt
+
+    prov_txt = (REPO_ROOT / "scripts" / "hooks" / "NezhaKeyboxProvider.java").read_text(encoding="utf-8")
+    assert 'TAG = "NezhaKeybox"' in prov_txt
+    assert "algo_mismatch" in prov_txt
+    assert "cr_null" in prov_txt
+    assert "challenge_missing" in prov_txt
+    assert "xml_parse_failed" in prov_txt
+    assert "generate_failed" in prov_txt
+    assert "Log.i(TAG," in prov_txt and "Log.w(TAG," in prov_txt
+    # Must NOT fall back from RSA -> EC or EC -> RSA
+    assert 'keys.get("EC")' not in prov_txt
+    assert 'keys.get("RSA")' not in prov_txt
+    assert "safeErr(" in prov_txt
+
+    spoof_txt = (REPO_ROOT / "scripts" / "hooks" / "NezhaPropsUtils.java").read_text(encoding="utf-8")
+    assert 'TAG = "NezhaSpoof"' in spoof_txt
+    assert "Log.i(TAG," in spoof_txt and "Log.w(TAG," in spoof_txt
+    assert "entry.isNull(fieldName)" in spoof_txt
+    assert "PIXEL_2027_EXPERIENCE" in spoof_txt
+
+    # 2. Real JVM test: Tag 709 preservation, teeEnforced ascending sort, deterministic RootOfTrust, SEC1 P-256/P-384
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    (src_dir / "android" / "os").mkdir(parents=True)
+    cls_dir.mkdir(parents=True)
+    (src_dir / "android" / "os" / "Build.java").write_text(
+        "package android.os; public final class Build { public static final class VERSION { "
+        "public static String RELEASE = \"16\"; public static String SECURITY_PATCH = \"2026-12-05\"; } }",
+        encoding="utf-8",
+    )
+    harness = src_dir / "TestKeyboxFix.java"
+    harness.write_text(
+        """
+import com.nezha.attest.NezhaKeyboxChainGenerator;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.PrivateKey;
+import java.security.Signature;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.security.interfaces.ECPrivateKey;
+import java.security.spec.ECGenParameterSpec;
+import java.util.*;
+
+public class TestKeyboxFix {
+    static byte[] lenBytes(int len) {
+        if (len < 128) return new byte[]{(byte) len};
+        if (len < 256) return new byte[]{(byte) 0x81, (byte) len};
+        return new byte[]{(byte) 0x82, (byte) ((len >> 8) & 0xFF), (byte) (len & 0xFF)};
+    }
+    static byte[] wrap(int tag, byte[] content) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        b.write(tag);
+        byte[] lb = lenBytes(content.length);
+        b.write(lb, 0, lb.length);
+        b.write(content, 0, content.length);
+        return b.toByteArray();
+    }
+    static byte[] seq(byte[]... items) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        for (byte[] it : items) b.write(it, 0, it.length);
+        return wrap(0x30, b.toByteArray());
+    }
+    static byte[] ctx(int tagNum, byte[] content) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        if (tagNum < 31) {
+            b.write(0xA0 | tagNum);
+        } else {
+            b.write(0xBF);
+            List<Integer> parts = new ArrayList<>();
+            int v = tagNum;
+            parts.add(v & 0x7F);
+            v >>= 7;
+            while (v > 0) { parts.add((v & 0x7F) | 0x80); v >>= 7; }
+            for (int i = parts.size() - 1; i >= 0; i--) b.write(parts.get(i));
+        }
+        byte[] lb = lenBytes(content.length);
+        b.write(lb, 0, lb.length);
+        b.write(content, 0, content.length);
+        return b.toByteArray();
+    }
+    static byte[] derInt(int v) { return wrap(0x02, BigInteger.valueOf(v).toByteArray()); }
+    static byte[] derEnum(int v) { return wrap(0x0A, BigInteger.valueOf(v).toByteArray()); }
+    static byte[] derOct(byte[] d) { return wrap(0x04, d); }
+    static int readLen(byte[] buf, int[] p) {
+        int l = buf[p[0]++] & 0xFF;
+        if ((l & 0x80) != 0) {
+            int n = l & 0x7F;
+            l = 0;
+            for (int i = 0; i < n; i++) l = (l << 8) | (buf[p[0]++] & 0xFF);
+        }
+        return l;
+    }
+    static byte[] readVal(byte[] buf, int[] p) {
+        p[0]++;
+        int l = readLen(buf, p);
+        byte[] v = Arrays.copyOfRange(buf, p[0], p[0] + l);
+        p[0] += l;
+        return v;
+    }
+    static byte[] readTlv(byte[] buf, int[] p) {
+        int st = p[0];
+        int t = buf[p[0]++] & 0xFF;
+        if ((t & 0x1F) == 31) {
+            while ((buf[p[0]++] & 0x80) != 0) {}
+        }
+        int l = readLen(buf, p);
+        int end = p[0] + l;
+        p[0] = end;
+        return Arrays.copyOfRange(buf, st, end);
+    }
+    static List<Integer> readTagOrder(byte[] seqBody) {
+        List<Integer> tags = new ArrayList<>();
+        int[] p = {0};
+        while (p[0] < seqBody.length) {
+            int b0 = seqBody[p[0]++] & 0xFF;
+            int low = b0 & 0x1F;
+            int tag = low;
+            if (low == 31) {
+                tag = 0;
+                int b;
+                do { b = bufByte(seqBody, p); tag = (tag << 7) | (b & 0x7F); } while ((b & 0x80) != 0);
+            }
+            int l = readLen(seqBody, p);
+            p[0] += l;
+            tags.add(tag);
+        }
+        return tags;
+    }
+    static int bufByte(byte[] b, int[] p) { return b[p[0]++] & 0xFF; }
+    static byte[] extractRootOfTrust(X509Certificate cert) {
+        byte[] ext = cert.getExtensionValue("1.3.6.1.4.1.11129.2.1.17");
+        int[] p = {0};
+        byte[] inner = readVal(ext, p);
+        int[] sp = {0};
+        byte[] seqBody = readVal(inner, sp);
+        int[] fp = {0};
+        for (int i = 0; i < 7; i++) readVal(seqBody, fp);
+        byte[] teeBody = readVal(seqBody, fp);
+        int[] tp = {0};
+        while (tp[0] < teeBody.length) {
+            int b0 = teeBody[tp[0]++] & 0xFF;
+            int tag = b0 & 0x1F;
+            if (tag == 31) {
+                tag = 0;
+                int b;
+                do { b = teeBody[tp[0]++] & 0xFF; tag = (tag << 7) | (b & 0x7F); } while ((b & 0x80) != 0);
+            }
+            int l = readLen(teeBody, tp);
+            byte[] val = Arrays.copyOfRange(teeBody, tp[0], tp[0] + l);
+            tp[0] += l;
+            if (tag == 704) return val;
+        }
+        return null;
+    }
+    static byte[] buildTestLeafWithAttest(KeyPair kp, byte[] swEnf, byte[] teeEnf, byte[] chal) throws Exception {
+        byte[] kd = seq(derInt(300), derEnum(1), derInt(300), derEnum(1), derOct(chal), derOct(new byte[]{1,2}), swEnf, teeEnf);
+        byte[] oidAtt = new byte[]{0x06, 0x0A, 0x2B, 0x06, 0x01, 0x04, 0x01, (byte)0xD6, 0x79, 0x02, 0x01, 0x11};
+        byte[] extAtt = seq(oidAtt, derOct(kd));
+        byte[] exts = wrap(0xA3, seq(extAtt));
+        byte[] sigAlg = seq(new byte[]{0x06, 0x08, 0x2A, (byte)0x86, 0x48, (byte)0xCE, 0x3D, 0x04, 0x03, 0x02});
+        byte[] dn = seq(wrap(0x31, seq(new byte[]{0x06, 0x03, 0x55, 0x04, 0x03}, wrap(0x0C, "Test".getBytes(StandardCharsets.UTF_8)))));
+        byte[] valid = seq(wrap(0x17, "250101000000Z".getBytes(StandardCharsets.US_ASCII)), wrap(0x17, "350101000000Z".getBytes(StandardCharsets.US_ASCII)));
+        byte[] tbs = seq(wrap(0xA0, derInt(2)), derInt(42), sigAlg, dn, valid, dn, kp.getPublic().getEncoded(), exts);
+        Signature s = Signature.getInstance("SHA256withECDSA");
+        s.initSign(kp.getPrivate());
+        s.update(tbs);
+        byte[] sig = s.sign();
+        byte[] bs = new byte[sig.length + 1];
+        System.arraycopy(sig, 0, bs, 1, sig.length);
+        return seq(tbs, sigAlg, wrap(0x03, bs));
+    }
+    static byte[] fixedWidth(BigInteger v, int len) {
+        byte[] raw = v.toByteArray();
+        if (raw.length == len) return raw;
+        byte[] out = new byte[len];
+        if (raw.length > len) System.arraycopy(raw, raw.length - len, out, 0, len);
+        else System.arraycopy(raw, 0, out, len - raw.length, raw.length);
+        return out;
+    }
+    static String toPem(String hdr, byte[] der) {
+        return "-----BEGIN " + hdr + "-----\\n" + Base64.getMimeEncoder(64, "\\n".getBytes()).encodeToString(der) + "\\n-----END " + hdr + "-----\\n";
+    }
+    public static void main(String[] args) throws Exception {
+        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
+        kpg.initialize(new ECGenParameterSpec("secp256r1"));
+        KeyPair caKp = kpg.generateKeyPair();
+        KeyPair leafKp = kpg.generateKeyPair();
+
+        byte[] tag709Payload = "com.test.bank.app".getBytes(StandardCharsets.UTF_8);
+        byte[] origSw = seq(ctx(709, derOct(tag709Payload)));
+        // Deliberately unsorted teeEnforced tags (702 before 1, 2, 3, 705)
+        byte[] origTee = seq(
+                ctx(702, derInt(0)),
+                ctx(1, wrap(0x31, derInt(2))),
+                ctx(2, derInt(3)),
+                ctx(3, derInt(256)),
+                ctx(705, derInt(150000))
+        );
+        byte[] chal = "challenge-tag709".getBytes(StandardCharsets.UTF_8);
+        CertificateFactory cf = CertificateFactory.getInstance("X.509");
+        X509Certificate ca = (X509Certificate) cf.generateCertificate(new ByteArrayInputStream(buildTestLeafWithAttest(caKp, seq(), seq(), new byte[]{0})));
+        X509Certificate origLeaf = (X509Certificate) cf.generateCertificate(new ByteArrayInputStream(buildTestLeafWithAttest(leafKp, origSw, origTee, chal)));
+
+        NezhaKeyboxChainGenerator.KeyboxMaterial mat = new NezhaKeyboxChainGenerator.KeyboxMaterial("EC", caKp.getPrivate(), Collections.singletonList(ca));
+        X509Certificate forged1 = (X509Certificate) NezhaKeyboxChainGenerator.generateChain(origLeaf, mat, chal)[0];
+        X509Certificate forged2 = (X509Certificate) NezhaKeyboxChainGenerator.generateChain(origLeaf, mat, chal)[0];
+        forged1.verify(caKp.getPublic());
+        forged2.verify(caKp.getPublic());
+
+        // Check softwareEnforced (Tag 709) preserved verbatim & teeEnforced sorted ascending
+        byte[] ext = forged1.getExtensionValue("1.3.6.1.4.1.11129.2.1.17");
+        int[] p = {0};
+        byte[] inner = readVal(ext, p);
+        int[] sp = {0};
+        byte[] kdBody = readVal(inner, sp);
+        int[] fp = {0};
+        for (int i = 0; i < 6; i++) readVal(kdBody, fp);
+        byte[] swOut = readTlv(kdBody, fp);
+        byte[] teeOutBody = readVal(kdBody, fp);
+        if (!Arrays.equals(origSw, swOut)) throw new AssertionError("softwareEnforced / Tag 709 was not preserved!");
+        List<Integer> order = readTagOrder(teeOutBody);
+        List<Integer> expected = Arrays.asList(1, 2, 3, 702, 704, 705, 706, 718, 719);
+        if (!order.equals(expected)) throw new AssertionError("teeEnforced tags not sorted or missing: " + order);
+
+        // Check deterministic RootOfTrust across consecutive calls
+        byte[] rot1 = extractRootOfTrust(forged1);
+        byte[] rot2 = extractRootOfTrust(forged2);
+        if (rot1 == null || !Arrays.equals(rot1, rot2)) throw new AssertionError("RootOfTrust is not deterministic!");
+
+        // Test SEC1 P-256 and P-384 parsing (without explicit params) + explicit unsupported curve rejection
+        byte[] sec1P256 = seq(derInt(1), derOct(fixedWidth(((ECPrivateKey) leafKp.getPrivate()).getS(), 32)));
+        PrivateKey parsed256 = NezhaKeyboxChainGenerator.parsePrivateKeyPem(toPem("EC PRIVATE KEY", sec1P256), "EC");
+        if (!"EC".equals(parsed256.getAlgorithm())) throw new AssertionError("P-256 SEC1 parse failed");
+
+        KeyPairGenerator kpg384 = KeyPairGenerator.getInstance("EC");
+        kpg384.initialize(new ECGenParameterSpec("secp384r1"));
+        KeyPair kp384 = kpg384.generateKeyPair();
+        byte[] sec1P384 = seq(derInt(1), derOct(fixedWidth(((ECPrivateKey) kp384.getPrivate()).getS(), 48)));
+        PrivateKey parsed384 = NezhaKeyboxChainGenerator.parsePrivateKeyPem(toPem("EC PRIVATE KEY", sec1P384), "EC");
+        if (!"EC".equals(parsed384.getAlgorithm())) throw new AssertionError("P-384 SEC1 parse failed");
+        if (((ECPrivateKey) parsed384).getParams().getCurve().getField().getFieldSize() != 384) {
+            throw new AssertionError("P-384 SEC1 key wrongly wrapped as non-384 curve!");
+        }
+
+        // Unsupported explicit curve OID must throw (never silently wrap as P-256)
+        byte[] badCurve = seq(derInt(1), derOct(fixedWidth(((ECPrivateKey) leafKp.getPrivate()).getS(), 32)),
+                ctx(0, new byte[]{0x06, 0x05, 0x2B, (byte)0x81, 0x04, 0x00, 0x0A}));
+        boolean threw = false;
+        try {
+            NezhaKeyboxChainGenerator.parsePrivateKeyPem(toPem("EC PRIVATE KEY", badCurve), "EC");
+        } catch (Exception expectedEx) {
+            threw = true;
+        }
+        if (!threw) throw new AssertionError("Unsupported SEC1 curve should have been rejected!");
+
+        System.out.println("KEYBOX_FIX_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        str(src_dir / "android" / "os" / "Build.java"),
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaKeyboxChainGenerator.java"),
+        str(harness),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestKeyboxFix"], text=True)
+    assert "KEYBOX_FIX_OK" in out
+
+
+

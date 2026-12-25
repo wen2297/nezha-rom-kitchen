@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
+import java.security.MessageDigest;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
@@ -16,21 +17,25 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Calendar;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.TimeZone;
+import java.util.TreeMap;
 
 /**
  * Pure Java (zero external JAR / zero hidden BouncyCastle dependency) X.509 v3
  * Key Attestation Certificate Chain Generator for ROM-native Keybox support.
  *
- * Uses only standard java.security.* + ASN.1 DER encoding to sign an attestation
- * leaf certificate containing the Android KeyDescription extension
- * (OID 1.3.6.1.4.1.11129.2.1.17) with VerifiedBootState=VERIFIED (0),
- * deviceLocked=true, osVersion, and osPatchLevel, chained to the user's Keybox.
+ * Preserves the original leaf certificate's softwareEnforced AuthorizationList
+ * (including Tag 709 attestationApplicationId) and existing teeEnforced key
+ * authorization tags (sorted strictly ascending by tag number), overriding only
+ * RootOfTrust (704) and OS/patch level tags (705/706/718/719) with deterministic
+ * 32-byte verifiedBootKey and verifiedBootHash values.
  */
 public final class NezhaKeyboxChainGenerator {
 
@@ -41,9 +46,22 @@ public final class NezhaKeyboxChainGenerator {
     // Signature Algorithm OIDs
     private static final int[] OID_ECDSA_WITH_SHA256 = {1, 2, 840, 10045, 4, 3, 2};
     private static final int[] OID_SHA256_WITH_RSA = {1, 2, 840, 113549, 1, 1, 11};
+    // EC Public Key & supported curve OIDs
+    private static final int[] OID_ID_EC_PUBLIC_KEY = {1, 2, 840, 10045, 2, 1};
+    private static final int[] OID_PRIME256V1 = {1, 2, 840, 10045, 3, 1, 7};
+    private static final int[] OID_SECP384R1 = {1, 3, 132, 0, 34};
+    private static final int[] OID_SECP521R1 = {1, 3, 132, 0, 35};
+    private static final byte[] DER_OID_PRIME256V1 = derOid(OID_PRIME256V1);
+    private static final byte[] DER_OID_SECP384R1 = derOid(OID_SECP384R1);
+    private static final byte[] DER_OID_SECP521R1 = derOid(OID_SECP521R1);
     // Common Name OID: 2.5.4.3
     private static final int[] OID_CN = {2, 5, 4, 3};
 
+    // Deterministic per-build 32-byte RootOfTrust values (never randomized per call)
+    private static final byte[] FIXED_VERIFIED_BOOT_KEY = deriveFixedBytes("nezha-verified-boot-key-v1");
+    private static final byte[] FIXED_VERIFIED_BOOT_HASH = deriveFixedBytes("nezha-verified-boot-hash-v1");
+
+    // Used strictly for X.509 certificate serial numbers
     private static final SecureRandom RNG = new SecureRandom();
 
     public static final class KeyboxMaterial {
@@ -61,11 +79,24 @@ public final class NezhaKeyboxChainGenerator {
     private NezhaKeyboxChainGenerator() {
     }
 
+    private static byte[] deriveFixedBytes(String seed) {
+        try {
+            return MessageDigest.getInstance("SHA-256")
+                    .digest(seed.getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
+            byte[] fallback = new byte[32];
+            byte[] src = seed.getBytes(StandardCharsets.UTF_8);
+            for (int i = 0; i < 32; i++) {
+                fallback[i] = src[i % src.length];
+            }
+            return fallback;
+        }
+    }
+
     /**
      * Generate a replacement X.509 certificate chain using the original leaf's
-     * SubjectPublicKeyInfo (and original challenge if extracted) signed by the
-     * Keybox issuer private key, with a valid Android KeyDescription extension
-     * reporting VerifiedBootState=VERIFIED, deviceLocked=true, and current OS patch.
+     * SubjectPublicKeyInfo, softwareEnforced (incl. Tag 709), and teeEnforced key
+     * authorization attributes, signed by the Keybox issuer private key.
      */
     public static Certificate[] generateChain(
             X509Certificate origLeaf,
@@ -92,7 +123,7 @@ public final class NezhaKeyboxChainGenerator {
         Date notAfter = new Date(nowMs + 365L * 10 * 86_400_000L);
 
         byte[] challenge = attestationChallenge != null ? attestationChallenge : new byte[0];
-        byte[] keyDescExtVal = buildKeyDescriptionExtension(challenge);
+        byte[] keyDescExtVal = buildKeyDescriptionExtension(origLeaf, challenge);
 
         byte[] extKeyUsage = derSeq(
                 derOid(OID_KEY_USAGE),
@@ -146,11 +177,9 @@ public final class NezhaKeyboxChainGenerator {
             return kf.generatePrivate(new PKCS8EncodedKeySpec(der));
         } catch (Exception firstErr) {
             if ("EC".equals(alg)) {
-                // Wrap SEC1 ECPrivateKey (RFC 5915) into PKCS#8 PrivateKeyInfo for P-256
                 byte[] pkcs8 = wrapSec1EcToPkcs8(der);
                 return kf.generatePrivate(new PKCS8EncodedKeySpec(pkcs8));
             } else {
-                // Wrap PKCS#1 RSAPrivateKey into PKCS#8 PrivateKeyInfo
                 byte[] pkcs8 = wrapPkcs1RsaToPkcs8(der);
                 return kf.generatePrivate(new PKCS8EncodedKeySpec(pkcs8));
             }
@@ -174,56 +203,98 @@ public final class NezhaKeyboxChainGenerator {
      */
     public static byte[] extractChallengeFromLeaf(X509Certificate leaf) {
         try {
-            byte[] extOctet = leaf.getExtensionValue("1.3.6.1.4.1.11129.2.1.17");
-            if (extOctet == null || extOctet.length < 16) return null;
-            // Unwrap outer OCTET STRING
-            int[] pos = new int[]{0};
-            byte[] inner = readDerValue(extOctet, pos, 0x04);
-            if (inner == null) return null;
-            // Unwrap KeyDescription SEQUENCE
-            int[] seqPos = new int[]{0};
-            byte[] seqBody = readDerValue(inner, seqPos, 0x30);
+            byte[] seqBody = unwrapKeyDescriptionSeqBody(leaf);
             if (seqBody == null) return null;
-            // Skip fields 0..3 (attestationVersion, attestationSecurityLevel, keymasterVersion, keymasterSecurityLevel)
             int[] fPos = new int[]{0};
             for (int i = 0; i < 4; i++) {
                 if (readDerValue(seqBody, fPos, -1) == null) return null;
             }
-            // Field 4: attestationChallenge OCTET STRING
             return readDerValue(seqBody, fPos, 0x04);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    private static byte[] buildKeyDescriptionExtension(byte[] challenge) {
-        byte[] verifiedBootKey = new byte[32];
-        RNG.nextBytes(verifiedBootKey);
-        byte[] verifiedBootHash = new byte[32];
-        RNG.nextBytes(verifiedBootHash);
+    private static byte[] unwrapKeyDescriptionSeqBody(X509Certificate leaf) {
+        if (leaf == null) return null;
+        byte[] extOctet = leaf.getExtensionValue("1.3.6.1.4.1.11129.2.1.17");
+        if (extOctet == null || extOctet.length < 16) return null;
+        int[] pos = new int[]{0};
+        byte[] inner = readDerValue(extOctet, pos, 0x04);
+        if (inner == null) return null;
+        int[] seqPos = new int[]{0};
+        return readDerValue(inner, seqPos, 0x30);
+    }
 
-        // RootOfTrust ::= SEQUENCE { verifiedBootKey OCTET STRING, deviceLocked BOOLEAN, verifiedBootState ENUMERATED (0=Verified), verifiedBootHash OCTET STRING }
+    private static byte[] buildKeyDescriptionExtension(X509Certificate origLeaf, byte[] challenge) {
+        byte[] uniqueId = new byte[0];
+        byte[] softwareEnforced = null;
+        TreeMap<Integer, byte[]> teeTags = new TreeMap<>();
+
+        // Preserve original uniqueId, softwareEnforced (incl. Tag 709 attestationApplicationId),
+        // and existing teeEnforced authorization tags from the hardware leaf certificate.
+        try {
+            byte[] seqBody = unwrapKeyDescriptionSeqBody(origLeaf);
+            if (seqBody != null) {
+                int[] fPos = new int[]{0};
+                boolean headerOk = true;
+                for (int i = 0; i < 5; i++) {
+                    if (readDerValue(seqBody, fPos, -1) == null) {
+                        headerOk = false;
+                        break;
+                    }
+                }
+                if (headerOk) {
+                    byte[] origUid = readDerValue(seqBody, fPos, 0x04);
+                    if (origUid != null) {
+                        uniqueId = origUid;
+                    }
+                    byte[] origSwTlv = readDerTlv(seqBody, fPos, 0x30);
+                    if (origSwTlv != null) {
+                        softwareEnforced = origSwTlv;
+                    }
+                    byte[] origTeeBody = readDerValue(seqBody, fPos, 0x30);
+                    if (origTeeBody != null) {
+                        parseContextTaggedList(origTeeBody, teeTags);
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        if (softwareEnforced == null) {
+            softwareEnforced = derSeq();
+        }
+
+        // RootOfTrust ::= SEQUENCE { verifiedBootKey OCTET STRING, deviceLocked BOOLEAN,
+        //                            verifiedBootState ENUMERATED (0=Verified), verifiedBootHash OCTET STRING }
         byte[] rootOfTrust = derSeq(
-                derOctetString(verifiedBootKey),
+                derOctetString(FIXED_VERIFIED_BOOT_KEY),
                 new byte[]{0x01, 0x01, (byte) 0xFF}, // deviceLocked = TRUE
                 derEnumerated(0),                     // VerifiedBootState = Verified (0)
-                derOctetString(verifiedBootHash)
+                derOctetString(FIXED_VERIFIED_BOOT_HASH)
         );
 
         int osVer = computeOsVersionInt();
         int osPatch = computePatchLevelInt();
-
-        // AuthorizationList (teeEnforced): tags 704 (rootOfTrust), 705 (osVersion), 706 (osPatchLevel), 718 (vendorPatchLevel), 719 (bootPatchLevel)
         int fullPatch = computeFullPatchInt();
-        byte[] teeEnforced = derSeq(
-                derContextConstructed(704, rootOfTrust),
-                derContextConstructed(705, derInteger(osVer)),
-                derContextConstructed(706, derInteger(osPatch)),
-                derContextConstructed(718, derInteger(fullPatch)),
-                derContextConstructed(719, derInteger(fullPatch))
-        );
 
-        byte[] softwareEnforced = derSeq();
+        // Override only RootOfTrust (704) and OS/patch level tags (705/706/718/719).
+        // TreeMap guarantees strictly ascending context-specific tag order per ASN.1 spec.
+        teeTags.put(704, derContextConstructed(704, rootOfTrust));
+        teeTags.put(705, derContextConstructed(705, derInteger(osVer)));
+        teeTags.put(706, derContextConstructed(706, derInteger(osPatch)));
+        teeTags.put(718, derContextConstructed(718, derInteger(fullPatch)));
+        teeTags.put(719, derContextConstructed(719, derInteger(fullPatch)));
+
+        ByteArrayOutputStream teeBos = new ByteArrayOutputStream();
+        for (Map.Entry<Integer, byte[]> entry : teeTags.entrySet()) {
+            byte[] tlv = entry.getValue();
+            if (tlv != null && tlv.length > 0) {
+                teeBos.write(tlv, 0, tlv.length);
+            }
+        }
+        byte[] teeEnforced = derWrap(0x30, teeBos.toByteArray());
 
         // KeyDescription ::= SEQUENCE {
         //   attestationVersion INTEGER (300 = KeyMint 3),
@@ -231,7 +302,7 @@ public final class NezhaKeyboxChainGenerator {
         //   keymasterVersion INTEGER (300),
         //   keymasterSecurityLevel ENUMERATED (1 = TrustedEnvironment),
         //   attestationChallenge OCTET STRING,
-        //   uniqueId OCTET STRING (empty),
+        //   uniqueId OCTET STRING,
         //   softwareEnforced AuthorizationList,
         //   teeEnforced AuthorizationList
         // }
@@ -241,10 +312,54 @@ public final class NezhaKeyboxChainGenerator {
                 derInteger(300),
                 derEnumerated(1),
                 derOctetString(challenge),
-                derOctetString(new byte[0]),
+                derOctetString(uniqueId),
                 softwareEnforced,
                 teeEnforced
         );
+    }
+
+    private static void parseContextTaggedList(byte[] seqBody, TreeMap<Integer, byte[]> out) {
+        int[] pos = new int[]{0};
+        while (pos[0] < seqBody.length) {
+            int start = pos[0];
+            int firstByte = seqBody[pos[0]] & 0xFF;
+            if ((firstByte & 0xE0) != 0xA0) {
+                // Skip non-context-constructed entry safely without breaking parsing
+                if (readDerTlv(seqBody, pos, -1) == null) break;
+                continue;
+            }
+            int tagNum = decodeContextTagNumber(seqBody, pos);
+            if (tagNum < 0 || pos[0] >= seqBody.length) break;
+            int len = readDerLength(seqBody, pos);
+            if (len < 0 || pos[0] + len > seqBody.length) break;
+            int end = pos[0] + len;
+            byte[] fullTlv = Arrays.copyOfRange(seqBody, start, end);
+            out.put(tagNum, fullTlv);
+            pos[0] = end;
+        }
+    }
+
+    private static int decodeContextTagNumber(byte[] buf, int[] posRef) {
+        int pos = posRef[0];
+        if (pos >= buf.length) return -1;
+        int b0 = buf[pos++] & 0xFF;
+        int low = b0 & 0x1F;
+        if (low < 31) {
+            posRef[0] = pos;
+            return low;
+        }
+        int tagNum = 0;
+        int count = 0;
+        while (pos < buf.length && count < 4) {
+            int b = buf[pos++] & 0xFF;
+            tagNum = (tagNum << 7) | (b & 0x7F);
+            count++;
+            if ((b & 0x80) == 0) {
+                posRef[0] = pos;
+                return tagNum;
+            }
+        }
+        return -1;
     }
 
     private static int computeOsVersionInt() {
@@ -295,12 +410,62 @@ public final class NezhaKeyboxChainGenerator {
         return sb.toString();
     }
 
+    /**
+     * Wrap RFC 5915 SEC1 ECPrivateKey into PKCS#8 PrivateKeyInfo without blindly
+     * assuming prime256v1 (P-256). Respects explicit [0] namedCurve parameters
+     * and validates curve OID / private key length for P-256, P-384, and P-521.
+     */
     private static byte[] wrapSec1EcToPkcs8(byte[] sec1Der) {
-        // AlgorithmIdentifier: id-ecPublicKey (1.2.840.10045.2.1), prime256v1 (1.2.840.10045.3.1.7)
-        byte[] algId = derSeq(
-                derOid(new int[]{1, 2, 840, 10045, 2, 1}),
-                derOid(new int[]{1, 2, 840, 10045, 3, 1, 7})
-        );
+        int[] seqPos = new int[]{0};
+        byte[] seqBody = readDerValue(sec1Der, seqPos, 0x30);
+        if (seqBody == null) {
+            throw new IllegalArgumentException("Invalid SEC1 EC private key structure");
+        }
+        int[] fPos = new int[]{0};
+        byte[] versionBytes = readDerValue(seqBody, fPos, 0x02);
+        if (versionBytes == null || new BigInteger(1, versionBytes).intValue() != 1) {
+            throw new IllegalArgumentException("Unsupported SEC1 EC private key version");
+        }
+        byte[] privBytes = readDerValue(seqBody, fPos, 0x04);
+        if (privBytes == null || privBytes.length == 0) {
+            throw new IllegalArgumentException("Missing SEC1 EC private key octet string");
+        }
+
+        byte[] explicitParamsTlv = null;
+        while (fPos[0] < seqBody.length) {
+            int tag = seqBody[fPos[0]] & 0xFF;
+            if (tag == 0xA0) {
+                explicitParamsTlv = readDerValue(seqBody, fPos, 0xA0);
+                break;
+            }
+            if (readDerTlv(seqBody, fPos, -1) == null) break;
+        }
+
+        byte[] curveOidDer;
+        if (explicitParamsTlv != null) {
+            int[] pPos = new int[]{0};
+            byte[] oidTlv = readDerTlv(explicitParamsTlv, pPos, 0x06);
+            if (oidTlv == null) {
+                throw new IllegalArgumentException("Unsupported non-namedCurve EC parameters in SEC1 key");
+            }
+            if (Arrays.equals(oidTlv, DER_OID_PRIME256V1)
+                    || Arrays.equals(oidTlv, DER_OID_SECP384R1)
+                    || Arrays.equals(oidTlv, DER_OID_SECP521R1)) {
+                curveOidDer = oidTlv;
+            } else {
+                throw new IllegalArgumentException("Unsupported EC named curve in SEC1 key");
+            }
+        } else if (privBytes.length == 32) {
+            curveOidDer = DER_OID_PRIME256V1;
+        } else if (privBytes.length == 48) {
+            curveOidDer = DER_OID_SECP384R1;
+        } else if (privBytes.length == 66) {
+            curveOidDer = DER_OID_SECP521R1;
+        } else {
+            throw new IllegalArgumentException("Cannot determine EC curve for SEC1 key length=" + privBytes.length);
+        }
+
+        byte[] algId = derSeq(derOid(OID_ID_EC_PUBLIC_KEY), curveOidDer);
         return derSeq(derInteger(0), algId, derOctetString(sec1Der));
     }
 
@@ -436,25 +601,57 @@ public final class NezhaKeyboxChainGenerator {
         }
     }
 
-    private static byte[] readDerValue(byte[] buf, int[] posRef, int expectedTag) {
+    private static int readDerLength(byte[] buf, int[] posRef) {
         int pos = posRef[0];
-        if (pos >= buf.length) return null;
-        int tag = buf[pos++] & 0xFF;
-        if (expectedTag >= 0 && tag != expectedTag) return null;
-        if (pos >= buf.length) return null;
+        if (pos >= buf.length) return -1;
         int len = buf[pos++] & 0xFF;
         if ((len & 0x80) != 0) {
             int numBytes = len & 0x7F;
-            if (numBytes == 0 || numBytes > 4 || pos + numBytes > buf.length) return null;
+            if (numBytes == 0 || numBytes > 4 || pos + numBytes > buf.length) return -1;
             len = 0;
             for (int i = 0; i < numBytes; i++) {
                 len = (len << 8) | (buf[pos++] & 0xFF);
             }
         }
-        if (len < 0 || pos + len > buf.length) return null;
+        if (len < 0 || pos + len > buf.length) return -1;
+        posRef[0] = pos;
+        return len;
+    }
+
+    private static byte[] readDerValue(byte[] buf, int[] posRef, int expectedTag) {
+        int pos = posRef[0];
+        if (pos >= buf.length) return null;
+        int tag = buf[pos++] & 0xFF;
+        if (expectedTag >= 0 && tag != expectedTag) return null;
+        posRef[0] = pos;
+        int len = readDerLength(buf, posRef);
+        if (len < 0) return null;
+        int valStart = posRef[0];
         byte[] val = new byte[len];
-        System.arraycopy(buf, pos, val, 0, len);
-        posRef[0] = pos + len;
+        System.arraycopy(buf, valStart, val, 0, len);
+        posRef[0] = valStart + len;
         return val;
+    }
+
+    private static byte[] readDerTlv(byte[] buf, int[] posRef, int expectedTag) {
+        int start = posRef[0];
+        if (start >= buf.length) return null;
+        int tag = buf[start] & 0xFF;
+        if (expectedTag >= 0 && tag != expectedTag) return null;
+        int[] scan = new int[]{start + 1};
+        if ((tag & 0x1F) == 31) {
+            int count = 0;
+            while (scan[0] < buf.length && count < 4) {
+                int b = buf[scan[0]++] & 0xFF;
+                count++;
+                if ((b & 0x80) == 0) break;
+            }
+        }
+        int len = readDerLength(buf, scan);
+        if (len < 0) return null;
+        int end = scan[0] + len;
+        if (end > buf.length) return null;
+        posRef[0] = end;
+        return Arrays.copyOfRange(buf, start, end);
     }
 }

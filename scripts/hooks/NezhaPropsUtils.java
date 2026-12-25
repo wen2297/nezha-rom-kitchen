@@ -6,6 +6,7 @@ import android.content.Context;
 import android.os.Build;
 import android.os.SystemProperties;
 import android.provider.Settings;
+import android.util.Log;
 
 import org.json.JSONObject;
 
@@ -34,6 +35,8 @@ import java.util.Set;
  * Every public method is wrapped in try-catch(Throwable) for zero-crash guarantee.
  */
 public final class NezhaPropsUtils {
+
+    private static final String TAG = "NezhaSpoof";
 
     public static final String PROP_SAFE_MODE = "persist.sys.nezha.safe_mode";
     public static final String SECURE_KEY_SPOOF = "nezha_spoof_config";
@@ -80,7 +83,9 @@ public final class NezhaPropsUtils {
             "PIXEL_2025_EXPERIENCE",
             "PIXEL_2025_MIDYEAR_EXPERIENCE",
             "PIXEL_2026_EXPERIENCE",
-            "PIXEL_2026_MIDYEAR_EXPERIENCE"
+            "PIXEL_2026_MIDYEAR_EXPERIENCE",
+            "PIXEL_2027_EXPERIENCE",
+            "PIXEL_2027_MIDYEAR_EXPERIENCE"
     };
 
     private static volatile boolean sPhotosPixelXlActive = false;
@@ -90,10 +95,21 @@ public final class NezhaPropsUtils {
     private NezhaPropsUtils() {
     }
 
+    private static String safeErr(Throwable t) {
+        if (t == null) return "null";
+        String cls = t.getClass().getSimpleName();
+        String msg = t.getMessage();
+        if (msg == null || msg.isEmpty() || msg.length() > 80) {
+            return cls;
+        }
+        return cls + ": " + msg;
+    }
+
     private static boolean isSafeModeEnabled() {
         try {
             return "1".equals(SystemProperties.get(PROP_SAFE_MODE, "0"));
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "safe_mode_prop_failed err=" + safeErr(t));
             return false;
         }
     }
@@ -111,6 +127,7 @@ public final class NezhaPropsUtils {
      * or independent GMS-only PIF from Settings.Secure["nezha_pif_config"] for gms.unstable.
      */
     public static void setProps(Context context) {
+        String pkgName = null;
         try {
             if (isSafeModeEnabled()) {
                 return;
@@ -118,7 +135,7 @@ public final class NezhaPropsUtils {
             if (context == null) {
                 return;
             }
-            String pkgName = context.getPackageName();
+            pkgName = context.getPackageName();
             if (pkgName == null || pkgName.isEmpty()) {
                 return;
             }
@@ -126,7 +143,8 @@ public final class NezhaPropsUtils {
             ContentResolver cr = null;
             try {
                 cr = context.getContentResolver();
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "cr_lookup_failed pkg=" + pkgName + " err=" + safeErr(t));
             }
 
             // Independent optional GMS-only PIF channel (strictly com.google.android.gms.unstable, default OFF)
@@ -134,7 +152,8 @@ public final class NezhaPropsUtils {
                 String procName = "";
                 try {
                     procName = Application.getProcessName();
-                } catch (Throwable ignored) {
+                } catch (Throwable t) {
+                    Log.w(TAG, "proc_name_failed pkg=" + pkgName + " err=" + safeErr(t));
                 }
                 if (GMS_UNSTABLE_PROC.equals(procName)) {
                     applyOptionalGmsPif(cr);
@@ -161,20 +180,24 @@ public final class NezhaPropsUtils {
                 return;
             }
 
-            applyBuildFields(entry);
+            int updated = applyBuildFields(entry);
 
             if (PHOTOS_PKG.equals(pkgName)) {
-                String preset = entry.optString("preset", "");
-                String device = entry.optString("DEVICE", "");
-                String model = entry.optString("MODEL", "");
+                String preset = entry.isNull("preset") ? "" : entry.optString("preset", "");
+                String device = entry.isNull("DEVICE") ? "" : entry.optString("DEVICE", "");
+                String model = entry.isNull("MODEL") ? "" : entry.optString("MODEL", "");
                 sPhotosPixelXlActive = "pixel_xl".equalsIgnoreCase(preset)
                         || "marlin".equalsIgnoreCase(device)
                         || "Pixel XL".equalsIgnoreCase(model);
+                Log.i(TAG, "applied pkg=" + pkgName
+                        + " mode=" + (sPhotosPixelXlActive ? "pixel_xl" : "custom")
+                        + " fields=" + updated);
             } else {
                 sPhotosPixelXlActive = false;
+                Log.i(TAG, "applied pkg=" + pkgName + " mode=custom fields=" + updated);
             }
-        } catch (Throwable ignored) {
-            // Zero-crash guarantee: silently fall back to stock behavior
+        } catch (Throwable t) {
+            Log.w(TAG, "set_props_failed pkg=" + pkgName + " err=" + safeErr(t));
         }
     }
 
@@ -182,7 +205,7 @@ public final class NezhaPropsUtils {
      * Called at the entry of ApplicationPackageManager.hasSystemFeature(String, int).
      *
      * @return  1 to force true (NEXUS_PRELOAD / nexus_preload for Pixel XL Google Photos),
-     *          0 to force false (PIXEL_2017..2026_EXPERIENCE & PIXEL_EXPERIENCE),
+     *          0 to force false (PIXEL_2017..2027_EXPERIENCE & PIXEL_EXPERIENCE),
      *         -1 to fall through to the original PackageManager implementation.
      */
     public static int checkSystemFeatureOverride(String featureName) {
@@ -202,7 +225,8 @@ public final class NezhaPropsUtils {
                 }
             }
             return -1;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "feature_override_failed err=" + safeErr(t));
             return -1;
         }
     }
@@ -224,7 +248,8 @@ public final class NezhaPropsUtils {
             sCachedSpoofKey = raw;
             sCachedSpoofRoot = parsed;
             return parsed;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "spoof_json_parse_failed err=" + safeErr(t));
             return null;
         }
     }
@@ -243,10 +268,12 @@ public final class NezhaPropsUtils {
             if (!pif.optBoolean("enabled", false)) {
                 return;
             }
-            applyBuildFields(pif);
-            applyVersionFieldIfPresent(pif, "SECURITY_PATCH");
-            applyVersionIntFieldIfPresent(pif, "DEVICE_INITIAL_SDK_INT");
-        } catch (Throwable ignored) {
+            int updated = applyBuildFields(pif);
+            updated += applyVersionFieldIfPresent(pif, "SECURITY_PATCH");
+            updated += applyVersionIntFieldIfPresent(pif, "DEVICE_INITIAL_SDK_INT");
+            Log.i(TAG, "applied pkg=" + GMS_UNSTABLE_PROC + " mode=pif fields=" + updated);
+        } catch (Throwable t) {
+            Log.w(TAG, "pif_json_parse_failed err=" + safeErr(t));
         }
     }
 
@@ -257,7 +284,8 @@ public final class NezhaPropsUtils {
                 if (val != null && !val.trim().isEmpty()) {
                     return val.trim();
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                Log.w(TAG, "secure_read_failed key=" + secureKey + " err=" + safeErr(t));
             }
         }
         try {
@@ -265,7 +293,8 @@ public final class NezhaPropsUtils {
             if (f.isFile() && f.canRead()) {
                 return readFileUtf8(f);
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "file_read_failed key=" + secureKey + " err=" + safeErr(t));
         }
         return null;
     }
@@ -280,64 +309,82 @@ public final class NezhaPropsUtils {
             byte[] decoded = Base64.getMimeDecoder().decode(trimmed);
             String s = new String(decoded, StandardCharsets.UTF_8).trim();
             return s.startsWith("{") ? s : trimmed;
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "b64_decode_failed err=" + safeErr(t));
             return trimmed;
         }
     }
 
-    private static void applyBuildFields(JSONObject entry) {
-        applyBuildFieldIfPresent(entry, "BRAND");
-        applyBuildFieldIfPresent(entry, "MANUFACTURER");
-        applyBuildFieldIfPresent(entry, "DEVICE");
-        applyBuildFieldIfPresent(entry, "PRODUCT");
-        applyBuildFieldIfPresent(entry, "MODEL");
-        applyBuildFieldIfPresent(entry, "FINGERPRINT");
-        applyBuildFieldIfPresent(entry, "ID");
-        applyBuildFieldIfPresent(entry, "TAGS");
-        applyBuildFieldIfPresent(entry, "TYPE");
-        applyVersionFieldIfPresent(entry, "RELEASE");
-        applyVersionFieldIfPresent(entry, "INCREMENTAL");
+    private static int applyBuildFields(JSONObject entry) {
+        int count = 0;
+        count += applyBuildFieldIfPresent(entry, "BRAND");
+        count += applyBuildFieldIfPresent(entry, "MANUFACTURER");
+        count += applyBuildFieldIfPresent(entry, "DEVICE");
+        count += applyBuildFieldIfPresent(entry, "PRODUCT");
+        count += applyBuildFieldIfPresent(entry, "MODEL");
+        count += applyBuildFieldIfPresent(entry, "FINGERPRINT");
+        count += applyBuildFieldIfPresent(entry, "ID");
+        count += applyBuildFieldIfPresent(entry, "TAGS");
+        count += applyBuildFieldIfPresent(entry, "TYPE");
+        count += applyVersionFieldIfPresent(entry, "RELEASE");
+        count += applyVersionFieldIfPresent(entry, "INCREMENTAL");
+        return count;
     }
 
-    private static void applyBuildFieldIfPresent(JSONObject entry, String fieldName) {
+    private static int applyBuildFieldIfPresent(JSONObject entry, String fieldName) {
         try {
+            if (!entry.has(fieldName) || entry.isNull(fieldName)) {
+                return 0;
+            }
             String value = entry.optString(fieldName, "");
             if (value == null || value.isEmpty()) {
-                return;
+                return 0;
             }
             Field field = Build.class.getDeclaredField(fieldName);
             field.setAccessible(true);
             field.set(null, value);
-        } catch (Throwable ignored) {
+            return 1;
+        } catch (Throwable t) {
+            Log.w(TAG, "reflect_build_failed field=" + fieldName + " err=" + safeErr(t));
+            return 0;
         }
     }
 
-    private static void applyVersionFieldIfPresent(JSONObject entry, String fieldName) {
+    private static int applyVersionFieldIfPresent(JSONObject entry, String fieldName) {
         try {
+            if (!entry.has(fieldName) || entry.isNull(fieldName)) {
+                return 0;
+            }
             String value = entry.optString(fieldName, "");
             if (value == null || value.isEmpty()) {
-                return;
+                return 0;
             }
             Field field = Build.VERSION.class.getDeclaredField(fieldName);
             field.setAccessible(true);
             field.set(null, value);
-        } catch (Throwable ignored) {
+            return 1;
+        } catch (Throwable t) {
+            Log.w(TAG, "reflect_version_failed field=" + fieldName + " err=" + safeErr(t));
+            return 0;
         }
     }
 
-    private static void applyVersionIntFieldIfPresent(JSONObject entry, String fieldName) {
+    private static int applyVersionIntFieldIfPresent(JSONObject entry, String fieldName) {
         try {
-            if (!entry.has(fieldName)) {
-                return;
+            if (!entry.has(fieldName) || entry.isNull(fieldName)) {
+                return 0;
             }
             int val = entry.optInt(fieldName, -1);
             if (val <= 0) {
-                return;
+                return 0;
             }
             Field field = Build.VERSION.class.getDeclaredField(fieldName);
             field.setAccessible(true);
             field.setInt(null, val);
-        } catch (Throwable ignored) {
+            return 1;
+        } catch (Throwable t) {
+            Log.w(TAG, "reflect_version_int_failed field=" + fieldName + " err=" + safeErr(t));
+            return 0;
         }
     }
 
@@ -355,7 +402,8 @@ public final class NezhaPropsUtils {
                 }
             }
             return sb.toString();
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "file_io_failed err=" + safeErr(t));
             return null;
         }
     }
