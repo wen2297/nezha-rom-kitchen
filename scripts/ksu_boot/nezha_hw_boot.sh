@@ -297,4 +297,28 @@ else
     restore_uclamp_if_backed_up bg_max /dev/cpuctl/background/cpu.uclamp.max
 fi
 
+# 12. One-shot background core UI speed compilation (once per build incremental)
+#     Waits for sys.boot_completed=1 + 90s idle delay in a detached subshell so
+#     boot time is unaffected and SLOW_BOOT_DEXOPT_KEYS remain untouched.
+UI_STAMP_FILE="${BACKUP_DIR}/ui_speed_compiled.ver"
+UI_CUR_VER="$(getprop ro.build.version.incremental 2>/dev/null || true)"
+UI_LAST_VER=""
+[ -f "${UI_STAMP_FILE}" ] && UI_LAST_VER="$(cat "${UI_STAMP_FILE}" 2>/dev/null || true)"
+
+if [ "${NEZHA_DRY_RUN:-0}" != "1" ] && [ -n "${UI_CUR_VER}" ] && [ "${UI_CUR_VER}" != "${UI_LAST_VER}" ]; then
+    (
+        j=0
+        while [ "$j" -lt 60 ]; do
+            [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
+            sleep 2
+            j=$((j + 1))
+        done
+        sleep 90
+        for ui_pkg in com.miui.home com.android.systemui com.android.settings; do
+            cmd package compile -m speed -f "${ui_pkg}" >/dev/null 2>&1 || true
+        done
+        printf '%s\n' "${UI_CUR_VER}" > "${UI_STAMP_FILE}" 2>/dev/null || true
+    ) </dev/null >/dev/null 2>&1 &
+fi
+
 exit 0
