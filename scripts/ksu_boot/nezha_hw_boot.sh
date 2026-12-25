@@ -321,4 +321,11 @@ if [ "${NEZHA_DRY_RUN:-0}" != "1" ] && [ -n "${UI_CUR_VER}" ] && [ "${UI_CUR_VER
     ) </dev/null >/dev/null 2>&1 &
 fi
 
+# 13. One-shot vm.vfs_cache_pressure tuning (backs up stock value once)
+VFS_BK="${BACKUP_DIR}/vfs_cache_pressure"
+if [ ! -f "${VFS_BK}" ] && [ -r /proc/sys/vm/vfs_cache_pressure ]; then
+    cat /proc/sys/vm/vfs_cache_pressure > "${VFS_BK}" 2>/dev/null || true
+fi
+sysctl -w vm.vfs_cache_pressure=60 >/dev/null 2>&1 || true
+
 exit 0
