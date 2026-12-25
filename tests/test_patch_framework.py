@@ -4648,14 +4648,23 @@ public class TestBioAndCd {
         // Default off -> face stays 4095
         SystemProperties.MAP.clear();
         eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 4095, "default off");
-        // Enabled -> face promotes to 255 (NOT 15!), fingerprint untouched at 15
+        // Enabled -> face promotes to 255 (default face_strong=0), fingerprint untouched at 15
         SystemProperties.MAP.put(NezhaBiometricHook.PROP_FACE_WEAK_ENABLE, "1");
         eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 255, "face promoted to Class 2");
         eq(NezhaBiometricHook.maybePromoteFaceStrength(2, 15), 15, "fingerprint unchanged");
         eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 255), 255, "already weak unchanged");
-        // Safe mode fuse -> back to 4095
+        // face_strong=1 -> face promotes to 15 (BIOMETRIC_STRONG / Class 3)
+        SystemProperties.MAP.put(NezhaBiometricHook.PROP_FACE_STRONG, "1");
+        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 15, "face promoted to Class 3 when face_strong=1");
+        eq(NezhaBiometricHook.maybePromoteFaceStrength(2, 15), 15, "fingerprint unchanged when face_strong=1");
+        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 255), 255, "already weak unchanged when face_strong=1");
+        // Safe mode fuse -> back to 4095 even with face_strong=1
         SystemProperties.MAP.put(NezhaBiometricHook.PROP_SAFE_MODE, "1");
         eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 4095, "safe mode bypass bio");
+        // Revert face_strong=0 -> back to 255
+        SystemProperties.MAP.put(NezhaBiometricHook.PROP_SAFE_MODE, "0");
+        SystemProperties.MAP.put(NezhaBiometricHook.PROP_FACE_STRONG, "0");
+        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 255, "face reverted to Class 2");
 
         // CountDownTimer shortening
         SystemProperties.MAP.clear();
@@ -5162,4 +5171,177 @@ def test_v280_boot_script_autosync_obsidian_ui_and_icons(tmp_path: Path):
 
     adaptive_xml = REPO_ROOT / "app" / "res" / "drawable-anydpi-v26" / "ic_nezha_launcher.xml"
     assert adaptive_xml.is_file() and "<adaptive-icon" in adaptive_xml.read_text(encoding="utf-8")
+
+
+def test_miui_refresh_rate_unthrottle_and_smartpower_relax_kill(tmp_path: Path):
+    # 1. HOOK_RULES SSOT registration and --skip-perf-patches CLI/filter wiring
+    rule_ids = {r.rule_id: r for r in pf.HOOK_RULES}
+    assert "miui.refresh_rate_unthrottle" in rule_ids
+    assert "miui.smartpower_relax_kill" in rule_ids
+    assert rule_ids["miui.refresh_rate_unthrottle"].candidate_jars == ("miui-services",)
+    assert rule_ids["miui.refresh_rate_unthrottle"].skip_flag == "skip_perf_patches"
+    assert rule_ids["miui.smartpower_relax_kill"].candidate_jars == ("miui-services",)
+    assert rule_ids["miui.smartpower_relax_kill"].skip_flag == "skip_perf_patches"
+
+    active_ids = {r.rule_id for r in pf.get_rules_for_target("miui-services", skip_perf_patches=False)}
+    skipped_ids = {r.rule_id for r in pf.get_rules_for_target("miui-services", skip_perf_patches=True)}
+    assert {"miui.refresh_rate_unthrottle", "miui.smartpower_relax_kill"} <= active_ids
+    assert "miui.refresh_rate_unthrottle" not in skipped_ids
+    assert "miui.smartpower_relax_kill" not in skipped_ids
+
+    assert pf._dex_may_contain_targets(
+        b"Lcom/miui/server/mirim/policy/RefreshRatePolicy;", "miui-services", skip_perf_patches=False
+    )
+    assert not pf._dex_may_contain_targets(
+        b"Lcom/miui/server/mirim/policy/RefreshRatePolicy;", "miui-services", skip_perf_patches=True
+    )
+    assert pf._dex_may_contain_targets(
+        b"Lcom/android/server/am/MemoryStandardProcessControl;", "miui-services", skip_perf_patches=False
+    )
+    assert not pf._dex_may_contain_targets(
+        b"Lcom/android/server/am/MemoryStandardProcessControl;", "miui-services", skip_perf_patches=True
+    )
+    parsed = pf.build_arg_parser().parse_args(["--miui-services-jar", "miui-services.jar", "--skip-perf-patches"])
+    assert parsed.skip_perf_patches is True
+
+    # 2. Rule #16 part 1: RefreshRatePolicy (applyThirdPartyFps & applyPowerKeeperFps)
+    rr_smali = (
+        ".class public Lcom/miui/server/mirim/policy/RefreshRatePolicy;\n"
+        ".method public applyThirdPartyFps(Ljava/lang/String;I)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method\n"
+        ".method public applyPowerKeeperFps(I)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method\n"
+        ".method public handleDownRefreshRate(I)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method\n"
+        ".method public updateThermalFps(I)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+    p_rr, app_rr, skip_rr = pf.patch_miui_refresh_rate_policy_smali(rr_smali)
+    assert app_rr == ["applyThirdPartyFps(Ljava/lang/String;I)V", "applyPowerKeeperFps(I)V"]
+    assert skip_rr == []
+    assert "# NEZHA_HOOK: NezhaHooks.unlockThirdPartyFps" in p_rr
+    assert "# NEZHA_HOOK: NezhaHooks.unlockPowerKeeperFps" in p_rr
+    assert "move/from16 v0, p2" in p_rr
+    assert "if-gtz v0, :nezha_tp_fps_check" in p_rr
+    assert "move/from16 v0, p1" in p_rr
+    assert "if-lez v0, :nezha_pk_fps_orig" in p_rr
+    assert "const/16 v1, 0x78" in p_rr
+    assert "if-ge v0, v1, :nezha_pk_fps_orig" in p_rr
+    assert p_rr.count("Lcom/nezha/hooks/NezhaHooks;->isUnlockFpsThrottleEnabled()Z") == 2
+    # _ensure_min_locals upgraded .locals 0 -> 1 (applyThirdPartyFps) and 2 (applyPowerKeeperFps)
+    tp_block = p_rr.split("applyThirdPartyFps")[1].split(".end method")[0]
+    pk_block = p_rr.split("applyPowerKeeperFps")[1].split(".end method")[0]
+    assert ".locals 1" in tp_block
+    assert ".locals 2" in pk_block
+    # LTPO 1Hz and Thermal methods remain strictly untouched
+    assert "# NEZHA_HOOK:" not in p_rr.split("handleDownRefreshRate")[1].split(".end method")[0]
+    assert "# NEZHA_HOOK:" not in p_rr.split("updateThermalFps")[1].split(".end method")[0]
+    # Idempotency
+    p_rr2, app_rr2, skip_rr2 = pf.patch_miui_refresh_rate_policy_smali(p_rr)
+    assert app_rr2 == [] and skip_rr2 == app_rr and p_rr2 == p_rr
+
+    # .registers header handling (applyPowerKeeperFps has 2 param regs p0,p1 + 2 locals = 4)
+    rr_reg_smali = (
+        ".class public Lcom/miui/server/mirim/policy/RefreshRatePolicy;\n"
+        ".method public applyPowerKeeperFps(I)V\n"
+        "    .registers 2\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+    p_rr_reg, app_rr_reg, _ = pf.patch_miui_refresh_rate_policy_smali(rr_reg_smali)
+    assert app_rr_reg == ["applyPowerKeeperFps(I)V"]
+    assert ".registers 4" in p_rr_reg
+
+    # 3. Rule #16 part 2: MiuiRefreshRatePolicy.getSceneRefreshRate
+    wm_rr_smali = (
+        ".class public Lcom/android/server/wm/MiuiRefreshRatePolicy;\n"
+        ".method public getSceneRefreshRate(Lcom/android/server/wm/WindowState;)F\n"
+        "    .locals 0\n"
+        "    const/high16 v0, -0x40800000\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    p_wm_rr, app_wm_rr, skip_wm_rr = pf.patch_miui_wm_refresh_rate_policy_smali(wm_rr_smali)
+    assert app_wm_rr == ["getSceneRefreshRate(Lcom/android/server/wm/WindowState;)F"]
+    assert skip_wm_rr == []
+    assert ".locals 1" in p_wm_rr
+    assert "# NEZHA_HOOK: NezhaHooks.unlockSceneRefreshRate" in p_wm_rr
+    assert "Lcom/nezha/hooks/NezhaHooks;->isUnlockFpsThrottleEnabled()Z" in p_wm_rr
+    assert "const/high16 v0, -0x40800000    # -1.0f" in p_wm_rr
+    p_wm_rr2, app_wm_rr2, skip_wm_rr2 = pf.patch_miui_wm_refresh_rate_policy_smali(p_wm_rr)
+    assert app_wm_rr2 == [] and skip_wm_rr2 == app_wm_rr and p_wm_rr2 == p_wm_rr
+
+    # 4. Rule #17 part 1: MemoryStandardProcessControl.isEnable
+    mspc_smali = (
+        ".class public Lcom/android/server/am/MemoryStandardProcessControl;\n"
+        ".method public isEnable()Z\n"
+        "    .locals 0\n"
+        "    const/4 v0, 0x1\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    p_mspc, app_mspc, skip_mspc = pf.patch_memory_standard_process_control_smali(mspc_smali)
+    assert app_mspc == ["isEnable()Z"] and skip_mspc == []
+    assert ".locals 1" in p_mspc
+    assert "# NEZHA_HOOK: NezhaHooks.relaxMemoryStandardProcessControl" in p_mspc
+    assert "Lcom/nezha/hooks/NezhaHooks;->isRelaxBgKillEnabled()Z" in p_mspc
+    assert "const/4 v0, 0x0" in p_mspc
+    p_mspc2, app_mspc2, skip_mspc2 = pf.patch_memory_standard_process_control_smali(p_mspc)
+    assert app_mspc2 == [] and skip_mspc2 == app_mspc and p_mspc2 == p_mspc
+
+    # 5. Rule #17 part 2: ProcessKillerIdler.onStartJob
+    pki_smali = (
+        ".class public Lcom/android/server/am/ProcessKillerIdler;\n"
+        ".method public onStartJob(Landroid/app/job/JobParameters;)Z\n"
+        "    .locals 0\n"
+        "    const/4 v0, 0x1\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    p_pki, app_pki, skip_pki = pf.patch_process_killer_idler_smali(pki_smali)
+    assert app_pki == ["onStartJob(Landroid/app/job/JobParameters;)Z"] and skip_pki == []
+    assert ".locals 1" in p_pki
+    assert "# NEZHA_HOOK: NezhaHooks.relaxProcessKillerIdler" in p_pki
+    assert "Lcom/nezha/hooks/NezhaHooks;->isRelaxBgKillEnabled()Z" in p_pki
+    assert "const/4 v0, 0x0" in p_pki
+    p_pki2, app_pki2, skip_pki2 = pf.patch_process_killer_idler_smali(p_pki)
+    assert app_pki2 == [] and skip_pki2 == app_pki and p_pki2 == p_pki
+
+    # 6. Directory-level _apply_smali_dir_patches honors skip_perf_patches
+    for skipped_flag, expect_count in ((True, 0), (False, 4)):
+        d = tmp_path / f"miui_{skipped_flag}"
+        for rel, content in (
+            ("com/miui/server/mirim/policy/RefreshRatePolicy.smali", rr_smali),
+            ("com/android/server/wm/MiuiRefreshRatePolicy.smali", wm_rr_smali),
+            ("com/android/server/am/MemoryStandardProcessControl.smali", mspc_smali),
+            ("com/android/server/am/ProcessKillerIdler.smali", pki_smali),
+        ):
+            fp = d / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(content, encoding="utf-8")
+        res = pf._apply_smali_dir_patches(
+            d, "miui-services", skip_install_bypass=True, skip_scene_hook=True, skip_perf_patches=skipped_flag
+        )
+        assert len(res) == expect_count
+        if not skipped_flag:
+            assert sum(len(r.patches_applied) for r in res) == 5
+
+    # 7. config/build_tweaks.prop defaults
+    props_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    assert "persist.sys.nezha.unlock_fps_throttle=1" in props_txt
+    assert "persist.sys.nezha.relax_bg_kill=1" in props_txt
+    assert "persist.sys.nezha.face_strong=0" in props_txt
+    # Also verify compiled nezha_hooks.dex header & markers
+    dex_bytes = (REPO_ROOT / "scripts" / "hooks" / "nezha_hooks.dex").read_bytes()
+    pf.verify_dex_header(dex_bytes, "nezha_hooks.dex")
+    assert b"persist.sys.nezha.face_strong" in dex_bytes
+
 

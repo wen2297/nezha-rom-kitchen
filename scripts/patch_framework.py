@@ -258,6 +258,36 @@ HOOK_RULES: Tuple[HookRule, ...] = (
         ),
         description="Promote Face modality=8 oemStrength=4095 to BIOMETRIC_WEAK 255 (NezhaBiometricHook)",
     ),
+    HookRule(
+        rule_id="miui.refresh_rate_unthrottle",
+        target_class="Lcom/miui/server/mirim/policy/RefreshRatePolicy;|Lcom/android/server/wm/MiuiRefreshRatePolicy;",
+        candidate_jars=("miui-services",),
+        method_pattern=r"^(applyThirdPartyFps|applyPowerKeeperFps|getSceneRefreshRate)$",
+        return_type="V|F",
+        relocatable_on_overflow=True,
+        fallback_policy="skip_jar_on_overflow",
+        skip_flag="skip_perf_patches",
+        dex_markers=(
+            b"Lcom/miui/server/mirim/policy/RefreshRatePolicy;",
+            b"Lcom/android/server/wm/MiuiRefreshRatePolicy;",
+        ),
+        description="Unthrottle silent MIUI refresh rate caps while keeping LTPO 1Hz and thermal limits (persist.sys.nezha.unlock_fps_throttle)",
+    ),
+    HookRule(
+        rule_id="miui.smartpower_relax_kill",
+        target_class="Lcom/android/server/am/MemoryStandardProcessControl;|Lcom/android/server/am/ProcessKillerIdler;",
+        candidate_jars=("miui-services",),
+        method_pattern=r"^(isEnable|onStartJob)$",
+        return_type="Z",
+        relocatable_on_overflow=True,
+        fallback_policy="skip_jar_on_overflow",
+        skip_flag="skip_perf_patches",
+        dex_markers=(
+            b"Lcom/android/server/am/MemoryStandardProcessControl;",
+            b"Lcom/android/server/am/ProcessKillerIdler;",
+        ),
+        description="Relax SmartPower idle/memory background process killing without touching LMKD or manual clear (persist.sys.nezha.relax_bg_kill)",
+    ),
 )
 
 
@@ -268,6 +298,7 @@ def get_rules_for_target(
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
     skip_scene_hook: bool = False,
+    skip_perf_patches: bool = False,
 ) -> List[HookRule]:
     skip_state = {
         "skip_spoof": skip_spoof,
@@ -275,6 +306,7 @@ def get_rules_for_target(
         "skip_install_bypass": skip_install_bypass,
         "skip_app_hide": skip_app_hide,
         "skip_scene_hook": skip_scene_hook,
+        "skip_perf_patches": skip_perf_patches,
     }
     return [
         rule
@@ -1508,6 +1540,224 @@ def patch_biometric_face_strength_smali(smali_text: str) -> Tuple[str, List[str]
     return _patch_smali_methods(smali_text, transform), applied, skipped
 
 
+def patch_miui_refresh_rate_policy_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Rule #16 (part 1): Patch com/miui/server/mirim/policy/RefreshRatePolicy:
+      - applyThirdPartyFps(Ljava/lang/String;I)V:
+          When isUnlockFpsThrottleEnabled() && p2 > 0, return-void (allow p2 <= 0 to clear limits).
+      - applyPowerKeeperFps(I)V:
+          When isUnlockFpsThrottleEnabled() && 0 < p1 < 120, return-void (allow 0 reset and >= 120).
+    Never touches handleDownRefreshRate or Thermal methods.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker_tp = f"{MARKER_PREFIX} NezhaHooks.unlockThirdPartyFps"
+    marker_pk = f"{MARKER_PREFIX} NezhaHooks.unlockPowerKeeperFps"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        name = m.group("name")
+        params_desc = m.group("params")
+        ret = m.group("ret")
+        flags = set(m.group("access").split())
+        if "static" in flags or "abstract" in flags or "native" in flags or ret != "V":
+            return method_lines
+
+        if name == "applyThirdPartyFps" and params_desc == "Ljava/lang/String;I":
+            sig = "applyThirdPartyFps(Ljava/lang/String;I)V"
+            if any(marker_tp in ln for ln in method_lines):
+                skipped.append(sig)
+                return method_lines
+            inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+            if reg_idx is None:
+                return method_lines
+            new_lines = list(method_lines)
+            delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params_desc, 1)
+            inj_idx += delta
+            snippet = [
+                f"    {marker_tp}",
+                "    move/from16 v0, p2",
+                "    if-gtz v0, :nezha_tp_fps_check",
+                "    goto :nezha_tp_fps_orig",
+                "    :nezha_tp_fps_check",
+                f"    invoke-static {{}}, {HOOK_CLASS}->isUnlockFpsThrottleEnabled()Z",
+                "    move-result v0",
+                "    if-eqz v0, :nezha_tp_fps_orig",
+                "    return-void",
+                "    :nezha_tp_fps_orig",
+            ]
+            new_lines[inj_idx:inj_idx] = snippet
+            applied.append(sig)
+            return new_lines
+
+        if name == "applyPowerKeeperFps" and params_desc == "I":
+            sig = "applyPowerKeeperFps(I)V"
+            if any(marker_pk in ln for ln in method_lines):
+                skipped.append(sig)
+                return method_lines
+            inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+            if reg_idx is None:
+                return method_lines
+            new_lines = list(method_lines)
+            delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params_desc, 2)
+            inj_idx += delta
+            snippet = [
+                f"    {marker_pk}",
+                "    move/from16 v0, p1",
+                "    if-lez v0, :nezha_pk_fps_orig",
+                "    const/16 v1, 0x78",
+                "    if-ge v0, v1, :nezha_pk_fps_orig",
+                f"    invoke-static {{}}, {HOOK_CLASS}->isUnlockFpsThrottleEnabled()Z",
+                "    move-result v0",
+                "    if-eqz v0, :nezha_pk_fps_orig",
+                "    return-void",
+                "    :nezha_pk_fps_orig",
+            ]
+            new_lines[inj_idx:inj_idx] = snippet
+            applied.append(sig)
+            return new_lines
+
+        return method_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_miui_wm_refresh_rate_policy_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Rule #16 (part 2): Patch com/android/server/wm/MiuiRefreshRatePolicy:
+      - getSceneRefreshRate(Lcom/android/server/wm/WindowState;)F:
+          When isUnlockFpsThrottleEnabled(), return -1.0f (0xbf800000 / -0x40800000).
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaHooks.unlockSceneRefreshRate"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        name = m.group("name")
+        params_desc = m.group("params")
+        ret = m.group("ret")
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+        if name != "getSceneRefreshRate" or params_desc != "Lcom/android/server/wm/WindowState;" or ret != "F":
+            return method_lines
+
+        sig = "getSceneRefreshRate(Lcom/android/server/wm/WindowState;)F"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params_desc, 1)
+        inj_idx += delta
+        snippet = [
+            f"    {marker}",
+            f"    invoke-static {{}}, {HOOK_CLASS}->isUnlockFpsThrottleEnabled()Z",
+            "    move-result v0",
+            "    if-eqz v0, :nezha_scene_fps_orig",
+            "    const/high16 v0, -0x40800000    # -1.0f",
+            "    return v0",
+            "    :nezha_scene_fps_orig",
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_memory_standard_process_control_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Rule #17 (part 1): Patch com/android/server/am/MemoryStandardProcessControl.isEnable()Z
+    to return false when NezhaHooks.isRelaxBgKillEnabled() is true.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaHooks.relaxMemoryStandardProcessControl"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+        if m.group("name") != "isEnable" or m.group("params") != "" or m.group("ret") != "Z":
+            return method_lines
+
+        sig = "isEnable()Z"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), "", 1)
+        inj_idx += delta
+        snippet = [
+            f"    {marker}",
+            f"    invoke-static {{}}, {HOOK_CLASS}->isRelaxBgKillEnabled()Z",
+            "    move-result v0",
+            "    if-eqz v0, :nezha_mspc_orig",
+            "    const/4 v0, 0x0",
+            "    return v0",
+            "    :nezha_mspc_orig",
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_process_killer_idler_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Rule #17 (part 2): Patch com/android/server/am/ProcessKillerIdler.onStartJob(JobParameters)Z
+    to return false when NezhaHooks.isRelaxBgKillEnabled() is true.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaHooks.relaxProcessKillerIdler"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+        if (
+            m.group("name") != "onStartJob"
+            or m.group("params") != "Landroid/app/job/JobParameters;"
+            or m.group("ret") != "Z"
+        ):
+            return method_lines
+
+        sig = "onStartJob(Landroid/app/job/JobParameters;)Z"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), m.group("params"), 1)
+        inj_idx += delta
+        snippet = [
+            f"    {marker}",
+            f"    invoke-static {{}}, {HOOK_CLASS}->isRelaxBgKillEnabled()Z",
+            "    move-result v0",
+            "    if-eqz v0, :nezha_pki_orig",
+            "    const/4 v0, 0x0",
+            "    return v0",
+            "    :nezha_pki_orig",
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
 def _dex_may_contain_targets(
     dex_bytes: bytes,
     target_kind: str,
@@ -1516,6 +1766,7 @@ def _dex_may_contain_targets(
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
     skip_scene_hook: bool = False,
+    skip_perf_patches: bool = False,
 ) -> bool:
     """Fast raw-byte pre-filter derived directly from HOOK_RULES Single Source of Truth."""
     rules = get_rules_for_target(
@@ -1525,6 +1776,7 @@ def _dex_may_contain_targets(
         skip_install_bypass=skip_install_bypass,
         skip_app_hide=skip_app_hide,
         skip_scene_hook=skip_scene_hook,
+        skip_perf_patches=skip_perf_patches,
     )
     if not rules:
         return target_kind not in ("framework", "services", "miui-services")
@@ -1539,6 +1791,7 @@ def _apply_smali_dir_patches(
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
     skip_scene_hook: bool = False,
+    skip_perf_patches: bool = False,
     freeform_candidates_out: Optional[List[str]] = None,
     scene_candidates_out: Optional[List[str]] = None,
     jar_label: Optional[str] = None,
@@ -1668,6 +1921,23 @@ def _apply_smali_dir_patches(
                 candidates_out=scene_candidates_out,
                 jar_label=effective_label,
             )
+
+        # 4. Rule #16 (refresh-rate unthrottle) & Rule #17 (SmartPower relax bg kill)
+        if not skip_perf_patches:
+            for rr_rel, rr_fn in (
+                ("com/miui/server/mirim/policy/RefreshRatePolicy.smali", patch_miui_refresh_rate_policy_smali),
+                ("com/android/server/wm/MiuiRefreshRatePolicy.smali", patch_miui_wm_refresh_rate_policy_smali),
+                ("com/android/server/am/MemoryStandardProcessControl.smali", patch_memory_standard_process_control_smali),
+                ("com/android/server/am/ProcessKillerIdler.smali", patch_process_killer_idler_smali),
+            ):
+                rr_path = smali_dir / rr_rel
+                if rr_path.is_file():
+                    orig = rr_path.read_text(encoding="utf-8")
+                    patched, applied, skipped = rr_fn(orig)
+                    if applied:
+                        rr_path.write_text(patched, encoding="utf-8")
+                    if applied or skipped:
+                        results.append(PatchResult(str(rr_path), applied, skipped))
 
     elif target_kind == "framework":
         # 1. ApkSignatureVerifier.smali
@@ -2106,6 +2376,7 @@ def patch_jar(
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
     skip_scene_hook: bool = False,
+    skip_perf_patches: bool = False,
 ) -> Dict[str, object]:
     """
     Unpack multi-dex JAR, patch target smali files, optionally inject nezha_hooks.dex,
@@ -2172,6 +2443,7 @@ def patch_jar(
                     skip_install_bypass=skip_install_bypass,
                     skip_app_hide=skip_app_hide,
                     skip_scene_hook=skip_scene_hook,
+                    skip_perf_patches=skip_perf_patches,
                 ):
                     LOG.debug("Skipping unrelated %s in %s", dex_name, jar_path.name)
                     continue
@@ -2203,6 +2475,7 @@ def patch_jar(
                     skip_install_bypass=skip_install_bypass,
                     skip_app_hide=skip_app_hide,
                     skip_scene_hook=skip_scene_hook,
+                    skip_perf_patches=skip_perf_patches,
                     freeform_candidates_out=freeform_candidates if target_kind in ("services", "miui-services") else None,
                     scene_candidates_out=scene_candidates if target_kind in ("services", "miui-services") else None,
                     jar_label=target_kind,
@@ -2616,6 +2889,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Skip event-driven top-activity scene switch hook in services.jar (NezhaSceneHook).",
     )
     parser.add_argument(
+        "--skip-perf-patches",
+        action="store_true",
+        help="Skip miui-services.jar refresh-rate unthrottle (Rule #16) and SmartPower relax bg kill (Rule #17) hooks.",
+    )
+    parser.add_argument(
         "--report-out",
         type=Path,
         help="Optional output path to write the explicit per-target hook hit/skip report.",
@@ -2729,6 +3007,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             api_level=args.api_level,
             skip_install_bypass=args.skip_install_bypass,
             skip_scene_hook=args.skip_scene_hook,
+            skip_perf_patches=args.skip_perf_patches,
         )
         summaries.append(miui_summary)
         miui_patched = bool(miui_summary.get("patched_dexes"))
