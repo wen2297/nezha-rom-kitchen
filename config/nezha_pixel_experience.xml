@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Safe Pixel Experience sysconfig for Xiaomi 17 Ultra (nezha / HyperOS 4 / Android 17).
+  Deliberately omits static PIXEL_2017..2027_EXPERIENCE tags so Google Photos Pixel XL
+  unlimited original-quality backup (handled dynamically by NezhaPropsUtils.checkSystemFeatureOverride
+  via ApplicationPackageManager.hasSystemFeature hook) is never broken.
+-->
+<config>
+    <feature name="com.google.android.feature.GOOGLE_EXPERIENCE" />
+    <feature name="com.google.android.feature.TURBO_PRELOAD" />
+    <feature name="com.google.android.feature.EXCHANGE_6_2" />
+    <feature name="com.google.android.feature.WELLBEING" />
+    <feature name="com.google.android.feature.ZERO_TOUCH" />
+</config>

@@ -37,3 +37,7 @@ SecurityCenter
 com.miui.securitycenter
 Joyose
 com.xiaomi.joyose
+
+# --- Google AICore 核心保護 ---
+AICore
+com.google.android.aicore

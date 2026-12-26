@@ -54,9 +54,9 @@ public class MainActivity extends Activity {
     private static final String[] QDISC_LABELS = { "CAKE（4G 防爆 Ping）", "FQ（吞吐優先）" };
     private static final String[] QDISC_VALUES = { "cake", "fq" };
 
-    private static final String PROP_FACE_WEAK = "persist.sys.nezha.face_weak_enable";
-    private static final String PROP_SKIP_COUNTDOWN = "persist.sys.nezha.skip_countdown";
-    private static final String PROP_RO_CTRL_VERSION_CODE = "ro.nezha.control.version_code";
+    private static final String PROP_FACE_WEAK = NezhaProps.PROP_FACE_WEAK;
+    private static final String PROP_SKIP_COUNTDOWN = NezhaProps.PROP_SKIP_COUNTDOWN;
+    private static final String PROP_RO_CTRL_VERSION_CODE = NezhaProps.PROP_RO_CTRL_VERSION_CODE;
 
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
     private final Handler mMainHandler = new Handler(Looper.getMainLooper());
@@ -689,7 +689,7 @@ public class MainActivity extends Activity {
         battDiagCard.addView(openBattStatsBtn);
         page.addView(battDiagCard);
 
-        // 5. Quick Settings Tiles One-Tap Pinning Card (11 core tiles incl. Smart Scene)
+        // 5. Quick Settings Tiles One-Tap Pinning Card (all 17 TileServices)
         LinearLayout tilesCard = UiTheme.makeCard(this);
         tilesCard.addView(UiTheme.makeSectionHeader(this, "🧩 控制中心快捷磁磚（一鍵釘選）"));
         TextView tilesDesc = new TextView(this);
@@ -710,18 +710,27 @@ public class MainActivity extends Activity {
                 com.nezha.control.tiles.NetworkGamingTileService.class,
                 com.nezha.control.tiles.IntegrityTileService.class,
                 com.nezha.control.tiles.ArtOptTileService.class,
-                com.nezha.control.tiles.SmartSceneTileService.class
+                com.nezha.control.tiles.SmartSceneTileService.class,
+                RefreshModeTileService.class,
+                PrivateDnsTileService.class,
+                ScreenshotBypassTileService.class,
+                TileScreenshotService.class,
+                TileBypassChargeService.class,
+                TilePerfOverlayService.class
         };
         final String[] tileLabels = {
                 "相簿雙模式", "快速自動亮度", "絲滑遊戲調度", "喇叭音效", "高刷新率解鎖",
                 "後台溫和保活", "人臉強認證", "4G 遊戲網路", "Keybox 三綠", "ART 效能整理",
-                "智慧場景"
+                "智慧場景", "LTPO / 120Hz", "私人 DNS", "臨時截圖", "截圖解除",
+                "旁路供電", "效能疊層"
         };
         final int[] tileIcons = {
                 R.drawable.ic_tile_photos, R.drawable.ic_tile_brightness, R.drawable.ic_tile_perf_overlay,
                 R.drawable.ic_tile_speaker, R.drawable.ic_tile_refresh, R.drawable.ic_tile_shield,
                 R.drawable.ic_tile_shield, R.drawable.ic_tile_network, R.drawable.ic_tile_shield,
-                R.drawable.ic_tile_art, R.drawable.ic_tile_scene
+                R.drawable.ic_tile_art, R.drawable.ic_tile_scene, R.drawable.ic_tile_refresh,
+                R.drawable.ic_tile_private_dns, R.drawable.ic_tile_screenshot_bypass, R.drawable.ic_tile_screenshot,
+                R.drawable.ic_tile_bypass_charge, R.drawable.ic_tile_perf_overlay
         };
         for (int i = 0; i < tileClasses.length; i += 2) {
             final int i1 = i;

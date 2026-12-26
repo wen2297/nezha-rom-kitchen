@@ -55,7 +55,10 @@ public class SpoofManagerActivity extends Activity {
 
     private LinearLayout mListContainer;
     private TextView mStatusTv;
+    private TextView mQuickStatusTv;
+    private Button mPhotosDualBtn;
     private String mQuery = "";
+    private boolean mPhotosPixelXl = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -72,6 +75,38 @@ public class SpoofManagerActivity extends Activity {
         top.setOrientation(LinearLayout.VERTICAL);
         int p = UiKit.dp(this, 14);
         top.setPadding(p, p, p, UiKit.dp(this, 8));
+
+        // Quick-Action Card: Google Photos Dual Mode + Safe Pixel Experience One-Click
+        LinearLayout quickCard = UiKit.makeCard(this);
+        quickCard.addView(UiKit.makeSectionHeader(this, "Google 相簿雙模式與安全版 Pixel 體驗"));
+
+        mQuickStatusTv = new TextView(this);
+        mQuickStatusTv.setText("正在檢查 Google 相簿模擬狀態與 nezha_pixel_experience.xml...");
+        mQuickStatusTv.setTextColor(UiKit.COLOR_CYAN);
+        mQuickStatusTv.setTextSize(11.5f);
+        mQuickStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        quickCard.addView(mQuickStatusTv);
+
+        LinearLayout quickBtnRow = new LinearLayout(this);
+        quickBtnRow.setOrientation(LinearLayout.HORIZONTAL);
+
+        mPhotosDualBtn = UiKit.makePillButton(this, "📸 相簿：切換 Pixel XL", UiKit.COLOR_BLUE, Color.WHITE);
+        mPhotosDualBtn.setTextSize(11.5f);
+        LinearLayout.LayoutParams qb1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        mPhotosDualBtn.setLayoutParams(qb1);
+        mPhotosDualBtn.setOnClickListener(v -> togglePhotosDualModeAsync());
+        quickBtnRow.addView(mPhotosDualBtn);
+
+        Button pixelExpBtn = UiKit.makePillButton(this, "✨ Pixel 體驗一鍵套用", UiKit.COLOR_GREEN, Color.WHITE);
+        pixelExpBtn.setTextSize(11.5f);
+        LinearLayout.LayoutParams qb2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        qb2.leftMargin = UiKit.dp(this, 8);
+        pixelExpBtn.setLayoutParams(qb2);
+        pixelExpBtn.setOnClickListener(v -> applyPixelExperienceOneClickAsync());
+        quickBtnRow.addView(pixelExpBtn);
+
+        quickCard.addView(quickBtnRow);
+        top.addView(quickCard);
 
         EditText searchEt = new EditText(this);
         searchEt.setHint("搜尋第三方 App 名稱或套件名...");
@@ -91,7 +126,7 @@ public class SpoofManagerActivity extends Activity {
         top.addView(searchEt);
 
         mStatusTv = new TextView(this);
-        mStatusTv.setText("載入已安裝 App 與 /data/system/nezha_spoof.json...");
+        mStatusTv.setText("載入已安裝 App 與機型模擬設定...");
         mStatusTv.setTextColor(UiKit.COLOR_CYAN);
         mStatusTv.setTextSize(12f);
         mStatusTv.setPadding(0, UiKit.dp(this, 8), 0, 0);
@@ -115,9 +150,44 @@ public class SpoofManagerActivity extends Activity {
         super.onDestroy();
     }
 
+    private void togglePhotosDualModeAsync() {
+        final boolean target = !mPhotosPixelXl;
+        mExecutor.execute(() -> {
+            IntegrityHelper.OpResult res = SpoofHelper.setAppProfile(
+                    SpoofHelper.PHOTOS_PKG, SpoofHelper.PRESET_PIXEL_XL, target
+            );
+            if (res.ok) {
+                SpoofHelper.forceStopPackage(SpoofHelper.PHOTOS_PKG);
+            }
+            mMainHandler.post(() -> {
+                Toast.makeText(
+                        this,
+                        res.ok
+                                ? (target ? "已切換 Google 相簿為 Pixel XL 無限原始畫質並強停重載" : "已還原 Google 相簿為原廠機型")
+                                : res.message,
+                        Toast.LENGTH_LONG
+                ).show();
+                loadAppsAsync();
+            });
+        });
+    }
+
+    private void applyPixelExperienceOneClickAsync() {
+        mExecutor.execute(() -> {
+            IntegrityHelper.OpResult res = SpoofHelper.applyPixelExperienceOneClick();
+            mMainHandler.post(() -> {
+                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                loadAppsAsync();
+            });
+        });
+    }
+
     private void loadAppsAsync() {
         mExecutor.execute(() -> {
             Map<String, JSONObject> cfg = SpoofHelper.readAllConfiguredApps();
+            final boolean photosXl = SpoofHelper.isGooglePhotosPixelXlEnabled();
+            final boolean aiCoreOn = SpoofHelper.isAiCoreOverrideEnabled();
+            final boolean hasPixelXml = SpoofHelper.hasPixelExperienceSysconfig();
             PackageManager pm = getPackageManager();
             List<ApplicationInfo> installed = pm.getInstalledApplications(PackageManager.GET_META_DATA);
             List<AppRow> rows = new ArrayList<>();
@@ -126,8 +196,9 @@ public class SpoofManagerActivity extends Activity {
                 if (SpoofHelper.isProtected(ai.packageName)) continue;
                 boolean isUser = (ai.flags & ApplicationInfo.FLAG_SYSTEM) == 0;
                 boolean isPhotos = SpoofHelper.PHOTOS_PKG.equals(ai.packageName);
+                boolean isAiCore = SpoofHelper.AICORE_PKG.equals(ai.packageName);
                 boolean isConfigured = cfg.containsKey(ai.packageName);
-                if (!isUser && !isPhotos && !isConfigured) continue;
+                if (!isUser && !isPhotos && !isAiCore && !isConfigured) continue;
                 CharSequence cs = pm.getApplicationLabel(ai);
                 String label = cs != null ? cs.toString() : ai.packageName;
                 rows.add(new AppRow(label, ai.packageName));
@@ -141,6 +212,17 @@ public class SpoofManagerActivity extends Activity {
 
             mMainHandler.post(() -> {
                 mConfigured = cfg;
+                mPhotosPixelXl = photosXl;
+                if (mPhotosDualBtn != null) {
+                    mPhotosDualBtn.setText(photosXl ? "📸 相簿：Pixel XL ✓" : "📸 相簿：原廠機型");
+                }
+                if (mQuickStatusTv != null) {
+                    mQuickStatusTv.setText(
+                            "相簿：" + (photosXl ? "Pixel XL 無限畫質" : "原廠")
+                                    + " · AICore：" + (aiCoreOn ? "Pixel 11 Pro XL" : "原廠")
+                                    + " · sysconfig：" + (hasPixelXml ? "已部署 ✓" : "待刷入")
+                    );
+                }
                 mAllApps.clear();
                 mAllApps.addAll(rows);
                 renderList();

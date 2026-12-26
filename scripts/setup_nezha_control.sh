@@ -259,6 +259,44 @@ cmd_uclamp_tier() {
     return 0
 }
 
+cmd_keybox_install() {
+    local src="$1"
+    local dst="/data/system/nezha_keybox.xml"
+    local bak="/data/system/nezha_keybox.xml.bak"
+    if [ ! -s "${src}" ]; then
+        echo "[nezha_control_helper] Missing source keybox file: ${src}" >&2
+        return 1
+    fi
+    mkdir -p /data/system
+    if [ -s "${dst}" ]; then
+        cp -f "${dst}" "${bak}" 2>/dev/null || true
+    fi
+    cp -f "${src}" "${dst}" || return 1
+    chmod 0644 "${dst}"
+    chown system:system "${dst}" 2>/dev/null || true
+    restorecon "${dst}" 2>/dev/null || true
+    local b64=""
+    b64="$(base64 "${dst}" 2>/dev/null | tr -d '\r\n')"
+    if [ -n "${b64}" ]; then
+        settings put secure nezha_keybox_xml "${b64}" 2>/dev/null || true
+        settings put secure nezha_keybox_mtime "$(date '+%Y-%m-%d %H:%M:%S')" 2>/dev/null || true
+    fi
+    setprop persist.sys.nezha.keybox_enable 1 2>/dev/null || true
+    am force-stop com.google.android.gms.unstable 2>/dev/null || true
+    echo "[OK] keybox installed to ${dst} (0644) and synced to Settings.Secure"
+    return 0
+}
+
+cmd_keybox_remove() {
+    setprop persist.sys.nezha.keybox_enable 0 2>/dev/null || true
+    settings delete secure nezha_keybox_xml 2>/dev/null || true
+    settings delete secure nezha_keybox_mtime 2>/dev/null || true
+    rm -f /data/system/nezha_keybox.xml
+    am force-stop com.google.android.gms.unstable 2>/dev/null || true
+    echo "[OK] keybox removed"
+    return 0
+}
+
 cmd_freeze() {
     local pkg="$1"
     validate_pkg "${pkg}" || return 1
@@ -277,6 +315,7 @@ cmd_status() {
     echo "persist.sys.nezha.bypass_charge=$(getprop persist.sys.nezha.bypass_charge)"
     echo "persist.sys.nezha.net_qdisc=$(getprop persist.sys.nezha.net_qdisc)"
     echo "persist.sys.nezha.active_scene=$(getprop persist.sys.nezha.active_scene)"
+    echo "keybox_exists=$([ -s /data/system/nezha_keybox.xml ] && echo yes || echo no)"
     echo "battery_capacity=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo unknown)"
     echo "battery_status=$(cat /sys/class/power_supply/battery/status 2>/dev/null || echo unknown)"
 }
@@ -293,6 +332,13 @@ case "${1:-}" in
     uclamp-tier)
         [ $# -lt 2 ] && { usage; exit 1; }
         cmd_uclamp_tier "$2"
+        ;;
+    keybox-install)
+        [ $# -lt 2 ] && { usage; exit 1; }
+        cmd_keybox_install "$2"
+        ;;
+    keybox-remove)
+        cmd_keybox_remove
         ;;
     freeze)
         [ $# -lt 2 ] && { usage; exit 1; }
@@ -360,4 +406,18 @@ if [[ -d "${KSU_BOOT_SRC_DIR}" ]]; then
         fi
     done
     echo "[nezha-ctrl] Bundled built-in KSU boot scripts -> ${KSU_BOOT_DST_DIR#${EXTRACTED_DIR}/} (0644)"
+fi
+
+# 6. Deploy safe Pixel Experience sysconfig XML (omits static PIXEL_2017..2027_EXPERIENCE
+#    so Google Photos Pixel XL dynamic hasSystemFeature hook is never disrupted).
+PIXEL_XML_SRC="${REPO_ROOT}/config/nezha_pixel_experience.xml"
+if [[ -f "${PIXEL_XML_SRC}" ]]; then
+    if [[ -d "${EXTRACTED_DIR}/product" ]]; then
+        PIXEL_SYSCONFIG_DIR="${EXTRACTED_DIR}/product/etc/sysconfig"
+    else
+        PIXEL_SYSCONFIG_DIR="${APP_TARGET_BASE}/etc/sysconfig"
+    fi
+    install -d -m 0755 "${PIXEL_SYSCONFIG_DIR}"
+    install -m 0644 "${PIXEL_XML_SRC}" "${PIXEL_SYSCONFIG_DIR}/nezha_pixel_experience.xml"
+    echo "[nezha-ctrl] Installed safe sysconfig -> ${PIXEL_SYSCONFIG_DIR#${EXTRACTED_DIR}/}/nezha_pixel_experience.xml (0644)"
 fi

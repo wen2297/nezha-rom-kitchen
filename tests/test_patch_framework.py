@@ -6342,3 +6342,68 @@ public class TestRotParser {
     assert "ROT_PARSER_OK" in out
 
 
+def test_end_to_end_consistency_audit_invariants(tmp_path: Path):
+    import selinux_merge as sm
+
+    # 1. Safe nezha_pixel_experience.xml exists, excludes static PIXEL_2017..2027_EXPERIENCE, and is deployed + labeled
+    px_xml = REPO_ROOT / "config" / "nezha_pixel_experience.xml"
+    assert px_xml.is_file(), "config/nezha_pixel_experience.xml missing"
+    px_txt = px_xml.read_text(encoding="utf-8")
+    assert "com.google.android.feature.GOOGLE_EXPERIENCE" in px_txt
+    for yr in range(2017, 2028):
+        assert f"PIXEL_{yr}_EXPERIENCE" not in px_txt, f"Safe pixel sysconfig must not statically declare PIXEL_{yr}_EXPERIENCE"
+    assert any("nezha_pixel_experience" in c for c in sm.NEZHA_EXTRA_CONTEXTS)
+
+    setup_txt = (REPO_ROOT / "scripts" / "setup_nezha_control.sh").read_text(encoding="utf-8")
+    assert "nezha_pixel_experience.xml" in setup_txt
+    assert "cmd_keybox_install()" in setup_txt
+    assert "cmd_keybox_remove()" in setup_txt
+
+    # 2. keep_tw.list (and local keep_custom.list) protect SecurityCenter, Joyose, MiSound/Dolby, and AICore
+    keep_tw = {
+        ln.split("#", 1)[0].strip()
+        for ln in (REPO_ROOT / "config" / "keep_tw.list").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    }
+    for req in ("SecurityCenter", "com.miui.securitycenter", "Joyose", "com.xiaomi.joyose", "MiSound", "Dolby", "AICore", "com.google.android.aicore"):
+        assert req in keep_tw, f"keep_tw.list missing {req}"
+
+    keep_custom = REPO_ROOT / "config" / "keep_custom.list"
+    if keep_custom.is_file():
+        kc = {
+            ln.split("#", 1)[0].strip()
+            for ln in keep_custom.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        }
+        for req in ("SecurityCenter", "Joyose", "MiSound", "Dolby", "AICore", "com.google.android.aicore"):
+            assert req in kc, f"keep_custom.list missing {req}"
+
+    # 3. Zero orphan Activities across the whole app & ALL 17 TileServices appear in MainActivity pinning card
+    app_src = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control"
+    all_java = list(app_src.rglob("*.java"))
+    combined_src = {j.stem: j.read_text(encoding="utf-8") for j in all_java}
+
+    for j in all_java:
+        if "extends Activity" in combined_src[j.stem] and j.stem != "MainActivity":
+            referenced = any(f"{j.stem}.class" in txt for name, txt in combined_src.items() if name != j.stem)
+            assert referenced, f"Orphan Activity with no UI entry: {j.stem}"
+
+    main_txt = combined_src["MainActivity"]
+    all_tiles = sorted(j.stem for j in all_java if "extends TileService" in combined_src[j.stem])
+    assert len(all_tiles) == 17, f"Expected 17 TileServices, got {len(all_tiles)}: {all_tiles}"
+    for tile in all_tiles:
+        assert f"{tile}.class" in main_txt, f"TileService missing from MainActivity pinning list: {tile}"
+
+    # 4. SpoofManagerActivity quick-actions & IntegrityManagerActivity AICore/TargetList wiring
+    sm_txt = combined_src["SpoofManagerActivity"]
+    assert "Google 相簿雙模式" in sm_txt
+    assert "Pixel 體驗一鍵套用" in sm_txt
+    assert "applyPixelExperienceOneClick" in sm_txt
+
+    im_txt = combined_src["IntegrityManagerActivity"]
+    assert "TargetListActivity.class" in im_txt
+    assert "AICore" in im_txt
+    assert "setAiCoreOverrideEnabled" in im_txt
+
+
+

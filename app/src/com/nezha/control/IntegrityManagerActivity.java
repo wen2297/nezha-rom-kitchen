@@ -61,6 +61,8 @@ public class IntegrityManagerActivity extends Activity {
     private TextView mKeyboxStatusTv;
     private TextView mConflictTv;
     private TextView mAttestResultTv;
+    private android.widget.Switch mSwAiCoreOverride;
+    private boolean mSyncingUi = false;
     private List<String> mActiveConflicts = new ArrayList<>();
 
     @Override
@@ -103,6 +105,32 @@ public class IntegrityManagerActivity extends Activity {
         removeBtn.setLayoutParams(rmp);
         removeBtn.setOnClickListener(v -> confirmRemoveKeybox());
         kbCard.addView(removeBtn);
+
+        Button targetListBtn = UiKit.makePillButton(this, "管理 Keybox 目標清單 (TargetList)", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        tlp.topMargin = UiKit.dp(this, 8);
+        targetListBtn.setLayoutParams(tlp);
+        targetListBtn.setOnClickListener(v -> startActivity(new Intent(this, TargetListActivity.class)));
+        kbCard.addView(targetListBtn);
+
+        mSwAiCoreOverride = UiTheme.makeSwitchRow(
+                this, kbCard,
+                "AICore 裝置端 AI 體驗覆蓋",
+                "僅針對 com.google.android.aicore 套用 Pixel 11 Pro XL 模擬（不觸碰 GMS 與三綠）",
+                false
+        );
+        mSwAiCoreOverride.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi) return;
+            mExecutor.execute(() -> {
+                IntegrityHelper.OpResult res = SpoofHelper.setAiCoreOverrideEnabled(checked);
+                mMain.post(() -> {
+                    Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
+                    refreshAsync();
+                });
+            });
+        });
 
         root.addView(kbCard);
 
@@ -292,11 +320,17 @@ public class IntegrityManagerActivity extends Activity {
     private void refreshAsync() {
         mExecutor.execute(() -> {
             final boolean kbEnabled = PrivilegedHelper.getPropBool(IntegrityHelper.PROP_KEYBOX_ENABLE, false);
+            final boolean aiCoreOn = SpoofHelper.isAiCoreOverrideEnabled();
             final String kbSummary = inspectKeyboxMetadataSafe();
             final boolean kbWarn = kbSummary.contains("⚠") || kbSummary.contains("已過期") || kbSummary.contains("未放置");
             final List<String> conflicts = detectActiveIntegrityModules();
             mMain.post(() -> {
                 mActiveConflicts = conflicts;
+                mSyncingUi = true;
+                if (mSwAiCoreOverride != null) {
+                    mSwAiCoreOverride.setChecked(aiCoreOn);
+                }
+                mSyncingUi = false;
                 mKeyboxStatusTv.setText(
                         "• 原生開關 (keybox_enable)：" + (kbEnabled ? "啟用中 (1)" : "已關閉 (0)") + "\n"
                                 + kbSummary

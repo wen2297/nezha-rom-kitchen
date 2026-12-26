@@ -20,6 +20,7 @@ public final class SpoofHelper {
 
     public static final String CONFIG_PATH = "/data/system/nezha_spoof.json";
     public static final String PHOTOS_PKG = "com.google.android.apps.photos";
+    public static final String AICORE_PKG = "com.google.android.aicore";
 
     // Hardcoded anti-bootloop & Play Integrity blacklist (mirrored in NezhaPropsUtils.java)
     public static final Set<String> PROTECTED_PACKAGES = Collections.unmodifiableSet(
@@ -310,5 +311,53 @@ public final class SpoofHelper {
     public static boolean forceStopPackage(String pkg) {
         if (isProtected(pkg)) return false;
         return PrivilegedHelper.execRoot("am force-stop " + PrivilegedHelper.shellQuote(pkg)).ok;
+    }
+
+    public static boolean isAiCoreOverrideEnabled() {
+        try {
+            JSONObject apps = readConfigRoot().optJSONObject("apps");
+            if (apps != null) {
+                JSONObject entry = apps.optJSONObject(AICORE_PKG);
+                if (entry != null && entry.optBoolean("enabled", false)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return PrivilegedHelper.getPropBool(NezhaProps.PROP_AICORE_OVERRIDE, false);
+    }
+
+    public static IntegrityHelper.OpResult setAiCoreOverrideEnabled(boolean enabled) {
+        IntegrityHelper.OpResult r = setAppProfile(AICORE_PKG, PRESET_PIXEL_11_PRO_XL, enabled);
+        PrivilegedHelper.setProp(NezhaProps.PROP_AICORE_OVERRIDE, enabled ? "1" : "0");
+        if (r.ok) {
+            forceStopPackage(AICORE_PKG);
+            return new IntegrityHelper.OpResult(
+                    true,
+                    enabled
+                            ? "已啟用 AICore Pixel 11 Pro XL 體驗覆蓋（不觸碰 GMS）"
+                            : "已關閉 AICore 覆蓋，恢復原廠行為"
+            );
+        }
+        return r;
+    }
+
+    public static boolean hasPixelExperienceSysconfig() {
+        SuExecutor.Result r = SuExecutor.execRoot(
+                "[ -f /product/etc/sysconfig/nezha_pixel_experience.xml ] "
+                        + "|| [ -f /system_ext/etc/sysconfig/nezha_pixel_experience.xml ]"
+        );
+        return r.ok;
+    }
+
+    public static IntegrityHelper.OpResult applyPixelExperienceOneClick() {
+        IntegrityHelper.OpResult r1 = setAppProfile(PHOTOS_PKG, PRESET_PIXEL_XL, true);
+        if (!r1.ok) return r1;
+        IntegrityHelper.OpResult r2 = setAiCoreOverrideEnabled(true);
+        forceStopPackage(PHOTOS_PKG);
+        if (!r2.ok) {
+            return new IntegrityHelper.OpResult(true, "已套用 Google 相簿 Pixel XL 無限備份（AICore 設定略過）");
+        }
+        return new IntegrityHelper.OpResult(true, "已一鍵套用安全版 Pixel 體驗（Google 相簿 Pixel XL + AICore Pixel 11 Pro XL，零 GMS 衝突）");
     }
 }
