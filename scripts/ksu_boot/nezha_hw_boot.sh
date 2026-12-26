@@ -66,8 +66,14 @@ fi
 NET_MODE="$(getprop persist.sys.nezha.net_cc_mode 2>/dev/null || true)"
 [ -z "${NET_MODE}" ] && NET_MODE="bbr3"
 
+GAMING_NET="$(getprop persist.sys.nezha.gaming_net 2>/dev/null || true)"
+[ -z "${GAMING_NET}" ] && GAMING_NET="1"
+
 NET_QDISC="$(getprop persist.sys.nezha.net_qdisc 2>/dev/null || true)"
 [ -z "${NET_QDISC}" ] && NET_QDISC="cake"
+if [ "${GAMING_NET}" = "0" ]; then
+    NET_QDISC="fq"
+fi
 case "${NET_QDISC}" in
     cake|fq) ;;
     *) NET_QDISC="cake" ;;
@@ -95,7 +101,13 @@ fi
 QDISC_APPLIED="${NET_QDISC}"
 DEFAULT_IFACE="$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
 if [ -n "${DEFAULT_IFACE}" ] && command -v tc >/dev/null 2>&1; then
-    if [ "${NET_QDISC}" = "cake" ]; then
+    if [ "${GAMING_NET}" = "0" ]; then
+        if tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
+            QDISC_APPLIED="fq_codel"
+        else
+            QDISC_APPLIED="${QDISC_TARGET}"
+        fi
+    elif [ "${NET_QDISC}" = "cake" ]; then
         if tc qdisc replace dev "${DEFAULT_IFACE}" root cake besteffort nat 2>/dev/null; then
             QDISC_APPLIED="cake"
         elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq 2>/dev/null; then

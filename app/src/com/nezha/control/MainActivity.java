@@ -582,6 +582,55 @@ public class MainActivity extends Activity {
         });
         page.addView(smoothCard);
 
+        // 5. Quick Settings Tiles One-Tap Pinning Card (all 10 core tiles)
+        LinearLayout tilesCard = UiTheme.makeCard(this);
+        tilesCard.addView(UiTheme.makeSectionHeader(this, "🧩 控制中心快捷磁磚（一鍵釘選）"));
+        TextView tilesDesc = new TextView(this);
+        tilesDesc.setText("點擊任一項目即可透過系統原生對話框釘選至下拉控制中心（零常駐背景耗電）。");
+        tilesDesc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        tilesDesc.setTextSize(11.5f);
+        tilesDesc.setPadding(0, 0, 0, UiTheme.dp(this, 4));
+        tilesCard.addView(tilesDesc);
+
+        final Class<?>[] tileClasses = {
+                com.nezha.control.tiles.PhotosDualModeTileService.class,
+                com.nezha.control.tiles.FastAutoBrightnessTileService.class,
+                com.nezha.control.tiles.SmoothGamingTileService.class,
+                com.nezha.control.tiles.SpeakerProfileTileService.class,
+                com.nezha.control.tiles.RefreshRateTileService.class,
+                com.nezha.control.tiles.SmartPowerTileService.class,
+                com.nezha.control.tiles.FaceStrongTileService.class,
+                com.nezha.control.tiles.NetworkGamingTileService.class,
+                com.nezha.control.tiles.IntegrityTileService.class,
+                com.nezha.control.tiles.ArtOptTileService.class
+        };
+        final String[] tileLabels = {
+                "相簿雙模式", "快速自動亮度", "絲滑遊戲調度", "喇叭音效", "高刷新率解鎖",
+                "後台溫和保活", "人臉強認證", "4G 遊戲網路", "Keybox 三綠", "ART 效能整理"
+        };
+        final int[] tileIcons = {
+                R.drawable.ic_tile_photos, R.drawable.ic_tile_brightness, R.drawable.ic_tile_perf_overlay,
+                R.drawable.ic_tile_speaker, R.drawable.ic_tile_refresh, R.drawable.ic_tile_shield,
+                R.drawable.ic_tile_shield, R.drawable.ic_tile_network, R.drawable.ic_tile_shield,
+                R.drawable.ic_tile_art
+        };
+        for (int i = 0; i < tileClasses.length; i += 2) {
+            final int i1 = i;
+            Button left = UiTheme.makePillButton(this, "+ " + tileLabels[i1], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+            left.setTextSize(11.5f);
+            left.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
+                    this, tileClasses[i1], tileLabels[i1], tileIcons[i1]
+            ));
+            final int i2 = i + 1;
+            Button right = UiTheme.makePillButton(this, "+ " + tileLabels[i2], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+            right.setTextSize(11.5f);
+            right.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
+                    this, tileClasses[i2], tileLabels[i2], tileIcons[i2]
+            ));
+            tilesCard.addView(makeTwoColRow(left, right));
+        }
+        page.addView(tilesCard);
+
         return page;
     }
 

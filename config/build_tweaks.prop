@@ -34,6 +34,7 @@ persist.sys.nezha.relax_bg_kill=1
 persist.sys.nezha.face_strong=0
 # 網路佇列排程預設（可切換 cake / fq）
 persist.sys.nezha.net_qdisc=cake
+persist.sys.nezha.gaming_net=1
 
 # --- HyperOS 顯示微調 ---
 ro.surface_flinger.use_content_detection_for_refresh_rate=true

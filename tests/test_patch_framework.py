@@ -519,7 +519,7 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "BypassChargeTileService" not in manifest_txt
     assert "ScreenshotBypassTileService" in manifest_txt
     assert "SceneSwitchReceiver" in manifest_txt
-    assert manifest_txt.count("<service") == 8, "Expected 2 existing FGS + 6 QS TileServices (zero duplicate bypass tile)"
+    assert manifest_txt.count("<service") == 18, "Expected 2 existing FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
@@ -2448,7 +2448,7 @@ def test_manifest_covers_all_activities_and_intent_targets():
     assert "TileBypassChargeService" in service_classes
     assert "BypassChargeTileService" not in service_classes
     assert "ScreenshotBypassTileService" in service_classes
-    assert len(service_classes) == 8, f"Expected 8 services (2 FGS + 6 QS TileServices, zero duplicate bypass tile), got: {service_classes}"
+    assert len(service_classes) == 18, f"Expected 18 services (2 FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices), got: {service_classes}"
 
     # 2. Every Intent(..., XxxActivity.class | XxxService.class) target referenced anywhere in app/src must be declared
     referenced_targets = set(activity_classes) | set(service_classes)
@@ -2458,7 +2458,12 @@ def test_manifest_covers_all_activities_and_intent_targets():
             referenced_targets.add(m.group(1))
 
     for comp in sorted(referenced_targets):
-        assert f'android:name=".{comp}"' in manifest_txt or f'android:name="com.nezha.control.{comp}"' in manifest_txt, (
+        assert (
+            f'android:name=".{comp}"' in manifest_txt
+            or f'android:name="com.nezha.control.{comp}"' in manifest_txt
+            or f'android:name=".tiles.{comp}"' in manifest_txt
+            or f'android:name="com.nezha.control.tiles.{comp}"' in manifest_txt
+        ), (
             f"Component '{comp}' missing from app/AndroidManifest.xml!"
         )
 
@@ -2480,7 +2485,13 @@ def test_manifest_covers_all_activities_and_intent_targets():
             text=True,
         )
         for comp in sorted(referenced_targets):
-            assert f'"{comp}"' in xmltree or f'".{comp}"' in xmltree or f'"com.nezha.control.{comp}"' in xmltree, (
+            assert (
+                f'"{comp}"' in xmltree
+                or f'".{comp}"' in xmltree
+                or f'"com.nezha.control.{comp}"' in xmltree
+                or f'".tiles.{comp}"' in xmltree
+                or f'"com.nezha.control.tiles.{comp}"' in xmltree
+            ), (
                 f"Component '{comp}' missing inside compiled NezhaControl.apk AndroidManifest.xml!"
             )
 
@@ -4324,7 +4335,7 @@ def test_v270_locale_vulkan_static_safety_checks():
     assert "angle_gl_driver_all_angle=1" not in prop_txt
 
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert len(re.findall(r"<service\b", manifest_txt)) == 8
+    assert len(re.findall(r"<service\b", manifest_txt)) == 18
     assert "CHANGE_CONFIGURATION" not in manifest_txt
 
     cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
@@ -4720,7 +4731,7 @@ def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
     assert "BypassChargeTileService" not in manifest_txt
     assert "PrivateDnsTileService" in manifest_txt
     assert "TileBypassChargeService" in manifest_txt
-    assert len(re.findall(r"<service\b", manifest_txt)) == 8
+    assert len(re.findall(r"<service\b", manifest_txt)) == 18
     assert len(re.findall(r"<activity\b", manifest_txt)) == 11
 
     # Verify 6 transparent-background pure-white 24dp vector tile icons exist and are bound
@@ -5825,6 +5836,81 @@ def test_speaker_audio_and_keep_lists_protection():
     assert "persist.sys.nezha.speaker_profile" in hw_boot
     assert 'if [ "${SPK_PROFILE}" != "stock" ]' in hw_boot
     assert "mixer_paths" not in hw_boot.replace("never touches mixer_paths/ACDB", "")
+
+
+def test_ten_core_qs_tiles_manifest_pending_intent_and_props():
+    import re
+
+    tiles_dir = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "tiles"
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+
+    expected_tiles = {
+        "PhotosDualModeTileService": ("相簿雙模式", "true", "ic_tile_photos"),
+        "FastAutoBrightnessTileService": ("快速自動亮度", "true", "ic_tile_brightness"),
+        "SmoothGamingTileService": ("絲滑遊戲調度", "true", "ic_tile_perf_overlay"),
+        "SpeakerProfileTileService": ("喇叭音效", "true", "ic_tile_speaker"),
+        "RefreshRateTileService": ("高刷新率解鎖", "true", "ic_tile_refresh"),
+        "SmartPowerTileService": ("後台溫和保活", "true", "ic_tile_shield"),
+        "FaceStrongTileService": ("人臉強認證", "true", "ic_tile_shield"),
+        "NetworkGamingTileService": ("4G 遊戲網路", "true", "ic_tile_network"),
+        "IntegrityTileService": ("Keybox 三綠", "false", "ic_tile_shield"),
+        "ArtOptTileService": ("ART 效能整理", "false", "ic_tile_art"),
+    }
+
+    for cls_name, (label, toggleable, icon_name) in expected_tiles.items():
+        java_path = tiles_dir / f"{cls_name}.java"
+        assert java_path.is_file(), f"Missing tile source: {java_path}"
+        m = re.search(rf'<service[^>]*android:name="\.tiles\.{cls_name}".*?</service>', manifest_txt, re.DOTALL)
+        assert m is not None, f"Manifest missing .tiles.{cls_name}"
+        block = m.group(0)
+        assert 'android:exported="true"' in block
+        assert 'android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"' in block
+        assert "android.service.quicksettings.action.QS_TILE" in block
+        assert f'android:label="{label}"' in block
+        assert f'android:icon="@drawable/{icon_name}"' in block
+        assert re.search(r'ACTIVE_TILE"\s+android:value="false"', block), f"{cls_name} ACTIVE_TILE must be false"
+        assert re.search(rf'TOGGLEABLE_TILE"\s+android:value="{toggleable}"', block), f"{cls_name} TOGGLEABLE_TILE must be {toggleable}"
+
+        icon_path = REPO_ROOT / "app" / "res" / "drawable" / f"{icon_name}.xml"
+        assert icon_path.is_file(), f"Missing tile icon drawable: {icon_path}"
+        icon_txt = icon_path.read_text(encoding="utf-8")
+        assert "<vector" in icon_txt and "#FFFFFFFF" in icon_txt
+
+    # Entry tiles MUST use PendingIntent overload of startActivityAndCollapse (never deprecated Intent overload)
+    helper_txt = (tiles_dir / "TileHelper.java").read_text(encoding="utf-8")
+    assert "PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT" in helper_txt
+    assert "Intent.FLAG_ACTIVITY_NEW_TASK" in helper_txt
+    assert "svc.startActivityAndCollapse(pi)" in helper_txt
+    assert "startActivityAndCollapse(intent)" not in helper_txt
+    assert "StatusBarManager" in helper_txt and "requestAddTileService" in helper_txt
+
+    for entry_cls in ("IntegrityTileService", "ArtOptTileService"):
+        etxt = (tiles_dir / f"{entry_cls}.java").read_text(encoding="utf-8")
+        assert "TileHelper.launchActivityFromTile(" in etxt
+        assert "startActivityAndCollapse(intent)" not in etxt
+
+    # Verify exact real property keys reused across tiles, NezhaProps, build_tweaks.prop, and nezha_hw_boot.sh
+    assert "PROP_UNLOCK_FPS_THROTTLE" in (tiles_dir / "RefreshRateTileService.java").read_text(encoding="utf-8")
+    assert "PROP_RELAX_BG_KILL" in (tiles_dir / "SmartPowerTileService.java").read_text(encoding="utf-8")
+    assert "PROP_FACE_STRONG" in (tiles_dir / "FaceStrongTileService.java").read_text(encoding="utf-8")
+    assert "PROP_GAMING_NET" in (tiles_dir / "NetworkGamingTileService.java").read_text(encoding="utf-8")
+    assert "PROP_KEYBOX_ENABLE" in (tiles_dir / "IntegrityTileService.java").read_text(encoding="utf-8")
+    assert "PROP_FAST_AUTO_BRIGHTNESS" in (tiles_dir / "FastAutoBrightnessTileService.java").read_text(encoding="utf-8")
+    assert "PROP_UCLAMP_SMOOTH" in (tiles_dir / "SmoothGamingTileService.java").read_text(encoding="utf-8")
+    assert "SpeakerAudioHelper.applyProfile" in (tiles_dir / "SpeakerProfileTileService.java").read_text(encoding="utf-8")
+
+    props_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    assert "persist.sys.nezha.gaming_net=1" in props_txt
+    hw_boot = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_hw_boot.sh").read_text(encoding="utf-8")
+    assert "persist.sys.nezha.gaming_net" in hw_boot
+
+    # MainActivity pinning card covers all 10 tiles
+    main_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "控制中心快捷磁磚" in main_txt
+    for cls_name, (label, _, _) in expected_tiles.items():
+        assert cls_name in main_txt, f"MainActivity pinning card missing {cls_name}"
+        assert f'"{label}"' in main_txt, f"MainActivity pinning card missing label {label}"
+
 
 
 
