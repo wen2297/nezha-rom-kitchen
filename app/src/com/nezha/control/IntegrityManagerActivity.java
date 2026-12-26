@@ -2,7 +2,9 @@ package com.nezha.control;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Intent;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -49,6 +51,7 @@ public class IntegrityManagerActivity extends Activity {
 
     private TextView mKeyboxStatusTv;
     private TextView mConflictTv;
+    private TextView mAttestResultTv;
     private List<String> mActiveConflicts = new ArrayList<>();
 
     @Override
@@ -117,6 +120,45 @@ public class IntegrityManagerActivity extends Activity {
         refreshBtn.setOnClickListener(v -> refreshAsync());
         modeCard.addView(refreshBtn);
         root.addView(modeCard);
+
+        // Card 4: Local Keybox Attestation Chain Self-Test + One-Click External Play Integrity Checks
+        LinearLayout testCard = UiKit.makeCard(this);
+        testCard.addView(UiKit.makeSectionHeader(this, "本機憑證鏈實測與一鍵三綠檢查"));
+
+        mAttestResultTv = new TextView(this);
+        mAttestResultTv.setText("點擊下方按鈕於本機產生暫時 EC 金鑰驗證 Keybox 憑證鏈（測完即自動刪除金鑰）。");
+        mAttestResultTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mAttestResultTv.setTextSize(12f);
+        mAttestResultTv.setLineSpacing(UiKit.dp(this, 3), 1f);
+        mAttestResultTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        testCard.addView(mAttestResultTv);
+
+        Button selfTestBtn = UiKit.makePillButton(this, "執行本機 Keybox 憑證鏈實測", UiKit.COLOR_GREEN, Color.WHITE);
+        selfTestBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        selfTestBtn.setOnClickListener(v -> runAttestationSelfTestAsync());
+        testCard.addView(selfTestBtn);
+
+        Button extCheckBtn = UiKit.makePillButton(this, "開啟 Play Integrity 檢查 (SPIC / YASNAC)", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_CYAN);
+        LinearLayout.LayoutParams ep = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        ep.topMargin = UiKit.dp(this, 8);
+        extCheckBtn.setLayoutParams(ep);
+        extCheckBtn.setOnClickListener(v -> openExternalIntegrityChecker());
+        testCard.addView(extCheckBtn);
+
+        Button playStoreBtn = UiKit.makePillButton(this, "開啟 Play 商店（設定 → 開發者選項檢查）", UiKit.COLOR_BG_ELEVATED, UiKit.COLOR_TEXT_PRIMARY);
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        pp.topMargin = UiKit.dp(this, 8);
+        playStoreBtn.setLayoutParams(pp);
+        playStoreBtn.setOnClickListener(v -> openPlayStore());
+        testCard.addView(playStoreBtn);
+
+        root.addView(testCard);
 
         sv.addView(root);
         setContentView(sv);
@@ -271,5 +313,64 @@ public class IntegrityManagerActivity extends Activity {
                 refreshAsync();
             });
         });
+    }
+
+    private void runAttestationSelfTestAsync() {
+        mAttestResultTv.setText("正在產生暫時 EC 金鑰並向 AndroidKeyStore 請求憑證鏈...");
+        mAttestResultTv.setTextColor(UiKit.COLOR_CYAN);
+        mExecutor.execute(() -> {
+            IntegrityHelper.AttestationSelfTestResult r = IntegrityHelper.runLocalAttestationSelfTest();
+            mMain.post(() -> {
+                mAttestResultTv.setText(r.report);
+                mAttestResultTv.setTextColor(r.intercepted ? UiKit.COLOR_GREEN : UiKit.COLOR_AMBER);
+            });
+        });
+    }
+
+    private void openExternalIntegrityChecker() {
+        String[] pkgs = {
+                "gr.nikolasspyr.integritycheck",
+                "com.henrikherzig.playintegritychecker"
+        };
+        for (String pkg : pkgs) {
+            try {
+                Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            startActivity(new Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse("market://details?id=gr.nikolasspyr.integritycheck")
+            ));
+        } catch (Throwable t) {
+            try {
+                startActivity(new Intent(
+                        Intent.ACTION_VIEW,
+                        Uri.parse("https://play.google.com/store/apps/details?id=gr.nikolasspyr.integritycheck")
+                ));
+            } catch (Throwable ignored) {
+                Toast.makeText(this, "找不到 Play 商店或瀏覽器可開啟檢查工具頁面", Toast.LENGTH_SHORT).show();
+            }
+        }
+    }
+
+    private void openPlayStore() {
+        try {
+            Intent launch = getPackageManager().getLaunchIntentForPackage("com.android.vending");
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(launch);
+                return;
+            }
+            Toast.makeText(this, "未找到 Play 商店 (com.android.vending)", Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            Toast.makeText(this, "開啟 Play 商店失敗：" + t.getMessage(), Toast.LENGTH_SHORT).show();
+        }
     }
 }

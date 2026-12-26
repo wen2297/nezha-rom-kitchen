@@ -1,5 +1,7 @@
 package com.nezha.control;
 
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
 import android.util.Base64;
 
 import org.w3c.dom.Document;
@@ -13,9 +15,15 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
+import java.security.KeyPairGenerator;
+import java.security.KeyStore;
+import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
 import java.security.spec.PKCS8EncodedKeySpec;
+import java.text.SimpleDateFormat;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -44,6 +52,8 @@ public final class IntegrityHelper {
     public static final String KEYBOX_BAK_PATH = "/data/system/nezha_keybox.xml.bak";
     public static final String TARGETS_PATH = "/data/system/nezha_keybox_targets.txt";
     public static final String PIF_PATH = "/data/system/nezha_pif.json";
+    public static final String TEST_ATTEST_ALIAS = "nezha_attest_self_test";
+    public static final String OID_ANDROID_ATTESTATION = "1.3.6.1.4.1.11129.2.1.17";
 
     public static final List<String> DEFAULT_TARGETS = Arrays.asList(
             "com.google.android.gms",
@@ -435,5 +445,134 @@ public final class IntegrityHelper {
             return new OpResult(false, "清理快取失敗（請確認已授權 Root）：" + res.stderr);
         }
         return new OpResult(true, "已強制停止並清理 GMS / Play 商店 / Google 錢包快取");
+    }
+
+    public static final class AttestationSelfTestResult {
+        public final boolean ok;
+        public final boolean intercepted;
+        public final int chainLength;
+        public final boolean hasAttestationOid;
+        public final boolean validPeriod;
+        public final String report;
+
+        public AttestationSelfTestResult(
+                boolean ok,
+                boolean intercepted,
+                int chainLength,
+                boolean hasAttestationOid,
+                boolean validPeriod,
+                String report
+        ) {
+            this.ok = ok;
+            this.intercepted = intercepted;
+            this.chainLength = chainLength;
+            this.hasAttestationOid = hasAttestationOid;
+            this.validPeriod = validPeriod;
+            this.report = report;
+        }
+    }
+
+    /**
+     * Generate a temporary EC key in AndroidKeyStore with attestation challenge "nezha_check",
+     * inspect the returned certificate chain, and ALWAYS delete the temporary key in finally.
+     * Never prints or logs any private key material.
+     */
+    public static AttestationSelfTestResult runLocalAttestationSelfTest() {
+        KeyStore ks = null;
+        try {
+            ks = KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            try {
+                if (ks.containsAlias(TEST_ATTEST_ALIAS)) {
+                    ks.deleteEntry(TEST_ATTEST_ALIAS);
+                }
+            } catch (Throwable ignored) {
+            }
+
+            KeyPairGenerator kpg = KeyPairGenerator.getInstance(
+                    KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore"
+            );
+            KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
+                    TEST_ATTEST_ALIAS,
+                    KeyProperties.PURPOSE_SIGN
+            )
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setAttestationChallenge("nezha_check".getBytes(StandardCharsets.UTF_8))
+                    .build();
+            kpg.initialize(spec);
+            kpg.generateKeyPair();
+
+            Certificate[] chain = ks.getCertificateChain(TEST_ATTEST_ALIAS);
+            if (chain == null || chain.length == 0 || !(chain[0] instanceof X509Certificate)) {
+                return new AttestationSelfTestResult(
+                        false, false, 0, false, false,
+                        "⚠ 異常／未攔截：AndroidKeyStore 未回傳有效 X.509 憑證鏈。"
+                );
+            }
+
+            X509Certificate leaf = (X509Certificate) chain[0];
+            X509Certificate root = (chain[chain.length - 1] instanceof X509Certificate)
+                    ? (X509Certificate) chain[chain.length - 1]
+                    : leaf;
+
+            byte[] attestExt = leaf.getExtensionValue(OID_ANDROID_ATTESTATION);
+            boolean hasOid = attestExt != null && attestExt.length > 0;
+
+            boolean validPeriod = true;
+            String validityNote = "有效";
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            try {
+                leaf.checkValidity();
+                root.checkValidity();
+            } catch (Throwable vErr) {
+                validPeriod = false;
+                validityNote = "過期或尚未生效 (" + vErr.getClass().getSimpleName() + ")";
+            }
+
+            String leafSubj = leaf.getSubjectX500Principal().getName();
+            String leafIss = leaf.getIssuerX500Principal().getName();
+            String rootSubj = root.getSubjectX500Principal().getName();
+            String rootIss = root.getIssuerX500Principal().getName();
+            String leafExp = leaf.getNotAfter() != null ? sdf.format(leaf.getNotAfter()) : "未知";
+            String rootExp = root.getNotAfter() != null ? sdf.format(root.getNotAfter()) : "未知";
+
+            boolean chainLenOk = chain.length >= 3;
+            boolean kbEnabled = "1".equals(PrivilegedHelper.getProp(PROP_KEYBOX_ENABLE, "0"));
+            boolean looksIntercepted = kbEnabled && chainLenOk && hasOid && validPeriod && !leafSubj.equals(leafIss);
+
+            String statusLine = looksIntercepted
+                    ? "✓ 本機 Keybox 攔截生效（可進一步測三綠）"
+                    : "⚠ 異常／未攔截（"
+                    + (!kbEnabled ? "keybox_enable=0" : !chainLenOk ? "鏈長不足 " + chain.length : !hasOid ? "缺少 OID" : !validPeriod ? "憑證逾期" : "疑為自簽原廠鏈")
+                    + "）";
+
+            String report = statusLine
+                    + "\n• 憑證鏈長度：" + chain.length + (chainLenOk ? "（正常 >= 3）" : "（異常，正常應 >= 3）")
+                    + "\n• Attestation OID (" + OID_ANDROID_ATTESTATION + ")：" + (hasOid ? "存在 ✓" : "缺少 ⚠")
+                    + "\n• 有效期限：" + validityNote + "（葉 " + leafExp + " / 根 " + rootExp + "）"
+                    + "\n• 葉 Subject：" + leafSubj
+                    + "\n• 葉 Issuer：" + leafIss
+                    + "\n• 根 Subject：" + rootSubj
+                    + "\n• 根 Issuer：" + rootIss
+                    + "\n• 暫時金鑰：" + TEST_ATTEST_ALIAS + "（已自動刪除）";
+
+            return new AttestationSelfTestResult(
+                    true, looksIntercepted, chain.length, hasOid, validPeriod, report
+            );
+        } catch (Throwable t) {
+            return new AttestationSelfTestResult(
+                    false, false, 0, false, false,
+                    "⚠ 異常／未攔截：" + t.getClass().getSimpleName()
+                            + (t.getMessage() != null ? " — " + t.getMessage() : "")
+                            + "\n• 暫時金鑰：" + TEST_ATTEST_ALIAS + "（已嘗試清理）"
+            );
+        } finally {
+            if (ks != null) {
+                try {
+                    ks.deleteEntry(TEST_ATTEST_ALIAS);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 }

@@ -238,7 +238,17 @@ public class SpoofManagerActivity extends Activity {
                 .setTitle("選擇模擬機型：" + app.label)
                 .setItems(labels, (d, which) -> {
                     if (which < SpoofHelper.ALL_PRESETS.length) {
-                        applyProfileAsync(app, SpoofHelper.ALL_PRESETS[which], true);
+                        SpoofHelper.DeviceProfile chosen = SpoofHelper.ALL_PRESETS[which];
+                        if (SpoofHelper.PRESET_IPHONE_17_PRO_MAX.presetId.equals(chosen.presetId)) {
+                            new AlertDialog.Builder(this)
+                                    .setTitle("iPhone 機型字串提示")
+                                    .setMessage("僅偽裝機型字串（如社群顯示），不會轉為 iOS；遊戲高幀率請改選 Android 旗艦。")
+                                    .setPositiveButton("確定套用", (d2, w2) -> applyProfileAsync(app, chosen, true))
+                                    .setNegativeButton("取消", null)
+                                    .show();
+                        } else {
+                            applyProfileAsync(app, chosen, true);
+                        }
                     } else {
                         showCustomProfileDialog(app, existing);
                     }

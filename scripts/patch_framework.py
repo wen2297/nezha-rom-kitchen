@@ -288,6 +288,18 @@ HOOK_RULES: Tuple[HookRule, ...] = (
         ),
         description="Relax SmartPower idle/memory background process killing without touching LMKD or manual clear (persist.sys.nezha.relax_bg_kill)",
     ),
+    HookRule(
+        rule_id="miui.fast_auto_brightness",
+        target_class="Lcom/android/server/display/AutomaticBrightnessControllerImpl;",
+        candidate_jars=("miui-services",),
+        method_pattern=r"^shouldUseFastRate$",
+        return_type="Z",
+        relocatable_on_overflow=True,
+        fallback_policy="skip_jar_on_overflow",
+        skip_flag="skip_perf_patches",
+        dex_markers=(b"Lcom/android/server/display/AutomaticBrightnessControllerImpl;",),
+        description="Fast auto-brightness response while preserving dropAmbientLuxIfNeeded pocket rejection (persist.sys.nezha.fast_auto_brightness)",
+    ),
 )
 
 
@@ -1758,6 +1770,55 @@ def patch_process_killer_idler_smali(smali_text: str) -> Tuple[str, List[str], L
     return _patch_smali_methods(smali_text, transform), applied, skipped
 
 
+def patch_auto_brightness_fast_rate_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Rule #18: Patch com/android/server/display/AutomaticBrightnessControllerImpl.shouldUseFastRate(FFI)Z
+    to return true when NezhaHooks.shouldUseFastAutoBrightness() is true.
+    Preserves p0..p3 and uses local v0 via _ensure_min_locals.
+    NEVER touches dropAmbientLuxIfNeeded() so pocket rejection remains intact.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaHooks.fastAutoBrightness"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+        if (
+            m.group("name") != "shouldUseFastRate"
+            or m.group("params") != "FFI"
+            or m.group("ret") != "Z"
+        ):
+            return method_lines
+
+        sig = "shouldUseFastRate(FFI)Z"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), "FFI", 1)
+        inj_idx += delta
+        snippet = [
+            f"    {marker}",
+            f"    invoke-static {{}}, {HOOK_CLASS}->shouldUseFastAutoBrightness()Z",
+            "    move-result v0",
+            "    if-eqz v0, :nezha_fast_ab_orig",
+            "    const/4 v0, 0x1",
+            "    return v0",
+            "    :nezha_fast_ab_orig",
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
 def _dex_may_contain_targets(
     dex_bytes: bytes,
     target_kind: str,
@@ -1922,13 +1983,14 @@ def _apply_smali_dir_patches(
                 jar_label=effective_label,
             )
 
-        # 4. Rule #16 (refresh-rate unthrottle) & Rule #17 (SmartPower relax bg kill)
+        # 4. Rule #16 (refresh-rate unthrottle), Rule #17 (SmartPower relax bg kill), Rule #18 (fast auto-brightness)
         if not skip_perf_patches:
             for rr_rel, rr_fn in (
                 ("com/miui/server/mirim/policy/RefreshRatePolicy.smali", patch_miui_refresh_rate_policy_smali),
                 ("com/android/server/wm/MiuiRefreshRatePolicy.smali", patch_miui_wm_refresh_rate_policy_smali),
                 ("com/android/server/am/MemoryStandardProcessControl.smali", patch_memory_standard_process_control_smali),
                 ("com/android/server/am/ProcessKillerIdler.smali", patch_process_killer_idler_smali),
+                ("com/android/server/display/AutomaticBrightnessControllerImpl.smali", patch_auto_brightness_fast_rate_smali),
             ):
                 rr_path = smali_dir / rr_rel
                 if rr_path.is_file():

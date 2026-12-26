@@ -24,3 +24,10 @@ com.xiaomi.entitlement.o2
 # HARD shared lib continuity_sdk_app required by com.android.phone
 com.xiaomi.continuity.sdkapp
 com.xiaomi.ugd
+
+# --- 音效核心保護（杜比全景聲／小米音效）---
+MiSound
+Dolby
+daxService
+com.miui.misound
+com.dolby.daxservice

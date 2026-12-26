@@ -116,11 +116,59 @@ public final class SpoofHelper {
             "asus/WW_AI2501/AI2501:15/AQ3A.240812.002/35.1810.1810.120:user/release-keys"
     );
 
+    public static final DeviceProfile PRESET_PIXEL_11_PRO_XL = new DeviceProfile(
+            "pixel_11_pro_xl",
+            "Pixel 11 Pro XL (Android 17 旗艦)",
+            "google",
+            "Google",
+            "kodiak",
+            "kodiak",
+            "Pixel 11 Pro XL",
+            "google/kodiak/kodiak:17/CD1A.260905.001.B1/16238327:user/release-keys"
+    );
+
+    public static final DeviceProfile PRESET_IPHONE_17_PRO_MAX = new DeviceProfile(
+            "iphone_17_pro_max",
+            "iPhone 17 Pro Max (僅字串/社群尾巴)",
+            "Apple",
+            "Apple",
+            "iPhone18,2",
+            "iPhone18,2",
+            "iPhone 17 Pro Max",
+            "Apple/iPhone18,2/iPhone18,2:18/22A3354/22A3354:user/release-keys"
+    );
+
+    public static final DeviceProfile PRESET_REDMAGIC_10_PRO = new DeviceProfile(
+            "redmagic_10_pro",
+            "紅魔 10 Pro (手遊 120/144fps)",
+            "nubia",
+            "nubia",
+            "NX789J",
+            "NX789J",
+            "NX789J",
+            "nubia/NX789J/NX789J:15/AQ3A.240812.002/20250115.182000:user/release-keys"
+    );
+
+    public static final DeviceProfile PRESET_ONEPLUS_13 = new DeviceProfile(
+            "oneplus_13",
+            "OnePlus 13 (競技遊戲高幀率)",
+            "OnePlus",
+            "OnePlus",
+            "OP5CF9L1",
+            "CPH2653",
+            "CPH2653",
+            "OnePlus/CPH2653/OP5CF9L1:15/AP3A.240617.008/U.1bc2e1a_1:user/release-keys"
+    );
+
     public static final DeviceProfile[] ALL_PRESETS = {
             PRESET_PIXEL_XL,
             PRESET_PIXEL_9_PRO,
             PRESET_S25_ULTRA,
-            PRESET_ROG_9
+            PRESET_ROG_9,
+            PRESET_PIXEL_11_PRO_XL,
+            PRESET_IPHONE_17_PRO_MAX,
+            PRESET_REDMAGIC_10_PRO,
+            PRESET_ONEPLUS_13
     };
 
     private SpoofHelper() {

@@ -5629,4 +5629,203 @@ public class TestKeyboxFix {
     assert "KEYBOX_FIX_OK" in out
 
 
+def test_spoof_8_presets_and_iphone_notice():
+    sh_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SpoofHelper.java").read_text(encoding="utf-8")
+    expected_presets = (
+        ("pixel_xl", "marlin", "Pixel XL"),
+        ("pixel_9_pro", "caiman", "Pixel 9 Pro"),
+        ("s25_ultra", "pa3q", "SM-S938B"),
+        ("rog_9", "AI2501", "ASUS_AI2501"),
+        ("pixel_11_pro_xl", "kodiak", "Pixel 11 Pro XL"),
+        ("iphone_17_pro_max", "iPhone18,2", "iPhone 17 Pro Max"),
+        ("redmagic_10_pro", "NX789J", "NX789J"),
+        ("oneplus_13", "OP5CF9L1", "CPH2653"),
+    )
+    for pid, dev, model in expected_presets:
+        assert f'"{pid}"' in sh_txt, f"Missing preset id: {pid}"
+        assert f'"{dev}"' in sh_txt, f"Missing device: {dev}"
+        assert f'"{model}"' in sh_txt, f"Missing model: {model}"
+
+    assert "google/kodiak/kodiak:17/CD1A.260905.001.B1/16238327:user/release-keys" in sh_txt
+    assert "Apple/iPhone18,2/iPhone18,2:18/22A3354/22A3354:user/release-keys" in sh_txt
+    assert "nubia/NX789J/NX789J:15/AQ3A.240812.002/20250115.182000:user/release-keys" in sh_txt
+    assert "OnePlus/CPH2653/OP5CF9L1:15/AP3A.240617.008/U.1bc2e1a_1:user/release-keys" in sh_txt
+
+    # Confirm ALL_PRESETS lists exactly 8 constants
+    all_block = sh_txt.split("ALL_PRESETS = {")[1].split("};")[0]
+    entries = [line.strip().rstrip(",") for line in all_block.splitlines() if line.strip()]
+    assert len(entries) == 8, f"Expected 8 presets in ALL_PRESETS, got {entries}"
+
+    sma_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SpoofManagerActivity.java").read_text(encoding="utf-8")
+    assert "PRESET_IPHONE_17_PRO_MAX" in sma_txt
+    assert "僅偽裝機型字串" in sma_txt and "不會轉為 iOS" in sma_txt
+
+
+def test_rule18_fast_auto_brightness_smali_and_jvm(tmp_path: Path):
+    rule_ids = {r.rule_id: r for r in pf.HOOK_RULES}
+    assert "miui.fast_auto_brightness" in rule_ids
+    r18 = rule_ids["miui.fast_auto_brightness"]
+    assert r18.candidate_jars == ("miui-services",)
+    assert r18.target_class == "Lcom/android/server/display/AutomaticBrightnessControllerImpl;"
+    assert r18.return_type == "Z"
+
+    ab_smali = (
+        ".class public Lcom/android/server/display/AutomaticBrightnessControllerImpl;\n"
+        ".method protected shouldUseFastRate(FFI)Z\n"
+        "    .locals 0\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method\n"
+        ".method protected dropAmbientLuxIfNeeded(F)Z\n"
+        "    .locals 0\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    p_ab, app_ab, skip_ab = pf.patch_auto_brightness_fast_rate_smali(ab_smali)
+    assert app_ab == ["shouldUseFastRate(FFI)Z"]
+    assert skip_ab == []
+    assert "# NEZHA_HOOK: NezhaHooks.fastAutoBrightness" in p_ab
+    assert "Lcom/nezha/hooks/NezhaHooks;->shouldUseFastAutoBrightness()Z" in p_ab
+    assert ".locals 1" in p_ab.split("shouldUseFastRate")[1].split(".end method")[0]
+    assert "const/4 v0, 0x1" in p_ab.split("shouldUseFastRate")[1].split(".end method")[0]
+    # Pocket rejection method MUST stay strictly untouched
+    assert "# NEZHA_HOOK:" not in p_ab.split("dropAmbientLuxIfNeeded")[1].split(".end method")[0]
+    # Idempotency
+    p_ab2, app_ab2, skip_ab2 = pf.patch_auto_brightness_fast_rate_smali(p_ab)
+    assert app_ab2 == [] and skip_ab2 == ["shouldUseFastRate(FFI)Z"] and p_ab2 == p_ab
+
+    # .registers preservation (ins=4 for non-static FFI + 1 local = 5)
+    ab_reg = (
+        ".class public Lcom/android/server/display/AutomaticBrightnessControllerImpl;\n"
+        ".method protected shouldUseFastRate(FFI)Z\n"
+        "    .registers 4\n"
+        "    const/4 v0, 0x0\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    p_reg, app_reg, _ = pf.patch_auto_brightness_fast_rate_smali(ab_reg)
+    assert app_reg == ["shouldUseFastRate(FFI)Z"] and ".registers 5" in p_reg
+
+    # Directory-level wiring check
+    d = tmp_path / "miui_ab"
+    fp = d / "com/android/server/display/AutomaticBrightnessControllerImpl.smali"
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(ab_smali, encoding="utf-8")
+    res_on = pf._apply_smali_dir_patches(d, "miui-services", skip_install_bypass=True, skip_scene_hook=True, skip_perf_patches=False)
+    assert len(res_on) == 1 and res_on[0].patches_applied == ["shouldUseFastRate(FFI)Z"]
+
+    # JVM verification for NezhaHooks.shouldUseFastAutoBrightness()
+    src_dir = tmp_path / "src"
+    cls_dir = tmp_path / "cls"
+    (src_dir / "android" / "os").mkdir(parents=True)
+    cls_dir.mkdir(parents=True)
+    (src_dir / "android" / "os" / "SystemProperties.java").write_text(
+        "package android.os; import java.util.*; public final class SystemProperties { "
+        "public static final Map<String,String> MAP = new HashMap<>(); "
+        "public static String get(String k, String d){ return MAP.getOrDefault(k, d); } "
+        "public static int getInt(String k, int d){ return d; } }",
+        encoding="utf-8",
+    )
+    harness = src_dir / "TestFastAb.java"
+    harness.write_text(
+        """
+import android.os.SystemProperties;
+import com.nezha.hooks.NezhaHooks;
+public class TestFastAb {
+    public static void main(String[] args) {
+        SystemProperties.MAP.clear();
+        if (NezhaHooks.shouldUseFastAutoBrightness()) throw new AssertionError("default must be false");
+        SystemProperties.MAP.put(NezhaHooks.PROP_FAST_AUTO_BRIGHTNESS, "1");
+        if (!NezhaHooks.shouldUseFastAutoBrightness()) throw new AssertionError("1 must enable");
+        SystemProperties.MAP.put(NezhaHooks.PROP_FAST_AUTO_BRIGHTNESS, "true");
+        if (!NezhaHooks.shouldUseFastAutoBrightness()) throw new AssertionError("true must enable");
+        SystemProperties.MAP.put(NezhaHooks.PROP_SAFE_MODE, "1");
+        if (NezhaHooks.shouldUseFastAutoBrightness()) throw new AssertionError("safe_mode must bypass");
+        System.out.println("FAST_AB_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    subprocess.check_call([
+        "javac", "--release", "11", "-d", str(cls_dir),
+        str(src_dir / "android" / "os" / "SystemProperties.java"),
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaHooks.java"),
+        str(harness),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestFastAb"], text=True)
+    assert "FAST_AB_OK" in out
+
+    # UI toggle present in MainActivity
+    main_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "NezhaProps.PROP_FAST_AUTO_BRIGHTNESS" in main_txt
+    assert "自動亮度快速調光" in main_txt
+
+
+def test_integrity_local_attestation_selftest_and_launchers():
+    ih_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityHelper.java").read_text(encoding="utf-8")
+    for token in (
+        "nezha_attest_self_test",
+        "1.3.6.1.4.1.11129.2.1.17",
+        "KeyProperties.KEY_ALGORITHM_EC",
+        "AndroidKeyStore",
+        "KeyProperties.PURPOSE_SIGN",
+        '"nezha_check"',
+        "getCertificateChain(TEST_ATTEST_ALIAS)",
+        "finally {",
+        "ks.deleteEntry(TEST_ATTEST_ALIAS);",
+        "本機 Keybox 攔截生效（可進一步測三綠）",
+    ):
+        assert token in ih_txt, f"IntegrityHelper missing token: {token}"
+
+    ima_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityManagerActivity.java").read_text(encoding="utf-8")
+    for token in (
+        "執行本機 Keybox 憑證鏈實測",
+        "gr.nikolasspyr.integritycheck",
+        "com.henrikherzig.playintegritychecker",
+        "market://details?id=gr.nikolasspyr.integritycheck",
+        "com.android.vending",
+    ):
+        assert token in ima_txt, f"IntegrityManagerActivity missing token: {token}"
+
+
+def test_speaker_audio_and_keep_lists_protection():
+    import selinux_merge as sm
+
+    # Tracked keep_tw.list ALWAYS protects audio core (including on CI)
+    keep_tw = set(sm._read_pkg_list(REPO_ROOT / "config" / "keep_tw.list"))
+    for entry in ("MiSound", "Dolby", "daxService", "com.miui.misound", "com.dolby.daxservice"):
+        assert entry in keep_tw, f"keep_tw.list missing audio protection entry: {entry}"
+
+    # Gitignored local keep_custom.list checked when present
+    keep_custom_path = REPO_ROOT / "config" / "keep_custom.list"
+    if keep_custom_path.is_file():
+        keep_custom = set(sm._read_pkg_list(keep_custom_path))
+        for entry in ("MiSound", "Dolby", "daxService"):
+            assert entry in keep_custom, f"keep_custom.list missing audio protection entry: {entry}"
+
+    # Safe speaker helper & boot script checks (ZERO mixer_paths / ACDB edits)
+    sah_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SpeakerAudioHelper.java").read_text(encoding="utf-8")
+    for token in (
+        "PROFILE_STOCK", "PROFILE_VOCAL", "PROFILE_GAMING", "PROFILE_CINEMA",
+        "com.miui.misound",
+        "ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL",
+        "ACTION_SOUND_SETTINGS",
+    ):
+        assert token in sah_txt, f"SpeakerAudioHelper missing token: {token}"
+    assert "/vendor/etc/mixer_paths" not in sah_txt.replace("NEVER touches {@code /vendor/etc/mixer_paths*}", "")
+
+    main_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "喇叭與杜比音效" in main_txt
+    assert "SpeakerAudioHelper.openSystemSoundEffects" in main_txt
+    assert "SpeakerAudioHelper.applyProfile" in main_txt
+
+    hw_boot = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_hw_boot.sh").read_text(encoding="utf-8")
+    assert "persist.sys.nezha.speaker_profile" in hw_boot
+    assert 'if [ "${SPK_PROFILE}" != "stock" ]' in hw_boot
+    assert "mixer_paths" not in hw_boot.replace("never touches mixer_paths/ACDB", "")
+
+
+
 

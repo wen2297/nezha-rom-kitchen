@@ -328,4 +328,12 @@ if [ ! -f "${VFS_BK}" ] && [ -r /proc/sys/vm/vfs_cache_pressure ]; then
 fi
 sysctl -w vm.vfs_cache_pressure=60 >/dev/null 2>&1 || true
 
+# 14. Read-only ROM speaker audio profile boot status log (never touches mixer_paths/ACDB)
+SPK_PROFILE="$(getprop persist.sys.nezha.speaker_profile 2>/dev/null || true)"
+[ -z "${SPK_PROFILE}" ] && SPK_PROFILE="stock"
+if [ "${SPK_PROFILE}" != "stock" ]; then
+    command -v log >/dev/null 2>&1 && log -t NezhaHwBoot "speaker_profile=${SPK_PROFILE}" 2>/dev/null || true
+    printf '%s\n' "${SPK_PROFILE}" > "${BACKUP_DIR}/speaker_profile.state" 2>/dev/null || true
+fi
+
 exit 0

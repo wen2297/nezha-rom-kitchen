@@ -52,6 +52,8 @@ public final class NezhaProps {
     public static final String PROP_RELAX_BG_KILL = "persist.sys.nezha.relax_bg_kill";
     public static final String PROP_NET_QDISC = "persist.sys.nezha.net_qdisc";
     public static final String PROP_FACE_STRONG = "persist.sys.nezha.face_strong";
+    public static final String PROP_FAST_AUTO_BRIGHTNESS = "persist.sys.nezha.fast_auto_brightness";
+    public static final String PROP_SPEAKER_PROFILE = "persist.sys.nezha.speaker_profile";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;

@@ -36,6 +36,7 @@ public final class NezhaHooks {
     public static final String PROP_SKIP_INSTALL_SCAN = "persist.sys.nezha.skip_install_scan";
     public static final String PROP_UNLOCK_FPS_THROTTLE = "persist.sys.nezha.unlock_fps_throttle";
     public static final String PROP_RELAX_BG_KILL = "persist.sys.nezha.relax_bg_kill";
+    public static final String PROP_FAST_AUTO_BRIGHTNESS = "persist.sys.nezha.fast_auto_brightness";
 
     public static final int SCREENSHOT_MODE_OFF = 0;
     public static final int SCREENSHOT_MODE_GLOBAL = 1;
@@ -223,6 +224,23 @@ public final class NezhaHooks {
             String v = SystemProperties.get(PROP_RELAX_BG_KILL, "0");
             return "1".equals(v) || "true".equalsIgnoreCase(v);
         } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * HyperOS Fast Auto-Brightness Response switch
+     * ({@code persist.sys.nezha.fast_auto_brightness}, default false).
+     * Lock-free / zero-Binder read; bypassed immediately when {@code safe_mode=1}.
+     */
+    public static boolean shouldUseFastAutoBrightness() {
+        try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
+            String val = SystemProperties.get(PROP_FAST_AUTO_BRIGHTNESS, "0");
+            return "1".equals(val) || "true".equalsIgnoreCase(val);
+        } catch (Throwable t) {
             return false;
         }
     }

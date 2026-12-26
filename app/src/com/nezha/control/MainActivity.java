@@ -92,6 +92,8 @@ public class MainActivity extends Activity {
     private UiTheme.SegmentedGroup mSegHz;
     private TextView mDispStatusTv;
     private Switch mSwForceHighBlur;
+    private Switch mSwFastAutoBrightness;
+    private UiTheme.SegmentedGroup mSegSpeakerProfile;
     private Switch mSwHbm;
     private Switch mSwCabc;
     private Switch mSwHwDc;
@@ -173,6 +175,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         mDestroyed = true;
+        SpeakerAudioHelper.releaseEqualizerQuietly();
         mExecutor.shutdownNow();
         super.onDestroy();
     }
@@ -630,6 +633,14 @@ public class MainActivity extends Activity {
                 false,
                 null
         );
+        mSwFastAutoBrightness = addAsyncPropSwitch(
+                dispCard,
+                "自動亮度快速調光",
+                "進出明暗環境加速響應，免重開機即時生效",
+                NezhaProps.PROP_FAST_AUTO_BRIGHTNESS,
+                false,
+                "已更新自動亮度快速調光（免重開機即時生效）"
+        );
         page.addView(dispCard);
 
         // 2. Collapsible TCL M10 mi_disp Advanced Display Controls
@@ -789,6 +800,52 @@ public class MainActivity extends Activity {
         faceHint.setPadding(0, UiTheme.dp(this, 6), 0, 0);
         faceCard.addView(faceHint);
         page.addView(faceCard);
+
+        // 5b. Safe ROM Speaker & Dolby Atmos Card (never touches mixer_paths or ACDB)
+        LinearLayout audioCard = UiTheme.makeCard(this);
+        audioCard.addView(UiTheme.makeSectionHeader(this, "🔊 喇叭與杜比音效"));
+
+        Button openDolbyBtn = makeFullBtn("開啟原廠杜比全景聲 / 小米音效設定", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_CYAN);
+        openDolbyBtn.setOnClickListener(v -> {
+            if (!SpeakerAudioHelper.openSystemSoundEffects(this)) {
+                Toast.makeText(this, "找不到系統音效設定頁面", Toast.LENGTH_SHORT).show();
+            }
+        });
+        audioCard.addView(openDolbyBtn);
+
+        TextView spkLbl = new TextView(this);
+        spkLbl.setText("ROM 端喇叭音效模式（persist.sys.nezha.speaker_profile）");
+        spkLbl.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        spkLbl.setTextSize(11.5f);
+        spkLbl.setPadding(0, UiTheme.dp(this, 10), 0, UiTheme.dp(this, 6));
+        audioCard.addView(spkLbl);
+
+        mSegSpeakerProfile = new UiTheme.SegmentedGroup(
+                this,
+                SpeakerAudioHelper.PROFILE_LABELS,
+                UiTheme.COLOR_ACCENT,
+                idx -> {
+                    if (!requireRootOrWarn()) return;
+                    final String prof = SpeakerAudioHelper.PROFILES[idx];
+                    mSegSpeakerProfile.selectIndex(idx);
+                    mExecutor.execute(() -> {
+                        IntegrityHelper.OpResult r = SpeakerAudioHelper.applyProfile(prof);
+                        mMainHandler.post(() -> {
+                            if (!isUiAlive()) return;
+                            Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                        });
+                    });
+                }
+        );
+        audioCard.addView(mSegSpeakerProfile.container);
+
+        TextView spkNote = new TextView(this);
+        spkNote.setText("不更動底層功放保護，隨時可切回原廠（零修改 mixer_paths / ACDB）。");
+        spkNote.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        spkNote.setTextSize(11f);
+        spkNote.setPadding(0, UiTheme.dp(this, 6), 0, 0);
+        audioCard.addView(spkNote);
+        page.addView(audioCard);
 
         // 6. Collapsible animation speed presets card (default collapsed)
         LinearLayout animCard = UiTheme.makeCard(this);
@@ -1485,6 +1542,8 @@ public class MainActivity extends Activity {
             final boolean skipCd = !"0".equals(PrivilegedHelper.getProp(PROP_SKIP_COUNTDOWN, "1"));
             final boolean freeform = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FREEFORM_UNLIMITED, "0"));
             final boolean blur = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
+            final boolean fastAb = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FAST_AUTO_BRIGHTNESS, "0"));
+            final String speakerProfile = SpeakerAudioHelper.getSavedProfile();
             final boolean kbOn = "1".equals(PrivilegedHelper.getProp(IntegrityHelper.PROP_KEYBOX_ENABLE, "0"));
             final String romVer = PrivilegedHelper.getProp("ro.nezha.rom.version", "2.8.0");
             final String romCtrlCode = PrivilegedHelper.getProp(PROP_RO_CTRL_VERSION_CODE, "");
@@ -1538,6 +1597,8 @@ public class MainActivity extends Activity {
                     + "\nuclamp=" + (uclampSmooth ? "1" : "0")
                     + " | fps_unthrottle=" + (unlockFpsThrottle ? "1" : "0")
                     + " | relax_kill=" + (relaxBgKill ? "1" : "0")
+                    + " | fast_ab=" + (fastAb ? "1" : "0")
+                    + " | speaker=" + speakerProfile
                     + "\ntouch=" + touchRate + " wet=" + (touchWet ? "1" : "0") + " edge=" + touchEdge
                     + " | ring=" + ringMode
                     + "\nnet=" + ccMode + " qdisc=" + netQdisc + " cgnat=" + (cgnatOn ? "1" : "0")
@@ -1588,6 +1649,8 @@ public class MainActivity extends Activity {
                 mSegHz.selectIndex(lock120 ? 1 : 0);
                 mDispStatusTv.setText(dispSummary + "\n" + DisplayRefreshHelper.LOW_BRIGHTNESS_NOTICE);
                 mSwForceHighBlur.setChecked(blur);
+                mSwFastAutoBrightness.setChecked(fastAb);
+                mSegSpeakerProfile.selectIndex(indexOfStr(SpeakerAudioHelper.PROFILES, speakerProfile, 0));
                 mSegRing.selectIndex(indexOfStr(FocusRingHelper.MODES, ringMode, 0));
                 mSegTouchRate.selectIndex(indexOfStr(
                         new String[]{TouchControlHelper.RATE_AUTO, TouchControlHelper.RATE_300, TouchControlHelper.RATE_ECO},
