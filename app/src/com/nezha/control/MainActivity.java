@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
     private Switch mSwRelaxBgKill;
     private Switch mSwSceneAuto;
     private Switch mSwSmartScene;
+    private Switch mSwSmartSceneThermal;
     private TextView mSmartSceneStatusTv;
     private Switch mSwJoyose;
 
@@ -612,6 +613,29 @@ public class MainActivity extends Activity {
                             this,
                             ok ? (checked ? "已啟用智慧場景引擎" : "已關閉智慧場景並還原基準")
                                : "切換智慧場景失敗（請確認 Root 授權）",
+                            Toast.LENGTH_SHORT
+                    ).show();
+                    refreshAllStatesAsync();
+                });
+            });
+        });
+
+        mSwSmartSceneThermal = UiTheme.makeSwitchRow(
+                this, smartCard,
+                "護電池自動降溫保護",
+                "40°C 溫和降檔／42°C 護電池降溫，38.5°C 自動恢復",
+                true
+        );
+        mSwSmartSceneThermal.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                boolean ok = com.nezha.control.scene.SmartSceneConfig.setThermalGuardEnabled(checked);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    Toast.makeText(
+                            this,
+                            ok ? (checked ? "已開啟護電池自動降溫保護" : "已關閉護電池自動降溫保護")
+                               : "切換失敗（請確認 Root 授權）",
                             Toast.LENGTH_SHORT
                     ).show();
                     refreshAllStatesAsync();
@@ -1725,6 +1749,7 @@ public class MainActivity extends Activity {
             final boolean unlockFpsThrottle = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "1"));
             final boolean relaxBgKill = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_RELAX_BG_KILL, "1"));
             final boolean smartSceneOn = com.nezha.control.scene.SmartSceneConfig.isEngineEnabled();
+            final boolean smartSceneThermalOn = com.nezha.control.scene.SmartSceneConfig.isThermalGuardEnabled();
             final String activeScene = com.nezha.control.scene.SmartSceneConfig.getActiveScene();
             final boolean lock120 = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_LOCK_120HZ, "0"));
             final String touchRate = TouchControlHelper.getSavedRateMode();
@@ -1735,7 +1760,7 @@ public class MainActivity extends Activity {
             final boolean cgnatOn = KernelTuningHelper.isCgnatEnabled();
             final int kaSec = KernelTuningHelper.getKeepaliveTime();
             final String netQdiscRaw = PrivilegedHelper.getProp(NezhaProps.PROP_NET_QDISC, "cake");
-            final String netQdisc = "fq".equals(netQdiscRaw) ? "fq" : "cake";
+            final String netQdisc = ("fq".equals(netQdiscRaw) || "fq_codel".equals(netQdiscRaw)) ? netQdiscRaw : "cake";
             final boolean adiosOn = KernelTuningHelper.isAdiosEnabled();
             final String zramAlgo = KernelTuningHelper.getZramAlgo();
             final boolean sceneAuto = SceneRulesHelper.isSceneAutoEnabled();
@@ -1804,6 +1829,9 @@ public class MainActivity extends Activity {
             final String powerSub = (bypass ? "旁路直供 ON" : "正常供電")
                     + " · " + (chargeLim > 0 ? ("上限 " + chargeLim + "%") : "無上限");
             final String sceneDesc = com.nezha.control.scene.SmartSceneConfig.describeScene(smartSceneOn, activeScene);
+            final String sceneStatusLine = "目前運作檔位：" + sceneDesc
+                    + " · 電池 " + powerHeadline
+                    + "（僅遊戲時監聽溫度，待機 0 輪詢）";
             final String diag = "ROM v" + romVer + " | build_ts=" + (buildTs.isEmpty() ? "-" : buildTs)
                     + "\nprop control_code=" + (romCtrlCode.isEmpty() ? "-" : romCtrlCode)
                     + " | apk=" + appVcode
@@ -1815,6 +1843,7 @@ public class MainActivity extends Activity {
                     + " | fast_ab=" + (fastAb ? "1" : "0")
                     + " | speaker=" + speakerProfile
                     + "\nsmart_scene=" + (smartSceneOn ? "1" : "0")
+                    + " | scene_thermal=" + (smartSceneThermalOn ? "1" : "0")
                     + " | active_scene=" + activeScene
                     + " | joyose=" + (joyoseOn ? "1" : "0")
                     + "\ntouch=" + touchRate + " wet=" + (touchWet ? "1" : "0") + " edge=" + touchEdge
@@ -1850,7 +1879,7 @@ public class MainActivity extends Activity {
                 mStatSysValTv.setText(lock120 ? "鎖定 120Hz" : "LTPO 自適應");
                 mStatSysSubTv.setText("開機腳本：" + bootSyncSummary);
                 mBootScriptStatusTv.setText("ROM 內建 5 支開機腳本狀態：" + bootSyncSummary + "（三清刷機免接電腦自動部署）");
-                mSmartSceneStatusTv.setText("目前偵測場景：" + sceneDesc + "（純事件驅動，待機 0 輪詢）");
+                mSmartSceneStatusTv.setText(sceneStatusLine);
 
                 mPkgCacheBanner.setVisibility(cacheMismatch ? View.VISIBLE : View.GONE);
                 if (cacheMismatch) {
@@ -1864,6 +1893,7 @@ public class MainActivity extends Activity {
                 mSwUnlockFpsThrottle.setChecked(unlockFpsThrottle);
                 mSwRelaxBgKill.setChecked(relaxBgKill);
                 mSwSmartScene.setChecked(smartSceneOn);
+                mSwSmartSceneThermal.setChecked(smartSceneThermalOn);
                 mSwJoyose.setChecked(joyoseOn);
                 mSwSceneAuto.setChecked(sceneAuto);
 

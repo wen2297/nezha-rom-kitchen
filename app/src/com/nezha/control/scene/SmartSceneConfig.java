@@ -36,10 +36,28 @@ public final class SmartSceneConfig {
     private static final String KEY_BASE_SPEAKER = "base_speaker_profile";
     private static final String KEY_BASE_GNET = "base_gaming_net";
     private static final String KEY_BASE_RELAX = "base_relax_bg_kill";
+    private static final String KEY_BASE_QDISC = "base_net_qdisc";
 
     public static final String SCENE_NORMAL = "normal";
     public static final String SCENE_GAME = "game";
+    public static final String SCENE_GAME_COOL = "game_cool";
+    public static final String SCENE_GAME_PROTECT = "game_protect";
     public static final String SCENE_VIDEO = "video";
+
+    // Battery-safe 3-tier thermal & battery scaling thresholds (with hysteresis)
+    public static final int THERMAL_TIER_FULL = 0;
+    public static final int THERMAL_TIER_COOL = 1;
+    public static final int THERMAL_TIER_PROTECT = 2;
+
+    public static final float THERMAL_TIER1_TEMP_C = 40.0f;
+    public static final float THERMAL_TIER2_TEMP_C = 42.0f;
+    public static final float THERMAL_RECOVER_TIER0_TEMP_C = 38.5f;
+    public static final float THERMAL_RECOVER_TIER1_TEMP_C = 39.5f;
+    public static final int BATTERY_TIER2_PCT = 20;
+    public static final int BATTERY_RECOVER_PCT = 22;
+
+    private static final String HELPER_BIN = "/system_ext/bin/nezha_control_helper";
+    private static final String UCLAMP_BK_DIR = "/data/adb/nezha_hw_backup";
 
     public static final String SERVICE_COMPONENT = "com.nezha.control/.scene.NezhaSceneService";
     private static final String SERVICE_COMPONENT_FULL = "com.nezha.control/com.nezha.control.scene.NezhaSceneService";
@@ -80,9 +98,67 @@ public final class SmartSceneConfig {
         return PrivilegedHelper.getPropBool(NezhaProps.PROP_SMART_SCENE, false);
     }
 
+    public static boolean isThermalGuardEnabled() {
+        return PrivilegedHelper.getPropBool(NezhaProps.PROP_SMART_SCENE_THERMAL, true);
+    }
+
+    public static boolean setThermalGuardEnabled(boolean enable) {
+        return PrivilegedHelper.setProp(NezhaProps.PROP_SMART_SCENE_THERMAL, enable ? "1" : "0");
+    }
+
+    public static boolean isGameScene(String scene) {
+        return SCENE_GAME.equals(scene)
+                || SCENE_GAME_COOL.equals(scene)
+                || SCENE_GAME_PROTECT.equals(scene);
+    }
+
+    public static String sceneForGameTier(int tier) {
+        if (tier == THERMAL_TIER_PROTECT) return SCENE_GAME_PROTECT;
+        if (tier == THERMAL_TIER_COOL) return SCENE_GAME_COOL;
+        return SCENE_GAME;
+    }
+
+    /**
+     * Pure hysteresis state machine for 3-tier battery-safe game scaling:
+     *   - Tier 0 (game / 滿血舒適): temp < 40.0°C and battery > 20%
+     *   - Tier 1 (game_cool / 溫和降溫): temp >= 40.0°C (recovers to Tier 0 at <= 38.5°C)
+     *   - Tier 2 (game_protect / 護電池省溫): temp >= 42.0°C or battery <= 20%
+     *       (recovers to Tier 1 at <= 39.5°C && battery > 22%, or Tier 0 at <= 38.5°C && battery > 22%)
+     */
+    public static int computeThermalTier(int currentTier, float tempC, int batteryPct) {
+        boolean lowBattTrigger = (batteryPct >= 0 && batteryPct <= BATTERY_TIER2_PCT);
+        boolean battRecovered = (batteryPct < 0 || batteryPct > BATTERY_RECOVER_PCT);
+
+        if (tempC >= THERMAL_TIER2_TEMP_C || lowBattTrigger) {
+            return THERMAL_TIER_PROTECT;
+        }
+        if (currentTier == THERMAL_TIER_PROTECT) {
+            if (battRecovered && tempC <= THERMAL_RECOVER_TIER0_TEMP_C) {
+                return THERMAL_TIER_FULL;
+            }
+            if (battRecovered && tempC <= THERMAL_RECOVER_TIER1_TEMP_C) {
+                return THERMAL_TIER_COOL;
+            }
+            if (battRecovered && tempC >= THERMAL_TIER1_TEMP_C) {
+                return THERMAL_TIER_COOL;
+            }
+            return THERMAL_TIER_PROTECT;
+        }
+        if (tempC >= THERMAL_TIER1_TEMP_C) {
+            return THERMAL_TIER_COOL;
+        }
+        if (currentTier == THERMAL_TIER_COOL) {
+            if (tempC <= THERMAL_RECOVER_TIER0_TEMP_C) {
+                return THERMAL_TIER_FULL;
+            }
+            return THERMAL_TIER_COOL;
+        }
+        return THERMAL_TIER_FULL;
+    }
+
     public static String getActiveScene() {
         String s = PrivilegedHelper.getProp(NezhaProps.PROP_ACTIVE_SCENE, SCENE_NORMAL);
-        if (SCENE_GAME.equals(s) || SCENE_VIDEO.equals(s)) {
+        if (SCENE_GAME.equals(s) || SCENE_GAME_COOL.equals(s) || SCENE_GAME_PROTECT.equals(s) || SCENE_VIDEO.equals(s)) {
             return s;
         }
         return SCENE_NORMAL;
@@ -90,8 +166,10 @@ public final class SmartSceneConfig {
 
     public static String describeScene(boolean enabled, String scene) {
         if (!enabled) return "已關閉";
-        if (SCENE_GAME.equals(scene)) return "遊戲中";
-        if (SCENE_VIDEO.equals(scene)) return "影音中";
+        if (SCENE_GAME.equals(scene)) return "遊戲滿血";
+        if (SCENE_GAME_COOL.equals(scene)) return "溫和降溫";
+        if (SCENE_GAME_PROTECT.equals(scene)) return "護電池省溫";
+        if (SCENE_VIDEO.equals(scene)) return "影音省電";
         return "日常待命";
     }
 
@@ -219,7 +297,60 @@ public final class SmartSceneConfig {
     }
 
     /**
+     * Builds a safe shell snippet to switch active default-route tc qdisc
+     * (never touches VoLTE/VoWiFi IMS rmnet_data* interfaces).
+     */
+    public static String buildQdiscApplySnippet(String mode) {
+        String safeMode = ("fq_codel".equals(mode) || "fq".equals(mode)) ? mode : "cake";
+        String fallbackBlock;
+        if ("fq_codel".equals(safeMode)) {
+            fallbackBlock = "tc qdisc replace dev \"$IF\" root fq_codel 2>/dev/null || tc qdisc replace dev \"$IF\" root fq 2>/dev/null || true";
+        } else if ("fq".equals(safeMode)) {
+            fallbackBlock = "tc qdisc replace dev \"$IF\" root fq 2>/dev/null || tc qdisc replace dev \"$IF\" root fq_codel 2>/dev/null || true";
+        } else {
+            fallbackBlock = "tc qdisc replace dev \"$IF\" root cake besteffort nat 2>/dev/null || tc qdisc replace dev \"$IF\" root fq 2>/dev/null || tc qdisc replace dev \"$IF\" root fq_codel 2>/dev/null || true";
+        }
+        return "if [ -x " + HELPER_BIN + " ]; then\n"
+                + "  " + HELPER_BIN + " qdisc " + safeMode + " >/dev/null 2>&1 || true\n"
+                + "else\n"
+                + "  setprop " + NezhaProps.PROP_NET_QDISC + " " + safeMode + "\n"
+                + "  IF=\"$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i==\"dev\"){print $(i+1); exit}}')\"\n"
+                + "  if [ -n \"$IF\" ] && command -v tc >/dev/null 2>&1; then " + fallbackBlock + "; fi\n"
+                + "fi\n";
+    }
+
+    /**
+     * Builds a safe shell snippet to apply adaptive uclamp tier (0=full, 1=cool, 2=protect/restore).
+     */
+    public static String buildUclampTierSnippet(int tier) {
+        int safeTier = (tier == 1 || tier == 2) ? tier : 0;
+        String fallback;
+        if (safeTier == 0) {
+            fallback = "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '10\\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true; "
+                    + "[ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && printf '1\\n' > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true; "
+                    + "[ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '5\\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true; "
+                    + "[ -w /dev/cpuctl/background/cpu.uclamp.max ] && printf '50\\n' > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true";
+        } else if (safeTier == 1) {
+            fallback = "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '5\\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true; "
+                    + "[ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && printf '1\\n' > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true; "
+                    + "[ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '3\\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true; "
+                    + "[ -w /dev/cpuctl/background/cpu.uclamp.max ] && printf '50\\n' > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true";
+        } else {
+            fallback = "[ -f " + UCLAMP_BK_DIR + "/uclamp_top_app_min ] && [ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && cat " + UCLAMP_BK_DIR + "/uclamp_top_app_min > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true; "
+                    + "[ -f " + UCLAMP_BK_DIR + "/uclamp_top_app_latency ] && [ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && cat " + UCLAMP_BK_DIR + "/uclamp_top_app_latency > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true; "
+                    + "[ -f " + UCLAMP_BK_DIR + "/uclamp_fg_min ] && [ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && cat " + UCLAMP_BK_DIR + "/uclamp_fg_min > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true; "
+                    + "[ -f " + UCLAMP_BK_DIR + "/uclamp_bg_max ] && [ -w /dev/cpuctl/background/cpu.uclamp.max ] && cat " + UCLAMP_BK_DIR + "/uclamp_bg_max > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true";
+        }
+        return "if [ -x " + HELPER_BIN + " ]; then\n"
+                + "  " + HELPER_BIN + " uclamp-tier " + safeTier + " >/dev/null 2>&1 || true\n"
+                + "else\n"
+                + "  " + fallback + "\n"
+                + "fi\n";
+    }
+
+    /**
      * Debounced, baseline-preserving scene transition executed strictly on a background thread.
+     * Supports 3-tier game scaling: game (tier 0), game_cool (tier 1), game_protect (tier 2).
      */
     public static synchronized void applySceneTransition(Context ctx, String newScene) {
         if (newScene == null) return;
@@ -242,11 +373,39 @@ public final class SmartSceneConfig {
                         + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SpeakerAudioHelper.PROFILE_GAMING + "\n"
                         + "setprop " + NezhaProps.PROP_GAMING_NET + " 1\n"
                         + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " 1\n"
+                        + buildQdiscApplySnippet("cake")
+                        + buildUclampTierSnippet(THERMAL_TIER_FULL)
                         + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_GAME + "\n";
                 SuExecutor.execRoot(cmd);
-            } else if (SCENE_VIDEO.equals(newScene)) {
+            } else if (SCENE_GAME_COOL.equals(newScene)) {
+                // Tier 1 (40°C): keep high refresh & background keep-alive, step down uclamp & switch CAKE -> fq_codel
+                String cmd = "setprop " + NezhaProps.PROP_UCLAMP_SMOOTH + " 1\n"
+                        + "setprop " + NezhaProps.PROP_UNLOCK_FPS_THROTTLE + " 1\n"
+                        + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SpeakerAudioHelper.PROFILE_GAMING + "\n"
+                        + "setprop " + NezhaProps.PROP_GAMING_NET + " 1\n"
+                        + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " 1\n"
+                        + buildQdiscApplySnippet("fq_codel")
+                        + buildUclampTierSnippet(THERMAL_TIER_COOL)
+                        + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_GAME_COOL + "\n";
+                SuExecutor.execRoot(cmd);
+            } else if (SCENE_GAME_PROTECT.equals(newScene)) {
+                // Tier 2 (42°C or battery <= 20%): battery-safe cooling mode
                 String cmd = "setprop " + NezhaProps.PROP_UCLAMP_SMOOTH + " 0\n"
+                        + "setprop " + NezhaProps.PROP_UNLOCK_FPS_THROTTLE + " 0\n"
+                        + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SpeakerAudioHelper.PROFILE_GAMING + "\n"
+                        + buildQdiscApplySnippet("fq_codel")
+                        + buildUclampTierSnippet(THERMAL_TIER_PROTECT)
+                        + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_GAME_PROTECT + "\n";
+                SuExecutor.execRoot(cmd);
+            } else if (SCENE_VIDEO.equals(newScene)) {
+                String baseQdisc = sp.getString(KEY_BASE_QDISC, "cake");
+                String baseFps = sp.getString(KEY_BASE_FPS, "1");
+                String baseRelax = sp.getString(KEY_BASE_RELAX, "1");
+                String cmd = "setprop " + NezhaProps.PROP_UCLAMP_SMOOTH + " 0\n"
+                        + "setprop " + NezhaProps.PROP_UNLOCK_FPS_THROTTLE + " " + SuExecutor.shellQuote(baseFps) + "\n"
+                        + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " " + SuExecutor.shellQuote(baseRelax) + "\n"
                         + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SpeakerAudioHelper.PROFILE_CINEMA + "\n"
+                        + (isGameScene(prev) ? buildQdiscApplySnippet(baseQdisc) + buildUclampTierSnippet(THERMAL_TIER_PROTECT) : "")
                         + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_VIDEO + "\n";
                 SuExecutor.execRoot(cmd);
             }
@@ -258,6 +417,10 @@ public final class SmartSceneConfig {
 
     private static void saveBaseline(Context ctx) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String qdisc = PrivilegedHelper.getProp(NezhaProps.PROP_NET_QDISC, "cake");
+        if (!"fq".equals(qdisc) && !"fq_codel".equals(qdisc)) {
+            qdisc = "cake";
+        }
         sp.edit()
                 .putBoolean(KEY_BASELINE_SAVED, true)
                 .putString(KEY_BASE_UCLAMP, PrivilegedHelper.getProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1"))
@@ -265,6 +428,7 @@ public final class SmartSceneConfig {
                 .putString(KEY_BASE_SPEAKER, SpeakerAudioHelper.getSavedProfile())
                 .putString(KEY_BASE_GNET, PrivilegedHelper.getProp(NezhaProps.PROP_GAMING_NET, "1"))
                 .putString(KEY_BASE_RELAX, PrivilegedHelper.getProp(NezhaProps.PROP_RELAX_BG_KILL, "1"))
+                .putString(KEY_BASE_QDISC, qdisc)
                 .apply();
     }
 
@@ -278,14 +442,20 @@ public final class SmartSceneConfig {
         String spk = sp.getString(KEY_BASE_SPEAKER, SpeakerAudioHelper.PROFILE_STOCK);
         String gnet = sp.getString(KEY_BASE_GNET, "1");
         String relax = sp.getString(KEY_BASE_RELAX, "1");
+        String qdisc = sp.getString(KEY_BASE_QDISC, "cake");
         if (!SpeakerAudioHelper.isValidProfile(spk)) {
             spk = SpeakerAudioHelper.PROFILE_STOCK;
+        }
+        if (!"fq".equals(qdisc) && !"fq_codel".equals(qdisc)) {
+            qdisc = "cake";
         }
         String cmd = "setprop " + NezhaProps.PROP_UCLAMP_SMOOTH + " " + SuExecutor.shellQuote(uclamp) + "\n"
                 + "setprop " + NezhaProps.PROP_UNLOCK_FPS_THROTTLE + " " + SuExecutor.shellQuote(fps) + "\n"
                 + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SuExecutor.shellQuote(spk) + "\n"
                 + "setprop " + NezhaProps.PROP_GAMING_NET + " " + SuExecutor.shellQuote(gnet) + "\n"
-                + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " " + SuExecutor.shellQuote(relax) + "\n";
+                + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " " + SuExecutor.shellQuote(relax) + "\n"
+                + buildQdiscApplySnippet(qdisc)
+                + buildUclampTierSnippet("1".equals(uclamp) ? THERMAL_TIER_FULL : THERMAL_TIER_PROTECT);
         SuExecutor.execRoot(cmd);
         sp.edit().putBoolean(KEY_BASELINE_SAVED, false).apply();
     }

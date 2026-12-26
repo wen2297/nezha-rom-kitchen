@@ -75,7 +75,7 @@ if [ "${GAMING_NET}" = "0" ]; then
     NET_QDISC="fq"
 fi
 case "${NET_QDISC}" in
-    cake|fq) ;;
+    cake|fq|fq_codel) ;;
     *) NET_QDISC="cake" ;;
 esac
 
@@ -101,7 +101,7 @@ fi
 QDISC_APPLIED="${NET_QDISC}"
 DEFAULT_IFACE="$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
 if [ -n "${DEFAULT_IFACE}" ] && command -v tc >/dev/null 2>&1; then
-    if [ "${GAMING_NET}" = "0" ]; then
+    if [ "${GAMING_NET}" = "0" ] || [ "${NET_QDISC}" = "fq_codel" ]; then
         if tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
             QDISC_APPLIED="fq_codel"
         else

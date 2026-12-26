@@ -6021,3 +6021,153 @@ def test_joyose_reversible_smart_scene_and_battery_stats():
     assert "BatteryStatsActivity.class" in main_txt
     assert "SmartSceneTileService.class" in main_txt
     assert '"智慧場景"' in main_txt
+
+
+def test_smart_scene_adaptive_thermal_battery_scaling(tmp_path: Path):
+    import re
+    import subprocess
+
+    sc_path = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "scene" / "SmartSceneConfig.java"
+    svc_path = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "scene" / "NezhaSceneService.java"
+    tile_path = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "tiles" / "SmartSceneTileService.java"
+    props_path = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "NezhaProps.java"
+    main_path = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java"
+    hw_sh = REPO_ROOT / "scripts" / "ksu_boot" / "nezha_hw_boot.sh"
+    setup_sh = REPO_ROOT / "scripts" / "setup_nezha_control.sh"
+
+    sc_txt = sc_path.read_text(encoding="utf-8")
+    svc_txt = svc_path.read_text(encoding="utf-8")
+    tile_txt = tile_path.read_text(encoding="utf-8")
+    props_txt = props_path.read_text(encoding="utf-8")
+    main_txt = main_path.read_text(encoding="utf-8")
+    hw_txt = hw_sh.read_text(encoding="utf-8")
+    setup_txt = setup_sh.read_text(encoding="utf-8")
+
+    # 1. Constants & prop key
+    assert 'PROP_SMART_SCENE_THERMAL = "persist.sys.nezha.smart_scene_thermal"' in props_txt
+    for const_line in (
+        "THERMAL_TIER1_TEMP_C = 40.0f",
+        "THERMAL_TIER2_TEMP_C = 42.0f",
+        "THERMAL_RECOVER_TIER0_TEMP_C = 38.5f",
+        "THERMAL_RECOVER_TIER1_TEMP_C = 39.5f",
+        "BATTERY_TIER2_PCT = 20",
+        "BATTERY_RECOVER_PCT = 22",
+        'SCENE_GAME = "game"',
+        'SCENE_GAME_COOL = "game_cool"',
+        'SCENE_GAME_PROTECT = "game_protect"',
+    ):
+        assert const_line in sc_txt, f"SmartSceneConfig missing {const_line}"
+
+    # 2. Scene labels shared with SmartSceneTileService
+    for label in ("遊戲滿血", "溫和降溫", "護電池省溫", "影音省電", "日常待命", "已關閉"):
+        assert f'"{label}"' in sc_txt, f"SmartSceneConfig.describeScene missing {label}"
+    assert "SmartSceneConfig.describeScene(" in tile_txt
+
+    # 3. Compile & execute the real computeThermalTier() hysteresis matrix on JVM
+    m = re.search(
+        r"public static int computeThermalTier\(int currentTier, float tempC, int batteryPct\)\s*\{.*?\n    \}",
+        sc_txt,
+        re.DOTALL,
+    )
+    assert m is not None, "Could not extract computeThermalTier()"
+    harness = tmp_path / "TestThermalTier.java"
+    harness.write_text(
+        """
+public class TestThermalTier {
+    static final int THERMAL_TIER_FULL = 0;
+    static final int THERMAL_TIER_COOL = 1;
+    static final int THERMAL_TIER_PROTECT = 2;
+    static final float THERMAL_TIER1_TEMP_C = 40.0f;
+    static final float THERMAL_TIER2_TEMP_C = 42.0f;
+    static final float THERMAL_RECOVER_TIER0_TEMP_C = 38.5f;
+    static final float THERMAL_RECOVER_TIER1_TEMP_C = 39.5f;
+    static final int BATTERY_TIER2_PCT = 20;
+    static final int BATTERY_RECOVER_PCT = 22;
+
+""" + m.group(0) + """
+
+    static void check(int cur, float t, int pct, int expected) {
+        int got = computeThermalTier(cur, t, pct);
+        if (got != expected) {
+            throw new AssertionError("cur=" + cur + " temp=" + t + " pct=" + pct
+                    + " expected=" + expected + " got=" + got);
+        }
+    }
+
+    public static void main(String[] args) {
+        // Upgrades
+        check(0, 39.9f, 50, 0);
+        check(0, 40.0f, 50, 1);
+        check(0, 42.0f, 50, 2);
+        check(1, 42.0f, 50, 2);
+        check(0, 35.0f, 20, 2);
+        check(1, 39.0f, 20, 2);
+        // Hysteresis hold
+        check(1, 39.0f, 50, 1);
+        check(1, 38.6f, 50, 1);
+        check(2, 39.8f, 50, 2);
+        check(2, 35.0f, 21, 2);
+        check(2, 35.0f, 22, 2);
+        // Recoveries
+        check(1, 38.5f, 50, 0);
+        check(2, 39.5f, 23, 1);
+        check(2, 38.5f, 23, 0);
+        check(2, 38.5f, 22, 2);
+        check(2, 40.5f, 25, 1);
+        System.out.println("THERMAL_TIER_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir()
+    subprocess.check_call(["javac", "-d", str(cls_dir), str(harness)])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestThermalTier"], text=True)
+    assert "THERMAL_TIER_OK" in out
+
+    # 4. Passive game-only ACTION_BATTERY_CHANGED registration/unregistration + zero polling
+    assert "Intent.ACTION_BATTERY_CHANGED" in svc_txt
+    assert "BatteryManager.EXTRA_TEMPERATURE" in svc_txt
+    assert "BatteryManager.EXTRA_LEVEL" in svc_txt
+    assert "BatteryManager.EXTRA_SCALE" in svc_txt
+    assert "registerReceiver(" in svc_txt
+    assert "unregisterReceiver(" in svc_txt
+    assert "Context.RECEIVER_NOT_EXPORTED" in svc_txt
+    assert "exitGameBatteryListener();" in svc_txt
+    assert not re.search(r"\bwhile\s*\(\s*true\s*\)", svc_txt)
+    assert "ScheduledExecutorService" not in svc_txt and "java.util.Timer" not in svc_txt and "Thread.sleep" not in svc_txt
+
+    # 5. Strictly zero MCA charging hardware nodes touched by Smart Scene engine
+    for forbidden in (
+        "shipmode_count_reset",
+        "ovpgate",
+        "fsw",
+        "cc_toggle",
+        "pps_ptf",
+        "charge_enable",
+        "input_suspend",
+        "smart_night",
+    ):
+        assert forbidden not in svc_txt, f"NezhaSceneService must not touch {forbidden}"
+        assert forbidden not in sc_txt, f"SmartSceneConfig must not touch {forbidden}"
+
+    # 6. Helper & nezha_hw_boot.sh support smooth cake <-> fq_codel switching (default route only)
+    assert "cake|fq|fq_codel" in hw_txt
+    assert "fq_codel" in hw_txt
+    assert "qdisc <cake|fq|fq_codel>" in setup_txt
+    assert "uclamp-tier <0|1|2>" in setup_txt
+    assert "cmd_qdisc()" in setup_txt
+    assert "cmd_uclamp_tier()" in setup_txt
+    assert "ip route get 1.1.1.1" in setup_txt
+    subprocess.run(["sh", "-n", str(hw_sh)], check=True)
+    subprocess.run(["bash", "-n", str(setup_sh)], check=True)
+    assert "buildQdiscApplySnippet(\"fq_codel\")" in sc_txt
+    assert "buildQdiscApplySnippet(\"cake\")" in sc_txt
+
+    # 7. MainActivity toggle (default ON) & live temp/tier readout
+    assert "護電池自動降溫保護" in main_txt
+    assert "40°C 溫和降檔／42°C 護電池降溫，38.5°C 自動恢復" in main_txt
+    assert "mSwSmartSceneThermal" in main_txt
+    assert "目前運作檔位：" in main_txt
+

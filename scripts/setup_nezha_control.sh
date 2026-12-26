@@ -115,6 +115,8 @@ Commands:
   freeze <pkg>          Safely freeze package (pm disable-user --user 0 <pkg>)
   unfreeze <pkg>        Restore frozen package (pm enable <pkg>)
   list-frozen           List disabled packages (pm list packages -d)
+  qdisc <cake|fq|fq_codel>  Switch active default-route tc qdisc (never touches IMS)
+  uclamp-tier <0|1|2>   Apply adaptive uclamp tier (0=full, 1=cool, 2=protect/restore)
   status                Show charger node availability and current state
 EOF
 }
@@ -178,6 +180,85 @@ cmd_bypass() {
     return 1
 }
 
+cmd_qdisc() {
+    local mode="$1"
+    case "${mode}" in
+        cake|fq|fq_codel) ;;
+        *)
+            echo "[nezha_control_helper] Invalid qdisc mode: ${mode} (expected cake|fq|fq_codel)" >&2
+            return 1
+            ;;
+    esac
+
+    setprop persist.sys.nezha.net_qdisc "${mode}" 2>/dev/null || true
+    local applied="${mode}"
+    local iface=""
+    iface="$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+    if [ -n "${iface}" ] && command -v tc >/dev/null 2>&1; then
+        case "${mode}" in
+            cake)
+                if tc qdisc replace dev "${iface}" root cake besteffort nat 2>/dev/null; then
+                    applied="cake"
+                elif tc qdisc replace dev "${iface}" root fq 2>/dev/null; then
+                    applied="fq"
+                elif tc qdisc replace dev "${iface}" root fq_codel 2>/dev/null; then
+                    applied="fq_codel"
+                fi
+                ;;
+            fq)
+                if tc qdisc replace dev "${iface}" root fq 2>/dev/null; then
+                    applied="fq"
+                elif tc qdisc replace dev "${iface}" root fq_codel 2>/dev/null; then
+                    applied="fq_codel"
+                fi
+                ;;
+            fq_codel)
+                if tc qdisc replace dev "${iface}" root fq_codel 2>/dev/null; then
+                    applied="fq_codel"
+                elif tc qdisc replace dev "${iface}" root fq 2>/dev/null; then
+                    applied="fq"
+                fi
+                ;;
+        esac
+    fi
+    if [ -w /proc/sys/net/core/default_qdisc ]; then
+        printf '%s\n' "${applied}" > /proc/sys/net/core/default_qdisc 2>/dev/null || true
+    fi
+    echo "[OK] qdisc=${applied} iface=${iface:-none}"
+    return 0
+}
+
+cmd_uclamp_tier() {
+    local tier="$1"
+    local bk_dir="/data/adb/nezha_hw_backup"
+    case "${tier}" in
+        0)
+            [ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '10\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true
+            [ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && printf '1\n' > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true
+            [ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '5\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true
+            [ -w /dev/cpuctl/background/cpu.uclamp.max ] && printf '50\n' > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true
+            ;;
+        1)
+            [ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '5\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true
+            [ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && printf '1\n' > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true
+            [ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '3\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true
+            [ -w /dev/cpuctl/background/cpu.uclamp.max ] && printf '50\n' > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true
+            ;;
+        2)
+            [ -f "${bk_dir}/uclamp_top_app_min" ] && [ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && cat "${bk_dir}/uclamp_top_app_min" > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true
+            [ -f "${bk_dir}/uclamp_top_app_latency" ] && [ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && cat "${bk_dir}/uclamp_top_app_latency" > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true
+            [ -f "${bk_dir}/uclamp_fg_min" ] && [ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && cat "${bk_dir}/uclamp_fg_min" > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true
+            [ -f "${bk_dir}/uclamp_bg_max" ] && [ -w /dev/cpuctl/background/cpu.uclamp.max ] && cat "${bk_dir}/uclamp_bg_max" > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true
+            ;;
+        *)
+            echo "[nezha_control_helper] Invalid uclamp tier: ${tier} (expected 0|1|2)" >&2
+            return 1
+            ;;
+    esac
+    echo "[OK] uclamp_tier=${tier}"
+    return 0
+}
+
 cmd_freeze() {
     local pkg="$1"
     validate_pkg "${pkg}" || return 1
@@ -194,6 +275,8 @@ cmd_status() {
     echo "MCA_NODE=${MCA_NODE} (exists=$([ -e "${MCA_NODE}" ] && echo yes || echo no))"
     echo "SMART_NIGHT_NODE=${SMART_NIGHT_NODE} (exists=$([ -e "${SMART_NIGHT_NODE}" ] && echo yes || echo no))"
     echo "persist.sys.nezha.bypass_charge=$(getprop persist.sys.nezha.bypass_charge)"
+    echo "persist.sys.nezha.net_qdisc=$(getprop persist.sys.nezha.net_qdisc)"
+    echo "persist.sys.nezha.active_scene=$(getprop persist.sys.nezha.active_scene)"
     echo "battery_capacity=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo unknown)"
     echo "battery_status=$(cat /sys/class/power_supply/battery/status 2>/dev/null || echo unknown)"
 }
@@ -202,6 +285,14 @@ case "${1:-}" in
     bypass)
         [ $# -lt 2 ] && { usage; exit 1; }
         cmd_bypass "$2"
+        ;;
+    qdisc)
+        [ $# -lt 2 ] && { usage; exit 1; }
+        cmd_qdisc "$2"
+        ;;
+    uclamp-tier)
+        [ $# -lt 2 ] && { usage; exit 1; }
+        cmd_uclamp_tier "$2"
         ;;
     freeze)
         [ $# -lt 2 ] && { usage; exit 1; }

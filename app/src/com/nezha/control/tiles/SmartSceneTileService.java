@@ -12,7 +12,10 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Quick Settings Tile: Smart Scene Engine (game / video / normal auto-tuning).
+ * Quick Settings Tile: Smart Scene Engine (game / game_cool / game_protect / video / normal).
+ * Subtitles map from persist.sys.nezha.active_scene via {@link SmartSceneConfig#describeScene}:
+ *   game -> 遊戲滿血, game_cool -> 溫和降溫, game_protect -> 護電池省溫,
+ *   video -> 影音省電, normal -> 日常待命.
  * Safely appends/removes NezhaSceneService in enabled_accessibility_services without
  * overwriting any other accessibility service.
  */
