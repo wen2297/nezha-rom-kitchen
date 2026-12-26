@@ -14,4 +14,5 @@
     <string name="section_tools">系統管理與進階工具</string>
 
     <string name="overlay_channel_name">即時更新率疊層</string>
+    <string name="scene_service_desc">事件驅動智慧場景引擎：僅偵測前景 App 切換（零輪詢、不讀取螢幕內容），自動套用遊戲或影音調校並於離開時還原基準設定。</string>
 </resources>

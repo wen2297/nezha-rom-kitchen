@@ -31,3 +31,9 @@ Dolby
 daxService
 com.miui.misound
 com.dolby.daxservice
+
+# --- 遊戲溫控與安全中心保護（改由 App 內可逆開關管理）---
+SecurityCenter
+com.miui.securitycenter
+Joyose
+com.xiaomi.joyose

@@ -519,7 +519,7 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "BypassChargeTileService" not in manifest_txt
     assert "ScreenshotBypassTileService" in manifest_txt
     assert "SceneSwitchReceiver" in manifest_txt
-    assert manifest_txt.count("<service") == 18, "Expected 2 existing FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices"
+    assert manifest_txt.count("<service") == 20, "Expected 2 existing FGS + 6 existing QS TileServices + 11 .tiles.* QS TileServices + NezhaSceneService"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
@@ -2442,13 +2442,15 @@ def test_manifest_covers_all_activities_and_intent_targets():
     # 1. Every *Activity.java and *Service.java (incl. *TileService.java) under app/src must be declared
     activity_classes = sorted(p.stem for p in app_src_dir.rglob("*Activity.java"))
     service_classes = sorted(p.stem for p in app_src_dir.rglob("*Service.java"))
-    assert len(activity_classes) >= 11, f"Expected all Control activities, got: {activity_classes}"
+    assert len(activity_classes) >= 12, f"Expected all Control activities, got: {activity_classes}"
     assert "RefreshModeTileService" in service_classes
     assert "PrivateDnsTileService" in service_classes
     assert "TileBypassChargeService" in service_classes
     assert "BypassChargeTileService" not in service_classes
     assert "ScreenshotBypassTileService" in service_classes
-    assert len(service_classes) == 18, f"Expected 18 services (2 FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices), got: {service_classes}"
+    assert "SmartSceneTileService" in service_classes
+    assert "NezhaSceneService" in service_classes
+    assert len(service_classes) == 20, f"Expected 20 services (2 FGS + 6 existing QS TileServices + 11 .tiles.* QS TileServices + NezhaSceneService), got: {service_classes}"
 
     # 2. Every Intent(..., XxxActivity.class | XxxService.class) target referenced anywhere in app/src must be declared
     referenced_targets = set(activity_classes) | set(service_classes)
@@ -2463,6 +2465,8 @@ def test_manifest_covers_all_activities_and_intent_targets():
             or f'android:name="com.nezha.control.{comp}"' in manifest_txt
             or f'android:name=".tiles.{comp}"' in manifest_txt
             or f'android:name="com.nezha.control.tiles.{comp}"' in manifest_txt
+            or f'android:name=".scene.{comp}"' in manifest_txt
+            or f'android:name="com.nezha.control.scene.{comp}"' in manifest_txt
         ), (
             f"Component '{comp}' missing from app/AndroidManifest.xml!"
         )
@@ -2491,6 +2495,8 @@ def test_manifest_covers_all_activities_and_intent_targets():
                 or f'"com.nezha.control.{comp}"' in xmltree
                 or f'".tiles.{comp}"' in xmltree
                 or f'"com.nezha.control.tiles.{comp}"' in xmltree
+                or f'".scene.{comp}"' in xmltree
+                or f'"com.nezha.control.scene.{comp}"' in xmltree
             ), (
                 f"Component '{comp}' missing inside compiled NezhaControl.apk AndroidManifest.xml!"
             )
@@ -4335,7 +4341,7 @@ def test_v270_locale_vulkan_static_safety_checks():
     assert "angle_gl_driver_all_angle=1" not in prop_txt
 
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert len(re.findall(r"<service\b", manifest_txt)) == 18
+    assert len(re.findall(r"<service\b", manifest_txt)) == 20
     assert "CHANGE_CONFIGURATION" not in manifest_txt
 
     cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
@@ -4731,8 +4737,8 @@ def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
     assert "BypassChargeTileService" not in manifest_txt
     assert "PrivateDnsTileService" in manifest_txt
     assert "TileBypassChargeService" in manifest_txt
-    assert len(re.findall(r"<service\b", manifest_txt)) == 18
-    assert len(re.findall(r"<activity\b", manifest_txt)) == 11
+    assert len(re.findall(r"<service\b", manifest_txt)) == 20
+    assert len(re.findall(r"<activity\b", manifest_txt)) == 12
 
     # Verify 6 transparent-background pure-white 24dp vector tile icons exist and are bound
     expected_icons = {
@@ -5912,6 +5918,106 @@ def test_ten_core_qs_tiles_manifest_pending_intent_and_props():
         assert f'"{label}"' in main_txt, f"MainActivity pinning card missing label {label}"
 
 
+def test_joyose_reversible_smart_scene_and_battery_stats():
+    import re
+    # 1. Joyose & SecurityCenter protection (never hard-debloat Joyose)
+    debloat_custom = REPO_ROOT / "config" / "debloat_custom.list"
+    if debloat_custom.is_file():
+        lines = [
+            ln.split("#", 1)[0].strip()
+            for ln in debloat_custom.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        ]
+        assert "Joyose" not in lines
+        assert "com.xiaomi.joyose" not in lines
 
+    keep_tw_lines = {
+        ln.split("#", 1)[0].strip()
+        for ln in (REPO_ROOT / "config" / "keep_tw.list").read_text(encoding="utf-8").splitlines()
+        if ln.strip() and not ln.strip().startswith("#")
+    }
+    for entry in ("SecurityCenter", "com.miui.securitycenter", "Joyose", "com.xiaomi.joyose"):
+        assert entry in keep_tw_lines, f"keep_tw.list missing {entry}"
 
+    keep_custom = REPO_ROOT / "config" / "keep_custom.list"
+    if keep_custom.is_file():
+        keep_custom_lines = {
+            ln.split("#", 1)[0].strip()
+            for ln in keep_custom.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.strip().startswith("#")
+        }
+        for entry in ("SecurityCenter", "com.miui.securitycenter", "Joyose", "com.xiaomi.joyose"):
+            assert entry in keep_custom_lines, f"keep_custom.list missing {entry}"
 
+    joyose_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "JoyoseHelper.java").read_text(encoding="utf-8")
+    assert "pm disable-user --user 0 " in joyose_txt
+    assert "pm uninstall -k --user 0 " in joyose_txt
+    assert "cmd package install-existing " in joyose_txt
+    assert "pm enable " in joyose_txt
+
+    # 2. Manifest declarations for NezhaSceneService, SmartSceneTileService, BatteryStatsActivity
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    scene_m = re.search(r'<service[^>]*android:name="\.scene\.NezhaSceneService".*?</service>', manifest_txt, re.DOTALL)
+    assert scene_m is not None, "Manifest missing .scene.NezhaSceneService"
+    scene_block = scene_m.group(0)
+    assert 'android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"' in scene_block
+    assert "android.accessibilityservice.AccessibilityService" in scene_block
+    assert '@xml/nezha_scene_service_config' in scene_block
+
+    tile_m = re.search(r'<service[^>]*android:name="\.tiles\.SmartSceneTileService".*?</service>', manifest_txt, re.DOTALL)
+    assert tile_m is not None, "Manifest missing .tiles.SmartSceneTileService"
+    tile_block = tile_m.group(0)
+    assert 'android:exported="true"' in tile_block
+    assert 'android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"' in tile_block
+    assert 'android:label="智慧場景"' in tile_block
+    assert 'android:icon="@drawable/ic_tile_scene"' in tile_block
+
+    batt_m = re.search(r'<activity[^>]*android:name="\.BatteryStatsActivity"[^>]*/?>', manifest_txt)
+    assert batt_m is not None, "Manifest missing .BatteryStatsActivity"
+
+    # 3. Accessibility config strictly listens only to typeWindowStateChanged
+    cfg_txt = (REPO_ROOT / "app" / "res" / "xml" / "nezha_scene_service_config.xml").read_text(encoding="utf-8")
+    assert 'android:accessibilityEventTypes="typeWindowStateChanged"' in cfg_txt
+    assert 'android:notificationTimeout="200"' in cfg_txt
+    assert 'android:canRetrieveWindowContent="false"' in cfg_txt
+    assert 'android:accessibilityFlags="flagDefault"' in cfg_txt
+
+    # 4. Zero-polling enforcement + SmartSceneConfig safe merge & real NezhaProps keys
+    for rel in (
+        "app/src/com/nezha/control/scene/NezhaSceneService.java",
+        "app/src/com/nezha/control/BatteryStatsActivity.java",
+        "app/src/com/nezha/control/BatteryStatsHelper.java",
+    ):
+        src = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert not re.search(r"\bwhile\s*\(\s*true\s*\)", src), f"{rel} must not use while (true) polling loops"
+        assert "ScheduledExecutorService" not in src and "java.util.Timer" not in src and "Thread.sleep" not in src, (
+            f"{rel} must not use timers or sleep-polling"
+        )
+
+    sc_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "scene" / "SmartSceneConfig.java").read_text(encoding="utf-8")
+    for prop in (
+        "NezhaProps.PROP_SMART_SCENE",
+        "NezhaProps.PROP_ACTIVE_SCENE",
+        "NezhaProps.PROP_UCLAMP_SMOOTH",
+        "NezhaProps.PROP_UNLOCK_FPS_THROTTLE",
+        "NezhaProps.PROP_SPEAKER_PROFILE",
+        "NezhaProps.PROP_GAMING_NET",
+        "NezhaProps.PROP_RELAX_BG_KILL",
+    ):
+        assert prop in sc_txt, f"SmartSceneConfig missing {prop}"
+    assert "enabled_accessibility_services" in sc_txt
+    assert "LinkedHashSet" in sc_txt
+
+    # 5. BatteryStatsHelper covers health, endurance, Deep Sleep, top 10 & reset
+    bh_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "BatteryStatsHelper.java").read_text(encoding="utf-8")
+    assert "/sys/class/power_supply/battery" in bh_txt
+    assert "dumpsys batterystats --reset" in bh_txt
+
+    # 6. MainActivity wires Smart Scene card, reversible Joyose toggle, BatteryStats entry, and QS tile pinning
+    main_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "智慧場景自動切換" in main_txt
+    assert "Joyose 雲控狀態" in main_txt
+    assert "showCustomSceneListDialog(" in main_txt
+    assert "BatteryStatsActivity.class" in main_txt
+    assert "SmartSceneTileService.class" in main_txt
+    assert '"智慧場景"' in main_txt

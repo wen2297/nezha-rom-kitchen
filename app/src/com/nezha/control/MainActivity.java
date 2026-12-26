@@ -87,6 +87,9 @@ public class MainActivity extends Activity {
     private Switch mSwUnlockFpsThrottle;
     private Switch mSwRelaxBgKill;
     private Switch mSwSceneAuto;
+    private Switch mSwSmartScene;
+    private TextView mSmartSceneStatusTv;
+    private Switch mSwJoyose;
 
     // Tab 2: Display, Hardware & Biometrics
     private UiTheme.SegmentedGroup mSegHz;
@@ -582,7 +585,86 @@ public class MainActivity extends Activity {
         });
         page.addView(smoothCard);
 
-        // 5. Quick Settings Tiles One-Tap Pinning Card (all 10 core tiles)
+        // 4b. Event-driven Smart Scene Engine + Reversible Joyose Toggle
+        LinearLayout smartCard = UiTheme.makeCard(this);
+        smartCard.addView(UiTheme.makeSectionHeader(this, "🤖 智慧場景自動切換"));
+
+        mSmartSceneStatusTv = new TextView(this);
+        mSmartSceneStatusTv.setText("目前偵測場景：已關閉（純事件驅動，待機 0 輪詢）");
+        mSmartSceneStatusTv.setTextColor(UiTheme.COLOR_CYAN);
+        mSmartSceneStatusTv.setTextSize(12f);
+        mSmartSceneStatusTv.setPadding(0, 0, 0, UiTheme.dp(this, 4));
+        smartCard.addView(mSmartSceneStatusTv);
+
+        mSwSmartScene = UiTheme.makeSwitchRow(
+                this, smartCard,
+                "啟用智慧場景引擎 (NezhaSceneService)",
+                "偵測前景 App 切換遊戲／影音／日常，退出自動還原基準設定",
+                false
+        );
+        mSwSmartScene.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                boolean ok = com.nezha.control.scene.SmartSceneConfig.setEngineEnabled(getApplicationContext(), checked);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    Toast.makeText(
+                            this,
+                            ok ? (checked ? "已啟用智慧場景引擎" : "已關閉智慧場景並還原基準")
+                               : "切換智慧場景失敗（請確認 Root 授權）",
+                            Toast.LENGTH_SHORT
+                    ).show();
+                    refreshAllStatesAsync();
+                });
+            });
+        });
+
+        Button btnGameList = UiTheme.makePillButton(this, "遊戲自訂名單", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        btnGameList.setOnClickListener(v -> showCustomSceneListDialog(
+                "遊戲自訂名單",
+                com.nezha.control.scene.SmartSceneConfig.KEY_CUSTOM_GAMES
+        ));
+        Button btnVideoList = UiTheme.makePillButton(this, "影音自訂名單", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        btnVideoList.setOnClickListener(v -> showCustomSceneListDialog(
+                "影音自訂名單",
+                com.nezha.control.scene.SmartSceneConfig.KEY_CUSTOM_VIDEOS
+        ));
+        smartCard.addView(makeTwoColRow(btnGameList, btnVideoList));
+
+        smartCard.addView(UiTheme.makeDivider(this));
+
+        mSwJoyose = UiTheme.makeSwitchRow(
+                this, smartCard,
+                "Joyose 雲控狀態",
+                "停用可避免雲端鎖幀，但重度遊戲發熱與耗電會上升；隨時可一鍵還原",
+                true
+        );
+        mSwJoyose.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                IntegrityHelper.OpResult res = JoyoseHelper.setEnabled(checked);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                });
+            });
+        });
+        page.addView(smartCard);
+
+        // 4c. On-Demand Detailed Battery Diagnostics Entry Card
+        LinearLayout battDiagCard = UiTheme.makeCard(this);
+        battDiagCard.addView(UiTheme.makeSectionHeader(this, "🔋 詳細耗電診斷"));
+        TextView battDiagDesc = new TextView(this);
+        battDiagDesc.setText("隨開隨讀原生電池健康、續航耗電率 (%/hr)、Deep Sleep、耗電 App 排行與背景喚醒元兇（零背景取樣）。");
+        battDiagDesc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        battDiagDesc.setTextSize(12f);
+        battDiagCard.addView(battDiagDesc);
+        Button openBattStatsBtn = makeFullBtn("開啟詳細耗電診斷頁 →", UiTheme.COLOR_ACCENT, Color.WHITE);
+        openBattStatsBtn.setOnClickListener(v -> startActivity(new Intent(this, BatteryStatsActivity.class)));
+        battDiagCard.addView(openBattStatsBtn);
+        page.addView(battDiagCard);
+
+        // 5. Quick Settings Tiles One-Tap Pinning Card (11 core tiles incl. Smart Scene)
         LinearLayout tilesCard = UiTheme.makeCard(this);
         tilesCard.addView(UiTheme.makeSectionHeader(this, "🧩 控制中心快捷磁磚（一鍵釘選）"));
         TextView tilesDesc = new TextView(this);
@@ -602,32 +684,43 @@ public class MainActivity extends Activity {
                 com.nezha.control.tiles.FaceStrongTileService.class,
                 com.nezha.control.tiles.NetworkGamingTileService.class,
                 com.nezha.control.tiles.IntegrityTileService.class,
-                com.nezha.control.tiles.ArtOptTileService.class
+                com.nezha.control.tiles.ArtOptTileService.class,
+                com.nezha.control.tiles.SmartSceneTileService.class
         };
         final String[] tileLabels = {
                 "相簿雙模式", "快速自動亮度", "絲滑遊戲調度", "喇叭音效", "高刷新率解鎖",
-                "後台溫和保活", "人臉強認證", "4G 遊戲網路", "Keybox 三綠", "ART 效能整理"
+                "後台溫和保活", "人臉強認證", "4G 遊戲網路", "Keybox 三綠", "ART 效能整理",
+                "智慧場景"
         };
         final int[] tileIcons = {
                 R.drawable.ic_tile_photos, R.drawable.ic_tile_brightness, R.drawable.ic_tile_perf_overlay,
                 R.drawable.ic_tile_speaker, R.drawable.ic_tile_refresh, R.drawable.ic_tile_shield,
                 R.drawable.ic_tile_shield, R.drawable.ic_tile_network, R.drawable.ic_tile_shield,
-                R.drawable.ic_tile_art
+                R.drawable.ic_tile_art, R.drawable.ic_tile_scene
         };
         for (int i = 0; i < tileClasses.length; i += 2) {
             final int i1 = i;
-            Button left = UiTheme.makePillButton(this, "+ " + tileLabels[i1], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
-            left.setTextSize(11.5f);
-            left.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
-                    this, tileClasses[i1], tileLabels[i1], tileIcons[i1]
-            ));
-            final int i2 = i + 1;
-            Button right = UiTheme.makePillButton(this, "+ " + tileLabels[i2], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
-            right.setTextSize(11.5f);
-            right.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
-                    this, tileClasses[i2], tileLabels[i2], tileIcons[i2]
-            ));
-            tilesCard.addView(makeTwoColRow(left, right));
+            if (i + 1 < tileClasses.length) {
+                Button left = UiTheme.makePillButton(this, "+ " + tileLabels[i1], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+                left.setTextSize(11.5f);
+                left.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
+                        this, tileClasses[i1], tileLabels[i1], tileIcons[i1]
+                ));
+                final int i2 = i + 1;
+                Button right = UiTheme.makePillButton(this, "+ " + tileLabels[i2], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+                right.setTextSize(11.5f);
+                right.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
+                        this, tileClasses[i2], tileLabels[i2], tileIcons[i2]
+                ));
+                tilesCard.addView(makeTwoColRow(left, right));
+            } else {
+                Button single = makeFullBtn("+ " + tileLabels[i1], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_CYAN);
+                single.setTextSize(12f);
+                single.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
+                        this, tileClasses[i1], tileLabels[i1], tileIcons[i1]
+                ));
+                tilesCard.addView(single);
+            }
         }
         page.addView(tilesCard);
 
@@ -1547,6 +1640,69 @@ public class MainActivity extends Activity {
         return fallback;
     }
 
+    private void showCustomSceneListDialog(String title, String prefKey) {
+        Set<String> existing = com.nezha.control.scene.SmartSceneConfig.getCustomPackages(this, prefKey);
+        StringBuilder sb = new StringBuilder();
+        for (String pkg : existing) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(pkg);
+        }
+
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        int pad = UiTheme.dp(this, 16);
+        wrap.setPadding(pad, UiTheme.dp(this, 8), pad, UiTheme.dp(this, 4));
+
+        TextView hint = new TextView(this);
+        hint.setText("每行輸入一個套件名稱（例如 com.miHoYo.GenshinImpact 或 tv.danmaku.bili），留空代表不覆寫系統分類。");
+        hint.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        hint.setTextSize(12f);
+        hint.setPadding(0, 0, 0, UiTheme.dp(this, 8));
+        wrap.addView(hint);
+
+        EditText input = new EditText(this);
+        input.setText(sb.toString());
+        input.setHint("com.example.game\ncom.example.video");
+        input.setMinLines(4);
+        input.setMaxLines(10);
+        input.setGravity(Gravity.TOP | Gravity.START);
+        input.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
+        input.setHintTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        wrap.addView(input);
+
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setView(wrap)
+                .setPositiveButton("儲存", (d, w) -> {
+                    Set<String> updated = new java.util.LinkedHashSet<>();
+                    String raw = input.getText() != null ? input.getText().toString() : "";
+                    int invalidCount = 0;
+                    for (String line : raw.split("\\r?\\n")) {
+                        String pkg = line.trim();
+                        if (pkg.isEmpty()) continue;
+                        if (pkg.matches("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$")) {
+                            updated.add(pkg);
+                        } else {
+                            invalidCount++;
+                        }
+                    }
+                    com.nezha.control.scene.SmartSceneConfig.setCustomPackages(getApplicationContext(), prefKey, updated);
+                    String msg = "已儲存 " + updated.size() + " 個套件"
+                            + (invalidCount > 0 ? ("（略過 " + invalidCount + " 筆無效格式）") : "");
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("清空", (d, w) -> {
+                    com.nezha.control.scene.SmartSceneConfig.setCustomPackages(
+                            getApplicationContext(),
+                            prefKey,
+                            new java.util.LinkedHashSet<>()
+                    );
+                    Toast.makeText(this, "已清空" + title, Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
     private void refreshAllStatesAsync() {
         mExecutor.execute(() -> {
             // 1. Read sticky battery intent (zero-root, zero-fork)
@@ -1568,6 +1724,8 @@ public class MainActivity extends Activity {
             final boolean uclampSmooth = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1"));
             final boolean unlockFpsThrottle = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "1"));
             final boolean relaxBgKill = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_RELAX_BG_KILL, "1"));
+            final boolean smartSceneOn = com.nezha.control.scene.SmartSceneConfig.isEngineEnabled();
+            final String activeScene = com.nezha.control.scene.SmartSceneConfig.getActiveScene();
             final boolean lock120 = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_LOCK_120HZ, "0"));
             final String touchRate = TouchControlHelper.getSavedRateMode();
             final boolean touchWet = TouchControlHelper.getSavedWetMode();
@@ -1602,21 +1760,28 @@ public class MainActivity extends Activity {
             String batchCmd = "echo \"UID=$(id -u)\"\n"
                     + BootScriptSyncHelper.buildSyncShellSnippet(true)
                     + "echo \"ZRAM=$(cat " + KernelTuningHelper.ZRAM_STATUS_FILE + " 2>/dev/null || echo unknown)\"\n"
-                    + "echo \"DFPS=$(cat " + DisplayRefreshHelper.MI_DISPLAY_DYNAMIC_FPS_PATH + " 2>/dev/null || echo -)\"\n";
+                    + "echo \"DFPS=$(cat " + DisplayRefreshHelper.MI_DISPLAY_DYNAMIC_FPS_PATH + " 2>/dev/null || echo -)\"\n"
+                    + "if pm list packages -e " + JoyoseHelper.PKG + " 2>/dev/null | grep -qx 'package:" + JoyoseHelper.PKG + "'; then echo \"JOYOSE=1\"; "
+                    + "elif (pm list packages -d " + JoyoseHelper.PKG + " 2>/dev/null; pm list packages -u " + JoyoseHelper.PKG + " 2>/dev/null) | grep -qx 'package:" + JoyoseHelper.PKG + "'; then echo \"JOYOSE=0\"; "
+                    + "else echo \"JOYOSE=1\"; fi\n";
             SuExecutor.Result batchRes = SuExecutor.execRoot(batchCmd);
 
             boolean rootUidZero = false;
             String zramStatusRaw = "unknown";
             String dynFpsRaw = "-";
+            boolean joyoseEnabledVal = true;
             if (batchRes.ok && batchRes.stdout != null) {
                 for (String line : batchRes.stdout.split("\\r?\\n")) {
                     String t = line.trim();
                     if ("UID=0".equals(t)) rootUidZero = true;
                     else if (t.startsWith("ZRAM=")) zramStatusRaw = t.substring(5).trim();
                     else if (t.startsWith("DFPS=")) dynFpsRaw = t.substring(5).trim();
+                    else if ("JOYOSE=0".equals(t)) joyoseEnabledVal = false;
+                    else if ("JOYOSE=1".equals(t)) joyoseEnabledVal = true;
                 }
             }
             final boolean rootOk = rootUidZero;
+            final boolean joyoseOn = joyoseEnabledVal;
             final String zramStatus = zramStatusRaw.isEmpty() ? "unknown" : zramStatusRaw;
             final String bootSyncSummary = rootOk ? BootScriptSyncHelper.parseSyncTag(batchRes.stdout) : "等待 Root 授權";
             final String minHz = PrivilegedHelper.getSetting(this, "system", "min_refresh_rate", "未設定");
@@ -1638,6 +1803,7 @@ public class MainActivity extends Activity {
                     + " · " + String.format(Locale.US, "%.1f°C", battTemp);
             final String powerSub = (bypass ? "旁路直供 ON" : "正常供電")
                     + " · " + (chargeLim > 0 ? ("上限 " + chargeLim + "%") : "無上限");
+            final String sceneDesc = com.nezha.control.scene.SmartSceneConfig.describeScene(smartSceneOn, activeScene);
             final String diag = "ROM v" + romVer + " | build_ts=" + (buildTs.isEmpty() ? "-" : buildTs)
                     + "\nprop control_code=" + (romCtrlCode.isEmpty() ? "-" : romCtrlCode)
                     + " | apk=" + appVcode
@@ -1648,6 +1814,9 @@ public class MainActivity extends Activity {
                     + " | relax_kill=" + (relaxBgKill ? "1" : "0")
                     + " | fast_ab=" + (fastAb ? "1" : "0")
                     + " | speaker=" + speakerProfile
+                    + "\nsmart_scene=" + (smartSceneOn ? "1" : "0")
+                    + " | active_scene=" + activeScene
+                    + " | joyose=" + (joyoseOn ? "1" : "0")
                     + "\ntouch=" + touchRate + " wet=" + (touchWet ? "1" : "0") + " edge=" + touchEdge
                     + " | ring=" + ringMode
                     + "\nnet=" + ccMode + " qdisc=" + netQdisc + " cgnat=" + (cgnatOn ? "1" : "0")
@@ -1681,6 +1850,7 @@ public class MainActivity extends Activity {
                 mStatSysValTv.setText(lock120 ? "鎖定 120Hz" : "LTPO 自適應");
                 mStatSysSubTv.setText("開機腳本：" + bootSyncSummary);
                 mBootScriptStatusTv.setText("ROM 內建 5 支開機腳本狀態：" + bootSyncSummary + "（三清刷機免接電腦自動部署）");
+                mSmartSceneStatusTv.setText("目前偵測場景：" + sceneDesc + "（純事件驅動，待機 0 輪詢）");
 
                 mPkgCacheBanner.setVisibility(cacheMismatch ? View.VISIBLE : View.GONE);
                 if (cacheMismatch) {
@@ -1693,6 +1863,8 @@ public class MainActivity extends Activity {
                 mSwUclampSmooth.setChecked(uclampSmooth);
                 mSwUnlockFpsThrottle.setChecked(unlockFpsThrottle);
                 mSwRelaxBgKill.setChecked(relaxBgKill);
+                mSwSmartScene.setChecked(smartSceneOn);
+                mSwJoyose.setChecked(joyoseOn);
                 mSwSceneAuto.setChecked(sceneAuto);
 
                 mSegHz.selectIndex(lock120 ? 1 : 0);

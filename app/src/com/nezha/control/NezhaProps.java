@@ -56,6 +56,8 @@ public final class NezhaProps {
     public static final String PROP_SPEAKER_PROFILE = "persist.sys.nezha.speaker_profile";
     public static final String PROP_GAMING_NET = "persist.sys.nezha.gaming_net";
     public static final String PROP_FACE_WEAK = "persist.sys.nezha.face_weak_enable";
+    public static final String PROP_SMART_SCENE = "persist.sys.nezha.smart_scene";
+    public static final String PROP_ACTIVE_SCENE = "persist.sys.nezha.active_scene";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;
