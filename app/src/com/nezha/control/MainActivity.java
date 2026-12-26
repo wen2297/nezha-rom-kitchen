@@ -293,6 +293,7 @@ public class MainActivity extends Activity {
         mRootPillTv = UiTheme.makePillBadge(this, "檢查 Root...", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
         mSafeModePillTv = UiTheme.makePillBadge(this, "正常模式", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
         mIntegrityPillTv = UiTheme.makePillBadge(this, "認證檢查中", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
+        mIntegrityPillTv.setOnClickListener(v -> startActivity(new Intent(this, IntegrityManagerActivity.class)));
 
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT

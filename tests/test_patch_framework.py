@@ -5792,7 +5792,9 @@ def test_integrity_local_attestation_selftest_and_launchers():
         "getCertificateChain(TEST_ATTEST_ALIAS)",
         "finally {",
         "ks.deleteEntry(TEST_ATTEST_ALIAS);",
-        "本機 Keybox 攔截生效（可進一步測三綠）",
+        "✓ 本機 Keybox 攔截生效（已回報 LOCKED + VERIFIED）",
+        "⚠ 未放置 Keybox，目前讀到的是手機原廠 TEE 憑證",
+        "✗ 目前回報為 UNLOCKED / UNVERIFIED（Keybox 未生效或未匯入）",
     ):
         assert token in ih_txt, f"IntegrityHelper missing token: {token}"
 
@@ -6170,4 +6172,173 @@ public class TestThermalTier {
     assert "40°C 溫和降檔／42°C 護電池降溫，38.5°C 自動恢復" in main_txt
     assert "mSwSmartSceneThermal" in main_txt
     assert "目前運作檔位：" in main_txt
+
+
+def test_integrity_keybox_import_and_root_of_trust_parser(tmp_path: Path):
+    import re
+    import subprocess
+
+    ima_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityManagerActivity.java").read_text(encoding="utf-8")
+    ih_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityHelper.java").read_text(encoding="utf-8")
+    main_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+
+    # 1. IntegrityManagerActivity import/remove buttons, SAF picker, temp file cleanup, and no outdated hint
+    for token in (
+        "📁 匯入 keybox.xml",
+        "🗑 移除已匯入 Keybox",
+        "Intent.ACTION_OPEN_DOCUMENT",
+        "Intent.EXTRA_MIME_TYPES",
+        '"text/xml"',
+        '"application/xml"',
+        "installKeyboxFromTempFile(",
+        "tempFile.delete()",
+        "IntegrityHelper.clearKeybox()",
+        "請點擊下方「匯入 keybox.xml」按鈕匯入有效的 OEM Keybox",
+    ):
+        assert token in ima_txt, f"IntegrityManagerActivity missing {token}"
+
+    assert "三綠Keybox" not in ima_txt, "Outdated hint referencing removed tab must be deleted"
+    assert "主頁「三綠Keybox」分頁" not in ima_txt
+    assert "getPrivateKey" not in ima_txt
+
+    # 2. MainActivity direct entries to IntegrityManagerActivity
+    assert main_txt.count("IntegrityManagerActivity.class") >= 2
+
+    # 3. IntegrityHelper target path, permissions, keybox existence guard, and RootOfTrust messages
+    for token in (
+        'KEYBOX_PATH = "/data/system/nezha_keybox.xml"',
+        "chmod 0644 ",
+        "hasKeyboxInstalled()",
+        "Keybox 已匯入！請清除 Google Play 商店資料並重開機後測三綠",
+        "⚠ 未放置 Keybox，目前讀到的是手機原廠 TEE 憑證",
+        "✓ 本機 Keybox 攔截生效（已回報 LOCKED + VERIFIED）",
+        "✗ 目前回報為 UNLOCKED / UNVERIFIED（Keybox 未生效或未匯入）",
+        "parseRootOfTrustFromExtension(",
+        "formatVerifiedBootState(",
+    ):
+        assert token in ih_txt, f"IntegrityHelper missing {token}"
+
+    # 4. Extract & execute real ASN.1 DER RootOfTrust parser from IntegrityHelper on JVM
+    m_block = re.search(
+        r"public static final class RootOfTrustInfo \{.*?public static final class AttestationSelfTestResult",
+        ih_txt,
+        re.DOTALL,
+    )
+    assert m_block is not None, "Could not locate RootOfTrustInfo/parser block in IntegrityHelper.java"
+    parser_code = m_block.group(0).rsplit("public static final class AttestationSelfTestResult", 1)[0]
+    # Remove parseRootOfTrust(X509Certificate) dependency on OID constant by providing OID constant
+    harness = tmp_path / "TestRotParser.java"
+    harness.write_text(
+        """
+import java.io.ByteArrayOutputStream;
+import java.math.BigInteger;
+import java.security.cert.X509Certificate;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+public class TestRotParser {
+    public static final String OID_ANDROID_ATTESTATION = "1.3.6.1.4.1.11129.2.1.17";
+
+""" + parser_code + """
+
+    static byte[] lenBytes(int len) {
+        if (len < 128) return new byte[]{(byte) len};
+        if (len < 256) return new byte[]{(byte) 0x81, (byte) len};
+        return new byte[]{(byte) 0x82, (byte) (len >> 8), (byte) (len & 0xFF)};
+    }
+    static byte[] wrap(int tag, byte[] content) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        b.write(tag);
+        byte[] lb = lenBytes(content.length);
+        b.write(lb, 0, lb.length);
+        b.write(content, 0, content.length);
+        return b.toByteArray();
+    }
+    static byte[] seq(byte[]... items) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        for (byte[] it : items) b.write(it, 0, it.length);
+        return wrap(0x30, b.toByteArray());
+    }
+    static byte[] ctx(int tagNum, byte[] content) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        if (tagNum < 31) {
+            b.write(0xA0 | tagNum);
+        } else {
+            b.write(0xBF);
+            List<Integer> parts = new ArrayList<>();
+            int v = tagNum;
+            parts.add(v & 0x7F);
+            v >>= 7;
+            while (v > 0) { parts.add((v & 0x7F) | 0x80); v >>= 7; }
+            for (int i = parts.size() - 1; i >= 0; i--) b.write(parts.get(i));
+        }
+        byte[] lb = lenBytes(content.length);
+        b.write(lb, 0, lb.length);
+        b.write(content, 0, content.length);
+        return b.toByteArray();
+    }
+    static byte[] derInt(int v) { return wrap(0x02, BigInteger.valueOf(v).toByteArray()); }
+    static byte[] derEnum(int v) { return wrap(0x0A, BigInteger.valueOf(v).toByteArray()); }
+    static byte[] derOct(byte[] d) { return wrap(0x04, d); }
+    static byte[] derBool(boolean v) { return new byte[]{0x01, 0x01, (byte) (v ? 0xFF : 0x00)}; }
+
+    static byte[] buildExt(boolean locked, int bootState) {
+        byte[] rot = seq(derOct(new byte[32]), derBool(locked), derEnum(bootState), derOct(new byte[32]));
+        byte[] tee = seq(ctx(1, wrap(0x31, derInt(2))), ctx(702, derInt(0)), ctx(704, rot), ctx(705, derInt(170000)));
+        byte[] kd = seq(derInt(300), derEnum(1), derInt(300), derEnum(1), derOct("nezha_check".getBytes()), derOct(new byte[0]), seq(), tee);
+        return derOct(kd);
+    }
+
+    public static void main(String[] args) {
+        RootOfTrustInfo r1 = parseRootOfTrustFromExtension(buildExt(true, 0));
+        if (r1 == null || !r1.parsed || !r1.deviceLocked || r1.verifiedBootState != 0) {
+            throw new AssertionError("Expected LOCKED + VERIFIED(0)");
+        }
+        if (!"VERIFIED (0)".equals(formatVerifiedBootState(r1.verifiedBootState))) {
+            throw new AssertionError("Bad format for 0");
+        }
+
+        RootOfTrustInfo r2 = parseRootOfTrustFromExtension(buildExt(false, 2));
+        if (r2 == null || !r2.parsed || r2.deviceLocked || r2.verifiedBootState != 2) {
+            throw new AssertionError("Expected UNLOCKED + UNVERIFIED(2)");
+        }
+        if (!"UNVERIFIED (2)".equals(formatVerifiedBootState(r2.verifiedBootState))) {
+            throw new AssertionError("Bad format for 2");
+        }
+
+        RootOfTrustInfo r3 = parseRootOfTrustFromExtension(buildExt(false, 1));
+        if (r3 == null || !r3.parsed || r3.deviceLocked || r3.verifiedBootState != 1) {
+            throw new AssertionError("Expected UNLOCKED + SELF_SIGNED(1)");
+        }
+        if (!"SELF_SIGNED (1)".equals(formatVerifiedBootState(r3.verifiedBootState))) {
+            throw new AssertionError("Bad format for 1");
+        }
+
+        RootOfTrustInfo r4 = parseRootOfTrustFromExtension(buildExt(true, 3));
+        if (r4 == null || !r4.parsed || !r4.deviceLocked || r4.verifiedBootState != 3) {
+            throw new AssertionError("Expected LOCKED + FAILED(3)");
+        }
+        if (!"FAILED (3)".equals(formatVerifiedBootState(r4.verifiedBootState))) {
+            throw new AssertionError("Bad format for 3");
+        }
+
+        // Malformed / missing tag 704 safely returns null
+        if (parseRootOfTrustFromExtension(null) != null) throw new AssertionError("null must return null");
+        if (parseRootOfTrustFromExtension(new byte[]{0x04, 0x02, 0x30, 0x00}) != null) throw new AssertionError("short must return null");
+        byte[] noRot = derOct(seq(derInt(300), derEnum(1), derInt(300), derEnum(1), derOct(new byte[4]), derOct(new byte[0]), seq(), seq(ctx(702, derInt(0)))));
+        if (parseRootOfTrustFromExtension(noRot) != null) throw new AssertionError("missing 704 must return null");
+
+        System.out.println("ROT_PARSER_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir()
+    subprocess.check_call(["javac", "-d", str(cls_dir), str(harness)])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestRotParser"], text=True)
+    assert "ROT_PARSER_OK" in out
+
 

@@ -121,9 +121,11 @@ public final class IntegrityHelper {
                 "KB_VAL=$(settings get secure " + SECURE_KEY_KEYBOX_XML + " 2>/dev/null)\n"
                         + "PIF_VAL=$(settings get secure " + SECURE_KEY_PIF + " 2>/dev/null)\n"
                         + "MT_VAL=$(settings get secure " + SECURE_KEY_KEYBOX_MTIME + " 2>/dev/null)\n"
-                        + "echo \"HAS_KB=$([ -n \\\"$KB_VAL\\\" ] && [ \\\"$KB_VAL\\\" != 'null' ] && echo 1 || echo 0)\"\n"
+                        + "HAS_KB_FILE=$([ -s " + KEYBOX_PATH + " ] && echo 1 || echo 0)\n"
+                        + "HAS_KB_SEC=$([ -n \"$KB_VAL\" ] && [ \"$KB_VAL\" != 'null' ] && echo 1 || echo 0)\n"
+                        + "echo \"HAS_KB=$([ \"$HAS_KB_FILE\" = '1' -o \"$HAS_KB_SEC\" = '1' ] && echo 1 || echo 0)\"\n"
                         + "echo \"HAS_BAK=$([ -s " + KEYBOX_BAK_PATH + " ] && echo 1 || echo 0)\"\n"
-                        + "echo \"HAS_PIF=$([ -n \\\"$PIF_VAL\\\" ] && [ \\\"$PIF_VAL\\\" != 'null' ] && echo 1 || echo 0)\"\n"
+                        + "echo \"HAS_PIF=$([ -n \"$PIF_VAL\" ] && [ \"$PIF_VAL\" != 'null' ] && echo 1 || echo 0)\"\n"
                         + "echo \"MTIME=${MT_VAL}\"\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
         boolean hasKb = false;
@@ -145,6 +147,19 @@ public final class IntegrityHelper {
 
         int targetCount = readTargetPackages().size();
         return new IntegrityStatus(true, selinux, kbEnabled, hasKb, hasBak, mtime, targetCount, hasPif);
+    }
+
+    /**
+     * Checks whether a Keybox is actually installed at /data/system/nezha_keybox.xml
+     * or Settings.Secure["nezha_keybox_xml"].
+     */
+    public static boolean hasKeyboxInstalled() {
+        SuExecutor.Result res = SuExecutor.execRoot(
+                "if [ -s " + KEYBOX_PATH + " ]; then echo HAS_KB=1; exit 0; fi\n"
+                        + "KB_VAL=$(settings get secure " + SECURE_KEY_KEYBOX_XML + " 2>/dev/null)\n"
+                        + "if [ -n \"$KB_VAL\" ] && [ \"$KB_VAL\" != 'null' ]; then echo HAS_KB=1; else echo HAS_KB=0; fi\n"
+        );
+        return res.ok && res.stdout != null && res.stdout.contains("HAS_KB=1");
     }
 
     public static boolean setKeyboxEnabled(boolean enable) {
@@ -248,7 +263,7 @@ public final class IntegrityHelper {
             }
             return new OpResult(true, "XML 結構與 PEM 金鑰鏈實測解析通過（" + validKeys + " 組金鑰）");
         } catch (Throwable t) {
-            return new OpResult(false, "Keybox 驗證失敗：" + t.getMessage());
+            return new OpResult(false, "Keybox 驗證失敗：" + t.getClass().getSimpleName());
         }
     }
 
@@ -284,7 +299,7 @@ public final class IntegrityHelper {
             conn.setConnectTimeout(15000);
             conn.setReadTimeout(15000);
             conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", "NezhaControl/2.1");
+            conn.setRequestProperty("User-Agent", "NezhaControl/2.8");
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
                 return new OpResult(false, "下載失敗 (HTTP " + code + ")");
@@ -327,6 +342,45 @@ public final class IntegrityHelper {
         return writeValidatedKeybox(decodedXml);
     }
 
+    /**
+     * Installs a validated keybox from a temporary app cache file into both:
+     *   1. /data/system/nezha_keybox.xml (mode 0644, backup at nezha_keybox.xml.bak)
+     *   2. Settings.Secure["nezha_keybox_xml"] (Base64 carrier for Android 17 SELinux Enforcing)
+     * Never prints or logs private key contents. Caller should delete tempFile in finally.
+     */
+    public static OpResult installKeyboxFromTempFile(java.io.File tempFile, String validatedXml) {
+        if (tempFile == null || !tempFile.isFile()) {
+            return new OpResult(false, "暫存 keybox 檔案建立失敗");
+        }
+        OpResult valid = validateKeyboxXml(validatedXml);
+        if (!valid.ok) {
+            return valid;
+        }
+        String b64 = Base64.encodeToString(validatedXml.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+        String tmpQuoted = PrivilegedHelper.shellQuote(tempFile.getAbsolutePath());
+        String script =
+                "mkdir -p /data/system\n"
+                        + "CUR_B64=$(settings get secure " + SECURE_KEY_KEYBOX_XML + " 2>/dev/null)\n"
+                        + "if [ -s " + KEYBOX_PATH + " ]; then\n"
+                        + "  cp -f " + KEYBOX_PATH + " " + KEYBOX_BAK_PATH + " 2>/dev/null || true\n"
+                        + "elif [ -n \"$CUR_B64\" ] && [ \"$CUR_B64\" != 'null' ]; then\n"
+                        + "  printf '%s' \"$CUR_B64\" | base64 -d > " + KEYBOX_BAK_PATH + " 2>/dev/null || true\n"
+                        + "fi\n"
+                        + "cp -f " + tmpQuoted + " " + KEYBOX_PATH + "\n"
+                        + "chmod 0644 " + KEYBOX_PATH + "\n"
+                        + "chown system:system " + KEYBOX_PATH + " 2>/dev/null || true\n"
+                        + "restorecon " + KEYBOX_PATH + " 2>/dev/null || true\n"
+                        + "settings put secure " + SECURE_KEY_KEYBOX_XML + " " + PrivilegedHelper.shellQuote(b64) + "\n"
+                        + "settings put secure " + SECURE_KEY_KEYBOX_MTIME + " \"$(date '+%Y-%m-%d %H:%M:%S')\"\n"
+                        + "setprop " + PROP_KEYBOX_ENABLE + " 1\n"
+                        + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
+        PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
+        if (!res.ok) {
+            return new OpResult(false, "寫入 Keybox 失敗（請確認已授權 Root）");
+        }
+        return new OpResult(true, "Keybox 已匯入！請清除 Google Play 商店資料並重開機後測三綠");
+    }
+
     private static OpResult writeValidatedKeybox(String xmlContent) {
         OpResult valid = validateKeyboxXml(xmlContent);
         if (!valid.ok) return valid;
@@ -340,20 +394,28 @@ public final class IntegrityHelper {
                         + "elif [ -f " + KEYBOX_PATH + " ]; then\n"
                         + "  cp -f " + KEYBOX_PATH + " " + KEYBOX_BAK_PATH + "\n"
                         + "fi\n"
+                        + "printf '%s' " + PrivilegedHelper.shellQuote(b64) + " | base64 -d > " + KEYBOX_PATH + "\n"
+                        + "chmod 0644 " + KEYBOX_PATH + "\n"
+                        + "chown system:system " + KEYBOX_PATH + " 2>/dev/null || true\n"
+                        + "restorecon " + KEYBOX_PATH + " 2>/dev/null || true\n"
                         + "settings put secure " + SECURE_KEY_KEYBOX_XML + " " + PrivilegedHelper.shellQuote(b64) + "\n"
                         + "settings put secure " + SECURE_KEY_KEYBOX_MTIME + " \"$(date '+%Y-%m-%d %H:%M:%S')\"\n"
                         + "setprop " + PROP_KEYBOX_ENABLE + " 1\n"
                         + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
         if (!res.ok) {
-            return new OpResult(false, "寫入 Settings.Secure[" + SECURE_KEY_KEYBOX_XML + "] 失敗：" + res.stderr);
+            return new OpResult(false, "寫入 Keybox 失敗：" + res.stderr);
         }
-        return new OpResult(true, valid.message + "；已備份舊檔、寫入 Settings.Secure 並重啟 gms.unstable！");
+        return new OpResult(true, valid.message + "；已備份舊檔、同步寫入 " + KEYBOX_PATH + " 與 Settings.Secure 並重啟 gms.unstable！");
     }
 
     public static OpResult restoreKeyboxBackup() {
         String script =
                 "if [ ! -s " + KEYBOX_BAK_PATH + " ]; then exit 2; fi\n"
+                        + "cp -f " + KEYBOX_BAK_PATH + " " + KEYBOX_PATH + "\n"
+                        + "chmod 0644 " + KEYBOX_PATH + "\n"
+                        + "chown system:system " + KEYBOX_PATH + " 2>/dev/null || true\n"
+                        + "restorecon " + KEYBOX_PATH + " 2>/dev/null || true\n"
                         + "BAK_B64=$(base64 " + KEYBOX_BAK_PATH + " | tr -d '\\r\\n')\n"
                         + "settings put secure " + SECURE_KEY_KEYBOX_XML + " \"$BAK_B64\"\n"
                         + "settings put secure " + SECURE_KEY_KEYBOX_MTIME + " \"$(date '+%Y-%m-%d %H:%M:%S') (restored)\"\n"
@@ -362,7 +424,7 @@ public final class IntegrityHelper {
         if (res.exitCode == 2) {
             return new OpResult(false, "找不到上次備份檔 (" + KEYBOX_BAK_PATH + ")");
         }
-        return new OpResult(res.ok, res.ok ? "已還原上次 Keybox 備份至 Settings.Secure 並重啟 gms.unstable" : ("還原失敗：" + res.stderr));
+        return new OpResult(res.ok, res.ok ? "已還原上次 Keybox 備份至 " + KEYBOX_PATH + " 與 Settings.Secure 並重啟 gms.unstable" : ("還原失敗：" + res.stderr));
     }
 
     public static OpResult clearKeybox() {
@@ -373,7 +435,7 @@ public final class IntegrityHelper {
                         + "rm -f " + KEYBOX_PATH + "\n"
                         + "am force-stop com.google.android.gms.unstable 2>/dev/null || true\n";
         PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
-        return new OpResult(res.ok, res.ok ? "已關閉並清除 Keybox，立即恢復原廠硬體證書鏈" : ("清除失敗：" + res.stderr));
+        return new OpResult(res.ok, res.ok ? "已移除 Keybox 並關閉攔截，立即恢復原廠硬體證書鏈" : ("清除失敗：" + res.stderr));
     }
 
     public static Set<String> readTargetPackages() {
@@ -447,6 +509,162 @@ public final class IntegrityHelper {
         return new OpResult(true, "已強制停止並清理 GMS / Play 商店 / Google 錢包快取");
     }
 
+    /**
+     * Parsed RootOfTrust (tag [704] inside teeEnforced tag [7]) from Android Key Attestation Extension.
+     */
+    public static final class RootOfTrustInfo {
+        public final boolean parsed;
+        public final boolean deviceLocked;
+        public final int verifiedBootState;
+
+        public RootOfTrustInfo(boolean parsed, boolean deviceLocked, int verifiedBootState) {
+            this.parsed = parsed;
+            this.deviceLocked = deviceLocked;
+            this.verifiedBootState = verifiedBootState;
+        }
+    }
+
+    public static String formatVerifiedBootState(int state) {
+        switch (state) {
+            case 0:
+                return "VERIFIED (0)";
+            case 1:
+                return "SELF_SIGNED (1)";
+            case 2:
+                return "UNVERIFIED (2)";
+            case 3:
+                return "FAILED (3)";
+            default:
+                return "UNKNOWN (" + state + ")";
+        }
+    }
+
+    public static RootOfTrustInfo parseRootOfTrust(X509Certificate leaf) {
+        if (leaf == null) return null;
+        try {
+            byte[] extVal = leaf.getExtensionValue(OID_ANDROID_ATTESTATION);
+            return parseRootOfTrustFromExtension(extVal);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * Lightweight pure-Java ASN.1 DER parser for Android Key Attestation Extension
+     * (OID 1.3.6.1.4.1.11129.2.1.17) -> KeyDescription -> teeEnforced [7] -> rootOfTrust [704].
+     */
+    public static RootOfTrustInfo parseRootOfTrustFromExtension(byte[] extVal) {
+        if (extVal == null || extVal.length < 8) return null;
+        try {
+            int[] pos = new int[]{0};
+            byte[] seqBytes;
+            if ((extVal[0] & 0xFF) == 0x04) {
+                seqBytes = readDerValue(extVal, pos, 0x04);
+                if (seqBytes == null) return null;
+            } else {
+                seqBytes = extVal;
+            }
+
+            int[] kdPos = new int[]{0};
+            byte[] kdBody = readDerValue(seqBytes, kdPos, 0x30);
+            if (kdBody == null) return null;
+
+            // KeyDescription fields:
+            // [0] attestationVersion, [1] attestationSecurityLevel,
+            // [2] keymasterVersion, [3] keymasterSecurityLevel,
+            // [4] attestationChallenge, [5] uniqueId, [6] softwareEnforced, [7] teeEnforced
+            int[] fPos = new int[]{0};
+            for (int i = 0; i < 7; i++) {
+                if (readDerValue(kdBody, fPos, -1) == null) return null;
+            }
+            byte[] teeBody = readDerValue(kdBody, fPos, 0x30);
+            if (teeBody == null) return null;
+
+            int tPos = 0;
+            while (tPos < teeBody.length) {
+                int b0 = teeBody[tPos++] & 0xFF;
+                int tagNum = b0 & 0x1F;
+                if (tagNum == 31) {
+                    tagNum = 0;
+                    int b;
+                    int count = 0;
+                    do {
+                        if (tPos >= teeBody.length || ++count > 4) return null;
+                        b = teeBody[tPos++] & 0xFF;
+                        tagNum = (tagNum << 7) | (b & 0x7F);
+                    } while ((b & 0x80) != 0);
+                }
+                int[] lenPos = new int[]{tPos};
+                int len = readDerLength(teeBody, lenPos);
+                if (len < 0 || lenPos[0] + len > teeBody.length) return null;
+                int valStart = lenPos[0];
+                tPos = valStart + len;
+
+                if (tagNum == 704) {
+                    byte[] rotWrap = Arrays.copyOfRange(teeBody, valStart, tPos);
+                    int[] rPos = new int[]{0};
+                    byte[] rotSeq = readDerValue(rotWrap, rPos, 0x30);
+                    if (rotSeq == null) return null;
+
+                    int[] rfPos = new int[]{0};
+                    // Field 0: verifiedBootKey (OCTET STRING 0x04)
+                    if (readDerValue(rotSeq, rfPos, 0x04) == null) return null;
+                    // Field 1: deviceLocked (BOOLEAN 0x01)
+                    byte[] lockedBytes = readDerValue(rotSeq, rfPos, 0x01);
+                    if (lockedBytes == null || lockedBytes.length < 1) return null;
+                    boolean deviceLocked = (lockedBytes[0] != 0);
+                    // Field 2: verifiedBootState (ENUMERATED 0x0A)
+                    byte[] stateBytes = readDerValue(rotSeq, rfPos, 0x0A);
+                    if (stateBytes == null || stateBytes.length < 1) return null;
+                    int bootState = 0;
+                    for (byte sb : stateBytes) {
+                        bootState = (bootState << 8) | (sb & 0xFF);
+                    }
+                    return new RootOfTrustInfo(true, deviceLocked, bootState);
+                }
+            }
+            return null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static int readDerLength(byte[] data, int[] pos) {
+        if (pos[0] >= data.length) return -1;
+        int first = data[pos[0]++] & 0xFF;
+        if ((first & 0x80) == 0) {
+            return first;
+        }
+        int numBytes = first & 0x7F;
+        if (numBytes == 0 || numBytes > 4 || pos[0] + numBytes > data.length) {
+            return -1;
+        }
+        int len = 0;
+        for (int i = 0; i < numBytes; i++) {
+            len = (len << 8) | (data[pos[0]++] & 0xFF);
+        }
+        return len;
+    }
+
+    private static byte[] readDerValue(byte[] data, int[] pos, int expectedTag) {
+        if (pos[0] >= data.length) return null;
+        int b0 = data[pos[0]++] & 0xFF;
+        if ((b0 & 0x1F) == 31) {
+            int count = 0;
+            while (pos[0] < data.length && ++count <= 4) {
+                if ((data[pos[0]++] & 0x80) == 0) break;
+            }
+        }
+        if (expectedTag >= 0 && b0 != expectedTag) {
+            return null;
+        }
+        int len = readDerLength(data, pos);
+        if (len < 0 || pos[0] + len > data.length) return null;
+        byte[] out = Arrays.copyOfRange(data, pos[0], pos[0] + len);
+        pos[0] += len;
+        return out;
+    }
+
     public static final class AttestationSelfTestResult {
         public final boolean ok;
         public final boolean intercepted;
@@ -474,12 +692,14 @@ public final class IntegrityHelper {
 
     /**
      * Generate a temporary EC key in AndroidKeyStore with attestation challenge "nezha_check",
-     * inspect the returned certificate chain, and ALWAYS delete the temporary key in finally.
-     * Never prints or logs any private key material.
+     * inspect the returned certificate chain + RootOfTrust (deviceLocked & verifiedBootState),
+     * and ALWAYS delete the temporary key in finally. Never prints or logs any private key material.
      */
     public static AttestationSelfTestResult runLocalAttestationSelfTest() {
         KeyStore ks = null;
         try {
+            boolean hasKeybox = hasKeyboxInstalled();
+
             ks = KeyStore.getInstance("AndroidKeyStore");
             ks.load(null);
             try {
@@ -517,6 +737,7 @@ public final class IntegrityHelper {
 
             byte[] attestExt = leaf.getExtensionValue(OID_ANDROID_ATTESTATION);
             boolean hasOid = attestExt != null && attestExt.length > 0;
+            RootOfTrustInfo rot = parseRootOfTrustFromExtension(attestExt);
 
             boolean validPeriod = true;
             String validityNote = "有效";
@@ -538,15 +759,38 @@ public final class IntegrityHelper {
 
             boolean chainLenOk = chain.length >= 3;
             boolean kbEnabled = "1".equals(PrivilegedHelper.getProp(PROP_KEYBOX_ENABLE, "0"));
-            boolean looksIntercepted = kbEnabled && chainLenOk && hasOid && validPeriod && !leafSubj.equals(leafIss);
+            boolean rotParsed = rot != null && rot.parsed;
+            boolean rotLockedVerified = rotParsed && rot.deviceLocked && rot.verifiedBootState == 0;
+            boolean looksIntercepted = hasKeybox && kbEnabled && chainLenOk && hasOid && validPeriod && rotLockedVerified;
 
-            String statusLine = looksIntercepted
-                    ? "✓ 本機 Keybox 攔截生效（可進一步測三綠）"
-                    : "⚠ 異常／未攔截（"
-                    + (!kbEnabled ? "keybox_enable=0" : !chainLenOk ? "鏈長不足 " + chain.length : !hasOid ? "缺少 OID" : !validPeriod ? "憑證逾期" : "疑為自簽原廠鏈")
-                    + "）";
+            String statusLine;
+            if (!hasKeybox) {
+                statusLine = "⚠ 未放置 Keybox，目前讀到的是手機原廠 TEE 憑證";
+            } else if (looksIntercepted) {
+                statusLine = "✓ 本機 Keybox 攔截生效（已回報 LOCKED + VERIFIED）";
+            } else if (rotParsed && (!rot.deviceLocked || rot.verifiedBootState != 0)) {
+                statusLine = "✗ 目前回報為 UNLOCKED / UNVERIFIED（Keybox 未生效或未匯入）";
+            } else {
+                statusLine = "⚠ 異常／未攔截（"
+                        + (!kbEnabled ? "keybox_enable=0"
+                        : !chainLenOk ? "鏈長不足 " + chain.length
+                        : !hasOid ? "缺少 OID"
+                        : !validPeriod ? "憑證逾期"
+                        : "RootOfTrust 無法解析")
+                        + "）";
+            }
+
+            String lockedStr = rotParsed
+                    ? (rot.deviceLocked ? "true（已鎖定 LOCKED）" : "false（已解鎖 UNLOCKED）")
+                    : "無法解析";
+            String bootStateStr = rotParsed
+                    ? formatVerifiedBootState(rot.verifiedBootState)
+                    : "無法解析";
 
             String report = statusLine
+                    + "\n• Keybox 檔案：" + (hasKeybox ? ("已放置 (" + KEYBOX_PATH + ")") : "未放置 ⚠")
+                    + "\n• deviceLocked：" + lockedStr
+                    + "\n• verifiedBootState：" + bootStateStr
                     + "\n• 憑證鏈長度：" + chain.length + (chainLenOk ? "（正常 >= 3）" : "（異常，正常應 >= 3）")
                     + "\n• Attestation OID (" + OID_ANDROID_ATTESTATION + ")：" + (hasOid ? "存在 ✓" : "缺少 ⚠")
                     + "\n• 有效期限：" + validityNote + "（葉 " + leafExp + " / 根 " + rootExp + "）"

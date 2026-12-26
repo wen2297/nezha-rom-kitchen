@@ -20,6 +20,10 @@ import org.w3c.dom.Document;
 import org.w3c.dom.NodeList;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -36,6 +40,8 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /**
  * Single-track Keybox & Play Integrity conflict manager.
  *
+ * - Imports / removes keybox.xml safely via ACTION_OPEN_DOCUMENT -> validated temp file ->
+ *   /data/system/nezha_keybox.xml (0644) + Settings.Secure["nezha_keybox_xml"].
  * - Scans /data/adb/modules/ for conflicting integrity modules
  *   (integrity-box, tricky_store, playintegrityfix, teesimulator, etc.).
  * - Parses local Keybox XML validity + certificate Subject & NotAfter expiry date ONLY.
@@ -45,6 +51,9 @@ import javax.xml.parsers.DocumentBuilderFactory;
  *     2. 「交給外掛模組」: keybox_enable=0 to prevent dual-track conflicts
  */
 public class IntegrityManagerActivity extends Activity {
+
+    private static final int REQ_IMPORT_KEYBOX = 4101;
+    private static final int MAX_KEYBOX_BYTES = 2 * 1024 * 1024;
 
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
     private final Handler mMain = new Handler(Looper.getMainLooper());
@@ -67,7 +76,7 @@ public class IntegrityManagerActivity extends Activity {
         int p = UiKit.dp(this, 14);
         root.setPadding(p, p, p, p);
 
-        // Card 1: ROM Native Keybox Summary (NO private key ever shown)
+        // Card 1: ROM Native Keybox Summary + Import / Remove Actions (NO private key ever shown)
         LinearLayout kbCard = UiKit.makeCard(this);
         kbCard.addView(UiKit.makeSectionHeader(this, "ROM 原生 Keybox 狀態（絕不印出私鑰）"));
 
@@ -76,7 +85,25 @@ public class IntegrityManagerActivity extends Activity {
         mKeyboxStatusTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
         mKeyboxStatusTv.setTextSize(12.5f);
         mKeyboxStatusTv.setLineSpacing(UiKit.dp(this, 3), 1f);
+        mKeyboxStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 10));
         kbCard.addView(mKeyboxStatusTv);
+
+        Button importBtn = UiKit.makePillButton(this, "📁 匯入 keybox.xml", UiKit.COLOR_BLUE, Color.WHITE);
+        importBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        importBtn.setOnClickListener(v -> launchKeyboxDocumentPicker());
+        kbCard.addView(importBtn);
+
+        Button removeBtn = UiKit.makePillButton(this, "🗑 移除已匯入 Keybox", UiKit.COLOR_PILL_OFF, Color.parseColor("#FCA5A5"));
+        LinearLayout.LayoutParams rmp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        rmp.topMargin = UiKit.dp(this, 8);
+        removeBtn.setLayoutParams(rmp);
+        removeBtn.setOnClickListener(v -> confirmRemoveKeybox());
+        kbCard.addView(removeBtn);
+
         root.addView(kbCard);
 
         // Card 2: Conflicting KSU Integrity Modules
@@ -126,7 +153,7 @@ public class IntegrityManagerActivity extends Activity {
         testCard.addView(UiKit.makeSectionHeader(this, "本機憑證鏈實測與一鍵三綠檢查"));
 
         mAttestResultTv = new TextView(this);
-        mAttestResultTv.setText("點擊下方按鈕於本機產生暫時 EC 金鑰驗證 Keybox 憑證鏈（測完即自動刪除金鑰）。");
+        mAttestResultTv.setText("點擊下方按鈕於本機產生暫時 EC 金鑰驗證 Keybox 憑證鏈與 RootOfTrust（測完即自動刪除金鑰）。");
         mAttestResultTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
         mAttestResultTv.setTextSize(12f);
         mAttestResultTv.setLineSpacing(UiKit.dp(this, 3), 1f);
@@ -171,6 +198,97 @@ public class IntegrityManagerActivity extends Activity {
         super.onDestroy();
     }
 
+    private void launchKeyboxDocumentPicker() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{"text/xml", "application/xml", "*/*"});
+            startActivityForResult(intent, REQ_IMPORT_KEYBOX);
+        } catch (Throwable t) {
+            Toast.makeText(this, "無法開啟檔案選擇器：" + t.getClass().getSimpleName(), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_IMPORT_KEYBOX && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            importKeyboxFromUriAsync(data.getData());
+        }
+    }
+
+    private void importKeyboxFromUriAsync(Uri uri) {
+        mExecutor.execute(() -> {
+            File tempFile = new File(getCacheDir(), "nezha_keybox_import.tmp");
+            try {
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                try (InputStream is = getContentResolver().openInputStream(uri)) {
+                    if (is == null) {
+                        postToast("無法讀取選取的檔案", Toast.LENGTH_LONG);
+                        return;
+                    }
+                    byte[] buf = new byte[8192];
+                    int n;
+                    int total = 0;
+                    while ((n = is.read(buf)) > 0) {
+                        total += n;
+                        if (total > MAX_KEYBOX_BYTES) {
+                            postToast("檔案超過 2 MB，非有效 keybox.xml", Toast.LENGTH_LONG);
+                            return;
+                        }
+                        baos.write(buf, 0, n);
+                    }
+                }
+                String raw = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+                String decodedXml = IntegrityHelper.decodePotentialBase64Xml(raw);
+                IntegrityHelper.OpResult valid = IntegrityHelper.validateKeyboxXml(decodedXml);
+                if (!valid.ok) {
+                    postToast(valid.message, Toast.LENGTH_LONG);
+                    return;
+                }
+                try (FileOutputStream fos = new FileOutputStream(tempFile)) {
+                    fos.write(decodedXml.getBytes(StandardCharsets.UTF_8));
+                    fos.flush();
+                }
+                IntegrityHelper.OpResult res = IntegrityHelper.installKeyboxFromTempFile(tempFile, decodedXml);
+                mMain.post(() -> {
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                    refreshAsync();
+                });
+            } catch (Throwable t) {
+                postToast("匯入失敗：" + t.getClass().getSimpleName(), Toast.LENGTH_LONG);
+            } finally {
+                try {
+                    if (tempFile.exists()) {
+                        //noinspection ResultOfMethodCallIgnored
+                        tempFile.delete();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        });
+    }
+
+    private void confirmRemoveKeybox() {
+        new AlertDialog.Builder(this)
+                .setTitle("移除已匯入 Keybox")
+                .setMessage("將刪除 " + IntegrityHelper.KEYBOX_PATH + " 並清除 Settings.Secure 中的 Keybox 設定，同時關閉攔截恢復原廠硬體證書鏈。確定繼續？")
+                .setPositiveButton("確定移除", (d, w) -> mExecutor.execute(() -> {
+                    IntegrityHelper.OpResult res = IntegrityHelper.clearKeybox();
+                    mMain.post(() -> {
+                        Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
+                        refreshAsync();
+                    });
+                }))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void postToast(String msg, int duration) {
+        mMain.post(() -> Toast.makeText(this, msg, duration).show());
+    }
+
     private void refreshAsync() {
         mExecutor.execute(() -> {
             final boolean kbEnabled = PrivilegedHelper.getPropBool(IntegrityHelper.PROP_KEYBOX_ENABLE, false);
@@ -207,20 +325,14 @@ public class IntegrityManagerActivity extends Activity {
      */
     private static String inspectKeyboxMetadataSafe() {
         SuExecutor.Result res = SuExecutor.execRoot(
-                "VAL=$(settings get secure " + IntegrityHelper.SECURE_KEY_KEYBOX_XML + " 2>/dev/null)\n"
-                        + "if [ -n \"$VAL\" ] && [ \"$VAL\" != 'null' ]; then echo \"$VAL\"; "
-                        + "elif [ -s " + IntegrityHelper.KEYBOX_PATH + " ]; then cat " + IntegrityHelper.KEYBOX_PATH + "; fi"
+                "if [ -s " + IntegrityHelper.KEYBOX_PATH + " ]; then cat " + IntegrityHelper.KEYBOX_PATH + "; "
+                        + "else VAL=$(settings get secure " + IntegrityHelper.SECURE_KEY_KEYBOX_XML + " 2>/dev/null); "
+                        + "if [ -n \"$VAL\" ] && [ \"$VAL\" != 'null' ]; then echo \"$VAL\"; fi; fi"
         );
         if (!res.ok || res.stdout == null || res.stdout.trim().isEmpty()) {
-            return "⚠ 未放置 Keybox 檔案（請先於主頁「三綠Keybox」分頁匯入）。";
+            return "⚠ 未放置 Keybox 檔案（請點擊下方「匯入 keybox.xml」按鈕匯入有效的 OEM Keybox）。";
         }
-        String xml = res.stdout.trim();
-        if (!xml.startsWith("<")) {
-            try {
-                xml = new String(Base64.decode(xml, Base64.DEFAULT), StandardCharsets.UTF_8).trim();
-            } catch (Throwable ignored) {
-            }
-        }
+        String xml = IntegrityHelper.decodePotentialBase64Xml(res.stdout.trim());
         if (!xml.contains("<AndroidAttestation") || !xml.contains("<CertificateChain")) {
             return "⚠ Keybox XML 結構不完整（缺少必要標籤）。";
         }
@@ -244,11 +356,12 @@ public class IntegrityManagerActivity extends Activity {
             boolean expired = notAfter != null && notAfter.getTime() < System.currentTimeMillis();
             SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
             String expStr = notAfter != null ? sdf.format(notAfter) : "未知";
-            return "• XML 結構：完整（共 " + certs.getLength() + " 張憑證，私鑰已隱藏）\n"
+            return "• 檔案路徑：" + IntegrityHelper.KEYBOX_PATH + "\n"
+                    + "• XML 結構：完整（共 " + certs.getLength() + " 張憑證，私鑰已隱藏）\n"
                     + "• 憑證主體：" + subject + "\n"
                     + "• 到期日：" + expStr + (expired ? " ⚠（已過期！）" : " ✓");
         } catch (Throwable t) {
-            return "⚠ 憑證解析失敗：" + t.getMessage();
+            return "⚠ 憑證解析失敗：" + t.getClass().getSimpleName();
         }
     }
 
@@ -316,13 +429,18 @@ public class IntegrityManagerActivity extends Activity {
     }
 
     private void runAttestationSelfTestAsync() {
-        mAttestResultTv.setText("正在產生暫時 EC 金鑰並向 AndroidKeyStore 請求憑證鏈...");
+        mAttestResultTv.setText("正在檢查 Keybox 並產生暫時 EC 金鑰驗證憑證鏈與 RootOfTrust...");
         mAttestResultTv.setTextColor(UiKit.COLOR_CYAN);
         mExecutor.execute(() -> {
             IntegrityHelper.AttestationSelfTestResult r = IntegrityHelper.runLocalAttestationSelfTest();
             mMain.post(() -> {
                 mAttestResultTv.setText(r.report);
-                mAttestResultTv.setTextColor(r.intercepted ? UiKit.COLOR_GREEN : UiKit.COLOR_AMBER);
+                int color = r.intercepted
+                        ? UiKit.COLOR_GREEN
+                        : (r.report != null && r.report.startsWith("✗")
+                                ? Color.parseColor("#F87171")
+                                : UiKit.COLOR_AMBER);
+                mAttestResultTv.setTextColor(color);
             });
         });
     }
