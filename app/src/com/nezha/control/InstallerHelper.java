@@ -111,20 +111,20 @@ public final class InstallerHelper {
      * Hard safety guard: REFUSES to disable com.miui.global.packageinstaller if no verified
      * native fallback installer exists!
      */
-    public static IntegrityHelper.OpResult setUseNativeInstaller(Context ctx, boolean useNative) {
+    public static OpResult setUseNativeInstaller(Context ctx, boolean useNative) {
         if (!useNative) {
             boolean ok = PrivilegedHelper.execRoot("pm enable " + MIUI_INSTALLER_PKG).ok;
-            return new IntegrityHelper.OpResult(ok, ok ? "已切回小米原廠安裝器" : "切回小米原廠安裝器失敗");
+            return new OpResult(ok, ok ? "已切回小米原廠安裝器" : "切回小米原廠安裝器失敗");
         }
         String fallback = detectVerifiedNativeFallback(ctx);
         if (fallback == null) {
-            return new IntegrityHelper.OpResult(
+            return new OpResult(
                     false,
                     "安全攔截：未偵測到可解析 APK 的原生 Google/AOSP 安裝器，禁止停用小米安裝器以防無法安裝 APK！"
             );
         }
         boolean ok = PrivilegedHelper.execRoot("pm disable-user --user 0 " + MIUI_INSTALLER_PKG).ok;
-        return new IntegrityHelper.OpResult(
+        return new OpResult(
                 ok,
                 ok ? ("已切換為系統原生無倒數安裝器 (" + fallback + ")，隨時可一鍵切回") : "切換失敗"
         );

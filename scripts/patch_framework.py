@@ -43,7 +43,6 @@ LOG = logging.getLogger("nezha.patch_framework")
 
 HOOK_CLASS = "Lcom/nezha/hooks/NezhaHooks;"
 SPOOF_CLASS = "Lcom/nezha/util/NezhaPropsUtils;"
-KEYBOX_CLASS = "Lcom/nezha/attest/NezhaKeyboxProvider;"
 HIDE_CLASS = "Lcom/nezha/util/NezhaHideUtils;"
 SCENE_CLASS = "Lcom/nezha/util/NezhaSceneHook;"
 BIOMETRIC_CLASS = "Lcom/nezha/hooks/NezhaBiometricHook;"
@@ -131,18 +130,6 @@ HOOK_RULES: Tuple[HookRule, ...] = (
         skip_flag="skip_spoof",
         dex_markers=(b"Landroid/app/ApplicationPackageManager;",),
         description="Google Photos Pixel XL system feature override",
-    ),
-    HookRule(
-        rule_id="framework.keybox_keystore",
-        target_class="Landroid/security/keystore2/AndroidKeyStoreSpi;",
-        candidate_jars=("framework",),
-        method_pattern=r"^engineGetCertificateChain$",
-        return_type="[Ljava/security/cert/Certificate;",
-        relocatable_on_overflow=True,
-        fallback_policy="warn_and_skip",
-        skip_flag="skip_keybox",
-        dex_markers=(b"Landroid/security/keystore2/AndroidKeyStoreSpi;",),
-        description="ROM-native Keybox attestation certificate chain override",
     ),
     HookRule(
         rule_id="services.window_state_secure",
@@ -306,7 +293,6 @@ HOOK_RULES: Tuple[HookRule, ...] = (
 def get_rules_for_target(
     target_kind: str,
     skip_spoof: bool = False,
-    skip_keybox: bool = False,
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
     skip_scene_hook: bool = False,
@@ -314,7 +300,6 @@ def get_rules_for_target(
 ) -> List[HookRule]:
     skip_state = {
         "skip_spoof": skip_spoof,
-        "skip_keybox": skip_keybox,
         "skip_install_bypass": skip_install_bypass,
         "skip_app_hide": skip_app_hide,
         "skip_scene_hook": skip_scene_hook,
@@ -1026,52 +1011,6 @@ def patch_application_package_manager_smali(smali_text: str) -> Tuple[str, List[
 
     return _patch_smali_methods(smali_text, transform), applied, skipped
 
-
-def patch_android_keystore_spi_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
-    """
-    Patch android.security.keystore2.AndroidKeyStoreSpi.engineGetCertificateChain(String)
-    to pass the returned chain through NezhaKeyboxProvider.interceptCertificateChain.
-    """
-    applied: List[str] = []
-    skipped: List[str] = []
-    marker = f"{MARKER_PREFIX} NezhaKeyboxProvider.interceptCertificateChain"
-
-    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
-        if m.group("name") != "engineGetCertificateChain":
-            return method_lines
-        if m.group("params") != "Ljava/lang/String;" or m.group("ret") != "[Ljava/security/cert/Certificate;":
-            return method_lines
-
-        sig = "engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;"
-        if any(marker in ln for ln in method_lines):
-            skipped.append(sig)
-            return method_lines
-
-        flags = set(m.group("access").split())
-        alias_reg = "p0" if "static" in flags else "p1"
-
-        new_lines: List[str] = []
-        injected = False
-        for ln in method_lines:
-            rm = re.match(r"^(\s*)return-object\s+([vp]\d+)\s*$", ln)
-            if rm:
-                ret_reg = rm.group(2)
-                reg_num = int(ret_reg[1:])
-                if reg_num <= 15:
-                    new_lines.append(f"    {marker}")
-                    new_lines.append(
-                        f"    invoke-static {{{alias_reg}, {ret_reg}}}, {KEYBOX_CLASS}->interceptCertificateChain(Ljava/lang/String;[Ljava/security/cert/Certificate;)[Ljava/security/cert/Certificate;"
-                    )
-                    new_lines.append(f"    move-result-object {ret_reg}")
-                    injected = True
-            new_lines.append(ln)
-
-        if injected:
-            applied.append(sig)
-            return new_lines
-        return method_lines
-
-    return _patch_smali_methods(smali_text, transform), applied, skipped
 
 
 def patch_verifying_session_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
@@ -1823,7 +1762,6 @@ def _dex_may_contain_targets(
     dex_bytes: bytes,
     target_kind: str,
     skip_spoof: bool = False,
-    skip_keybox: bool = False,
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
     skip_scene_hook: bool = False,
@@ -1833,7 +1771,6 @@ def _dex_may_contain_targets(
     rules = get_rules_for_target(
         target_kind,
         skip_spoof=skip_spoof,
-        skip_keybox=skip_keybox,
         skip_install_bypass=skip_install_bypass,
         skip_app_hide=skip_app_hide,
         skip_scene_hook=skip_scene_hook,
@@ -1848,7 +1785,6 @@ def _apply_smali_dir_patches(
     smali_dir: Path,
     target_kind: str,
     skip_spoof: bool = False,
-    skip_keybox: bool = False,
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
     skip_scene_hook: bool = False,
@@ -2062,16 +1998,6 @@ def _apply_smali_dir_patches(
                 if applied or skipped:
                     results.append(PatchResult(str(apm_path), applied, skipped))
 
-        # 5. ROM-Native Keybox Attestation Hook (AndroidKeyStoreSpi.engineGetCertificateChain)
-        if not skip_keybox:
-            ks_path = smali_dir / "android/security/keystore2/AndroidKeyStoreSpi.smali"
-            if ks_path.is_file():
-                orig = ks_path.read_text(encoding="utf-8")
-                patched, applied, skipped = patch_android_keystore_spi_smali(orig)
-                if applied:
-                    ks_path.write_text(patched, encoding="utf-8")
-                if applied or skipped:
-                    results.append(PatchResult(str(ks_path), applied, skipped))
 
     return results
 
@@ -2434,7 +2360,6 @@ def patch_jar(
     api_level: int = 34,
     output_path: Optional[Path] = None,
     skip_spoof: bool = False,
-    skip_keybox: bool = False,
     skip_install_bypass: bool = False,
     skip_app_hide: bool = False,
     skip_scene_hook: bool = False,
@@ -2501,8 +2426,7 @@ def patch_jar(
                     dex_bytes,
                     target_kind,
                     skip_spoof=skip_spoof,
-                    skip_keybox=skip_keybox,
-                    skip_install_bypass=skip_install_bypass,
+                                skip_install_bypass=skip_install_bypass,
                     skip_app_hide=skip_app_hide,
                     skip_scene_hook=skip_scene_hook,
                     skip_perf_patches=skip_perf_patches,
@@ -2533,8 +2457,7 @@ def patch_jar(
                     smali_dir,
                     target_kind,
                     skip_spoof=skip_spoof,
-                    skip_keybox=skip_keybox,
-                    skip_install_bypass=skip_install_bypass,
+                                skip_install_bypass=skip_install_bypass,
                     skip_app_hide=skip_app_hide,
                     skip_scene_hook=skip_scene_hook,
                     skip_perf_patches=skip_perf_patches,
@@ -2931,11 +2854,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Skip Per-App Device Spoofing hooks (Instrumentation.newApplication & ApplicationPackageManager.hasSystemFeature).",
     )
     parser.add_argument(
-        "--skip-keybox",
-        action="store_true",
-        help="Skip ROM-native Keybox attestation hook (AndroidKeyStoreSpi.engineGetCertificateChain).",
-    )
-    parser.add_argument(
         "--skip-install-bypass",
         action="store_true",
         help="Skip APK install security scan bypass hooks in services.jar and miui-services.jar.",
@@ -3021,7 +2939,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hooks_dex=args.hooks_dex,
             api_level=args.api_level,
             skip_spoof=args.skip_spoof,
-            skip_keybox=args.skip_keybox,
             skip_install_bypass=args.skip_install_bypass,
             skip_app_hide=args.skip_app_hide,
         )
@@ -3044,7 +2961,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             hooks_dex=inject_in_services,
             api_level=args.api_level,
             skip_spoof=args.skip_spoof,
-            skip_keybox=args.skip_keybox,
             skip_install_bypass=args.skip_install_bypass,
             skip_app_hide=args.skip_app_hide,
             skip_scene_hook=args.skip_scene_hook,

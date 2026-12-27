@@ -47,11 +47,11 @@ public final class SpeakerAudioHelper {
         return isValidProfile(raw) ? raw : PROFILE_STOCK;
     }
 
-    public static IntegrityHelper.OpResult applyProfile(String profile) {
+    public static OpResult applyProfile(String profile) {
         String target = isValidProfile(profile) ? profile : PROFILE_STOCK;
         boolean ok = PrivilegedHelper.setProp(PROP_SPEAKER_PROFILE, target);
         if (!ok) {
-            return new IntegrityHelper.OpResult(false, "寫入音效模式失敗（請確認 Root 授權）");
+            return new OpResult(false, "寫入音效模式失敗（請確認 Root 授權）");
         }
         String effectNote = applyBestEffortEqualizer(target);
         int idx = 0;
@@ -61,7 +61,7 @@ public final class SpeakerAudioHelper {
                 break;
             }
         }
-        return new IntegrityHelper.OpResult(true, "已切換喇叭模式：" + PROFILE_LABELS[idx] + effectNote);
+        return new OpResult(true, "已切換喇叭模式：" + PROFILE_LABELS[idx] + effectNote);
     }
 
     /**

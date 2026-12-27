@@ -178,7 +178,7 @@ public class BatteryStatsActivity extends Activity {
                 .setTitle("重置耗電統計基準")
                 .setMessage("將執行 dumpsys batterystats --reset 清除舊統計帳本，不會影響任何 App 資料。確定執行？")
                 .setPositiveButton("確定重置", (d, w) -> mExecutor.execute(() -> {
-                    IntegrityHelper.OpResult res = BatteryStatsHelper.resetBatteryStats();
+                    OpResult res = BatteryStatsHelper.resetBatteryStats();
                     mMain.post(() -> {
                         if (isFinishing() || isDestroyed()) return;
                         Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();

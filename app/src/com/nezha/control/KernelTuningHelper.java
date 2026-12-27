@@ -66,42 +66,42 @@ public final class KernelTuningHelper {
         return raw.isEmpty() ? "unknown" : raw;
     }
 
-    public static IntegrityHelper.OpResult setNetCcMode(String mode) {
+    public static OpResult setNetCcMode(String mode) {
         if (!isValidCcMode(mode)) {
-            return new IntegrityHelper.OpResult(false, "不合法的 TCP 擁塞控制模式");
+            return new OpResult(false, "不合法的 TCP 擁塞控制模式");
         }
         PrivilegedHelper.setProp(PROP_NET_CC_MODE, mode);
         String msg = applyLiveHardwareBootScript();
-        return new IntegrityHelper.OpResult(true, "已切換網路模式：" + ("bbr3".equals(mode) ? "BBRv3/BBR + fq" : "CUBIC + fq_codel") + msg);
+        return new OpResult(true, "已切換網路模式：" + ("bbr3".equals(mode) ? "BBRv3/BBR + fq" : "CUBIC + fq_codel") + msg);
     }
 
-    public static IntegrityHelper.OpResult setCgnatEnabled(boolean enable) {
+    public static OpResult setCgnatEnabled(boolean enable) {
         PrivilegedHelper.setProp(PROP_NET_CGNAT_ENABLE, enable ? "1" : "0");
         String msg = applyLiveHardwareBootScript();
-        return new IntegrityHelper.OpResult(true, "中華電信 CGNAT / 464XLAT 優化已" + (enable ? "開啟" : "還原原廠") + msg);
+        return new OpResult(true, "中華電信 CGNAT / 464XLAT 優化已" + (enable ? "開啟" : "還原原廠") + msg);
     }
 
-    public static IntegrityHelper.OpResult setKeepaliveTime(int sec) {
+    public static OpResult setKeepaliveTime(int sec) {
         if (!isValidKeepalive(sec)) {
-            return new IntegrityHelper.OpResult(false, "Keepalive 僅限 240 / 300 / 480 秒");
+            return new OpResult(false, "Keepalive 僅限 240 / 300 / 480 秒");
         }
         PrivilegedHelper.setProp(PROP_NET_KEEPALIVE_TIME, String.valueOf(sec));
         String msg = applyLiveHardwareBootScript();
-        return new IntegrityHelper.OpResult(true, "TCP Keepalive 已設為 " + sec + "s" + msg);
+        return new OpResult(true, "TCP Keepalive 已設為 " + sec + "s" + msg);
     }
 
-    public static IntegrityHelper.OpResult setAdiosEnabled(boolean enable) {
+    public static OpResult setAdiosEnabled(boolean enable) {
         PrivilegedHelper.setProp(PROP_IO_ADIOS_ENABLE, enable ? "1" : "0");
         String msg = applyLiveHardwareBootScript();
-        return new IntegrityHelper.OpResult(true, "ADIOS I/O 排程器已" + (enable ? "開啟" : "還原原廠") + msg);
+        return new OpResult(true, "ADIOS I/O 排程器已" + (enable ? "開啟" : "還原原廠") + msg);
     }
 
-    public static IntegrityHelper.OpResult setZramAlgo(String algo) {
+    public static OpResult setZramAlgo(String algo) {
         if (!isValidZramAlgo(algo)) {
-            return new IntegrityHelper.OpResult(false, "不支援的 ZRAM 演算法");
+            return new OpResult(false, "不支援的 ZRAM 演算法");
         }
         PrivilegedHelper.setProp(PROP_ZRAM_ALGO, algo);
-        return new IntegrityHelper.OpResult(true, "已設定 ZRAM 演算法為 " + algo + "（下次重開機 post-fs-data 生效，不執行 swapoff）");
+        return new OpResult(true, "已設定 ZRAM 演算法為 " + algo + "（下次重開機 post-fs-data 生效，不執行 swapoff）");
     }
 
     private static String applyLiveHardwareBootScript() {

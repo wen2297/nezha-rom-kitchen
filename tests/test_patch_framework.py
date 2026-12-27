@@ -362,7 +362,7 @@ def test_compiled_nezha_hooks_dex_is_valid():
     dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
     if dexdump.is_file():
         out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
-        assert "class_defs_size     : 18" in out
+        assert "class_defs_size     : 15" in out
         full = subprocess.check_output([str(dexdump), str(dex_path)], text=True)
         assert "Class descriptor  : 'Landroid/os/SystemProperties;'" not in full
         assert "Class descriptor  : 'Landroid/app/ActivityThread;'" not in full
@@ -506,12 +506,12 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert 'uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS"' not in manifest_txt, "Normal system app must not request privapp WRITE_SECURE_SETTINGS"
     assert "android.permission.REBOOT" not in manifest_txt, "Normal system app must not require privapp REBOOT"
     assert "BatteryWatchdogReceiver" in manifest_txt
-    assert "TargetListActivity" in manifest_txt
+    assert "TargetListActivity" not in manifest_txt
     assert "SpoofManagerActivity" in manifest_txt
     assert "ArtOptimizerActivity" in manifest_txt
     assert "FastLaunchActivity" in manifest_txt
     assert "HiddenAppsActivity" in manifest_txt
-    assert "IntegrityManagerActivity" in manifest_txt
+    assert "IntegrityManagerActivity" not in manifest_txt
     assert "AppRulesActivity" in manifest_txt
     assert "RefreshModeTileService" in manifest_txt
     assert "PrivateDnsTileService" in manifest_txt
@@ -519,7 +519,7 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "BypassChargeTileService" not in manifest_txt
     assert "ScreenshotBypassTileService" in manifest_txt
     assert "SceneSwitchReceiver" in manifest_txt
-    assert manifest_txt.count("<service") == 20, "Expected 2 existing FGS + 6 existing QS TileServices + 11 .tiles.* QS TileServices + NezhaSceneService"
+    assert manifest_txt.count("<service") == 19, "Expected 2 existing FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices + NezhaSceneService"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
@@ -1791,14 +1791,6 @@ def test_final_release_app_and_oneclick_hardening():
     assert "rawCur / 1000.0f" in bat_txt
     assert "ua / 1000.0f" in bat_txt
 
-    int_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityHelper.java").read_text(encoding="utf-8")
-    assert "<!doctype" in int_txt and "<!entity" in int_txt
-    assert re.search(
-        r"try\s*\{\s*factory\.setFeature\(\"http://apache\.org/xml/features/disallow-doctype-decl\",\s*true\);\s*\}\s*catch\s*\(Throwable",
-        int_txt,
-        re.DOTALL,
-    ), "disallow-doctype-decl must be wrapped in try/catch for Android Harmony/Expat XML parser"
-
     priv_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "PrivilegedHelper.java").read_text(encoding="utf-8")
     assert "SuExecutor.execRoot" in priv_txt
     su_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SuExecutor.java").read_text(encoding="utf-8")
@@ -1932,10 +1924,13 @@ def test_rom_native_spoof_blacklist_pixel_xl_and_dex_v040():
     for desc in (
         b"Lcom/nezha/hooks/NezhaHooks;",
         b"Lcom/nezha/util/NezhaPropsUtils;",
+    ):
+        assert desc in dex_bytes, f"Missing {desc!r} in nezha_hooks.dex"
+    for removed in (
         b"Lcom/nezha/attest/NezhaKeyboxProvider;",
         b"Lcom/nezha/attest/NezhaKeyboxChainGenerator;",
     ):
-        assert desc in dex_bytes, f"Missing {desc!r} in nezha_hooks.dex"
+        assert removed not in dex_bytes, f"Removed Keybox class still present: {removed!r}"
 
     # 2. Verify hardcoded blacklist in BOTH framework NezhaPropsUtils.java and UI SpoofHelper.java
     required_blacklist = (
@@ -1987,38 +1982,6 @@ def test_rom_native_spoof_blacklist_pixel_xl_and_dex_v040():
     assert "Lcom/nezha/util/NezhaPropsUtils;->checkSystemFeatureOverride(Ljava/lang/String;)I" in p3
     _, app4, sk4 = pf.patch_application_package_manager_smali(p3)
     assert not app4 and len(sk4) == 1
-
-
-def test_rom_native_keybox_smali_hook_and_validator():
-    sample_ks = (
-        ".class public Landroid/security/keystore2/AndroidKeyStoreSpi;\n"
-        ".method public engineGetCertificateChain(Ljava/lang/String;)[Ljava/security/cert/Certificate;\n"
-        "    .locals 1\n"
-        "    const/4 v0, 0x0\n"
-        "    return-object v0\n"
-        ".end method\n"
-    )
-    patched, applied, _ = pf.patch_android_keystore_spi_smali(sample_ks)
-    assert len(applied) == 1
-    assert "Lcom/nezha/attest/NezhaKeyboxProvider;->interceptCertificateChain(Ljava/lang/String;[Ljava/security/cert/Certificate;)[Ljava/security/cert/Certificate;" in patched
-    _, app2, sk2 = pf.patch_android_keystore_spi_smali(patched)
-    assert not app2 and len(sk2) == 1
-
-    # Verify IntegrityHelper XML + PEM validation & backup/restore invariants
-    ih_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityHelper.java").read_text(encoding="utf-8")
-    for kw in (
-        "/data/system/nezha_keybox.xml",
-        "/data/system/nezha_keybox.xml.bak",
-        "persist.sys.nezha.keybox_enable",
-        "<AndroidAttestation",
-        "<Keybox",
-        "<PrivateKey",
-        "<CertificateChain",
-        "BEGIN CERTIFICATE",
-        "decodePotentialBase64Xml",
-        "am force-stop com.google.android.gms.unstable",
-    ):
-        assert kw in ih_txt, f"IntegrityHelper.java missing required ROM-native Keybox feature: {kw}"
 
 
 def test_rom_native_system_app_core_protection_lock():
@@ -2082,143 +2045,15 @@ def test_rom_native_install_scan_bypass_and_skip_flags():
     assert "security_scan_before_install" in inst_txt
 
     build_txt = (REPO_ROOT / "build_rom.sh").read_text(encoding="utf-8")
-    for flag in ("--skip-spoof", "--skip-keybox", "--skip-install-bypass"):
+    for flag in ("--skip-spoof", "--skip-install-bypass"):
         assert flag in build_txt, f"build_rom.sh missing independent isolation flag: {flag}"
-
-
-def test_keybox_chain_generator_x509_der_and_verify_ec_and_rsa(tmp_path: Path):
-    """Real JVM cryptographic test: compile NezhaKeyboxChainGenerator and verify EC & RSA X.509 DER parsing + cert.verify(issuerPubKey) + challenge round-trip."""
-    src_dir = tmp_path / "src"
-    cls_dir = tmp_path / "cls"
-    (src_dir / "android" / "os").mkdir(parents=True)
-    cls_dir.mkdir(parents=True)
-
-    # Minimal android.os.Build stub for host JVM execution
-    (src_dir / "android" / "os" / "Build.java").write_text(
-        "package android.os;\n"
-        "public class Build {\n"
-        "  public static class VERSION {\n"
-        "    public static final String RELEASE = \"16\";\n"
-        "    public static final String SECURITY_PATCH = \"2026-12-05\";\n"
-        "  }\n"
-        "}\n",
-        encoding="utf-8",
-    )
-
-    harness = src_dir / "TestKeyboxGen.java"
-    harness.write_text(
-        """
-import com.nezha.attest.NezhaKeyboxChainGenerator;
-import java.io.ByteArrayInputStream;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
-import java.security.cert.X509Certificate;
-import java.security.spec.ECGenParameterSpec;
-import java.util.Arrays;
-import java.util.Collections;
-
-public class TestKeyboxGen {
-    public static void main(String[] args) throws Exception {
-        // Test 1: EC P-256 (SHA256withECDSA)
-        KeyPairGenerator ecKpg = KeyPairGenerator.getInstance("EC");
-        ecKpg.initialize(new ECGenParameterSpec("secp256r1"));
-        KeyPair ecIssuer = ecKpg.generateKeyPair();
-        KeyPair ecSubject = ecKpg.generateKeyPair();
-        runRoundTrip("EC", ecIssuer, ecSubject);
-
-        // Test 2: RSA 2048 (SHA256withRSA)
-        KeyPairGenerator rsaKpg = KeyPairGenerator.getInstance("RSA");
-        rsaKpg.initialize(2048);
-        KeyPair rsaIssuer = rsaKpg.generateKeyPair();
-        KeyPair rsaSubject = rsaKpg.generateKeyPair();
-        runRoundTrip("RSA", rsaIssuer, rsaSubject);
-
-        System.out.println("KEYBOX_CRYPTO_ROUNDTRIP_OK");
-    }
-
-    private static void runRoundTrip(String alg, KeyPair issuer, KeyPair subject) throws Exception {
-        // Bootstrap a real self-signed issuer X509Certificate using keytool-free sun/java or first-pass seed
-        // Build a valid self-signed X509 issuer cert via a tiny X509 helper or generateChain bootstrap
-        X509Certificate bootstrap = buildSelfSigned(alg, issuer);
-        X509Certificate origLeaf = buildSelfSigned(alg, subject);
-
-        NezhaKeyboxChainGenerator.KeyboxMaterial mat =
-                new NezhaKeyboxChainGenerator.KeyboxMaterial(alg, issuer.getPrivate(), Collections.singletonList(bootstrap));
-        byte[] challenge = ("nezha-challenge-" + alg).getBytes(StandardCharsets.UTF_8);
-
-        Certificate[] chain = NezhaKeyboxChainGenerator.generateChain(origLeaf, mat, challenge);
-        if (chain == null || chain.length != 2) {
-            throw new AssertionError("Expected chain length 2 for " + alg);
-        }
-
-        // Re-parse DER via standard CertificateFactory & cryptographically verify signature against issuer public key
-        CertificateFactory cf = CertificateFactory.getInstance("X.509");
-        X509Certificate parsedLeaf = (X509Certificate) cf.generateCertificate(
-                new ByteArrayInputStream(chain[0].getEncoded())
-        );
-        parsedLeaf.verify(issuer.getPublic());
-        parsedLeaf.checkValidity();
-
-        // Verify Android KeyDescription OID 1.3.6.1.4.1.11129.2.1.17 & exact challenge round-trip
-        byte[] extracted = NezhaKeyboxChainGenerator.extractChallengeFromLeaf(parsedLeaf);
-        if (!Arrays.equals(challenge, extracted)) {
-            throw new AssertionError("Attestation challenge round-trip mismatch for " + alg);
-        }
-    }
-
-    private static X509Certificate buildSelfSigned(String alg, KeyPair kp) throws Exception {
-        // Use a minimal 1-cert wrapper around NezhaKeyboxChainGenerator by passing a dummy X509 with valid DN/SPKI
-        // Generate via Java's keytool into a temp PKCS12? Even simpler: use a real self-signed cert via keytool!
-        java.io.File ks = java.io.File.createTempFile("nezha_ca_", ".p12");
-        ks.delete();
-        String keyalg = "EC".equals(alg) ? "EC" : "RSA";
-        String keysize = "EC".equals(alg) ? "256" : "2048";
-        Process p = new ProcessBuilder(
-                "keytool", "-genkeypair", "-alias", "ca",
-                "-keyalg", keyalg, "-keysize", keysize,
-                "-dname", "CN=NezhaTestCA-" + alg,
-                "-validity", "365",
-                "-storetype", "PKCS12",
-                "-keystore", ks.getAbsolutePath(),
-                "-storepass", "changeit"
-        ).redirectErrorStream(true).start();
-        if (p.waitFor() != 0) throw new RuntimeException("keytool failed");
-        java.security.KeyStore store = java.security.KeyStore.getInstance("PKCS12");
-        try (java.io.FileInputStream fis = new java.io.FileInputStream(ks)) {
-            store.load(fis, "changeit".toCharArray());
-        }
-        ks.delete();
-        X509Certificate cert = (X509Certificate) store.getCertificate("ca");
-        // For issuer we want matching private key, so when kp is issuer we override with store's key in caller?
-        // Actually we can just return cert whose subject/publicKey matches store, and sign with kp!
-        //Wait: cert.getPublicKey() is store's key, while origLeaf only needs getPublicKey() and issuerCert only needs getSubjectX500Principal()!
-        return cert;
-    }
-}
-""",
-        encoding="utf-8",
-    )
-
-    subprocess.check_call([
-        "javac", "--release", "11",
-        "-d", str(cls_dir),
-        str(src_dir / "android" / "os" / "Build.java"),
-        str(REPO_ROOT / "scripts" / "hooks" / "NezhaKeyboxChainGenerator.java"),
-        str(harness),
-    ])
-    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestKeyboxGen"], text=True)
-    assert "KEYBOX_CRYPTO_ROUNDTRIP_OK" in out
+    assert "--skip-keybox" not in build_txt
 
 
 def test_settings_secure_selinux_enforcing_carrier():
     for rel, keys in (
         ("scripts/hooks/NezhaPropsUtils.java", ("Settings.Secure.getString", "nezha_spoof_config", "nezha_pif_config")),
-        ("scripts/hooks/NezhaKeyboxProvider.java", ("Settings.Secure.getString", "ActivityThread.currentApplication()", "nezha_keybox_xml", "nezha_keybox_targets")),
         ("app/src/com/nezha/control/SpoofHelper.java", ("settings put secure", "nezha_spoof_config")),
-        ("app/src/com/nezha/control/IntegrityHelper.java", ("settings put secure", "nezha_keybox_xml", "nezha_keybox_targets", "nezha_keybox.xml.bak")),
     ):
         txt = (REPO_ROOT / rel).read_text(encoding="utf-8")
         for kw in keys:
@@ -2442,7 +2277,7 @@ def test_manifest_covers_all_activities_and_intent_targets():
     # 1. Every *Activity.java and *Service.java (incl. *TileService.java) under app/src must be declared
     activity_classes = sorted(p.stem for p in app_src_dir.rglob("*Activity.java"))
     service_classes = sorted(p.stem for p in app_src_dir.rglob("*Service.java"))
-    assert len(activity_classes) >= 12, f"Expected all Control activities, got: {activity_classes}"
+    assert len(activity_classes) >= 10, f"Expected all Control activities, got: {activity_classes}"
     assert "RefreshModeTileService" in service_classes
     assert "PrivateDnsTileService" in service_classes
     assert "TileBypassChargeService" in service_classes
@@ -2450,7 +2285,7 @@ def test_manifest_covers_all_activities_and_intent_targets():
     assert "ScreenshotBypassTileService" in service_classes
     assert "SmartSceneTileService" in service_classes
     assert "NezhaSceneService" in service_classes
-    assert len(service_classes) == 20, f"Expected 20 services (2 FGS + 6 existing QS TileServices + 11 .tiles.* QS TileServices + NezhaSceneService), got: {service_classes}"
+    assert len(service_classes) == 19, f"Expected 19 services (2 FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices + NezhaSceneService), got: {service_classes}"
 
     # 2. Every Intent(..., XxxActivity.class | XxxService.class) target referenced anywhere in app/src must be declared
     referenced_targets = set(activity_classes) | set(service_classes)
@@ -3337,7 +3172,7 @@ def test_multidex_overflow_split_zero_dup_and_skip_fallback(tmp_path: Path):
 
 def test_wave1_safe_mode_fuse_across_all_hooks():
     hooks_dir = REPO_ROOT / "scripts" / "hooks"
-    for fname in ("NezhaHooks.java", "NezhaBiometricHook.java", "NezhaUiHook.java", "NezhaPropsUtils.java", "NezhaKeyboxProvider.java", "NezhaHideUtils.java"):
+    for fname in ("NezhaHooks.java", "NezhaBiometricHook.java", "NezhaUiHook.java", "NezhaPropsUtils.java", "NezhaHideUtils.java"):
         txt = (hooks_dir / fname).read_text(encoding="utf-8")
         assert "persist.sys.nezha.safe_mode" in txt, f"{fname} missing PROP_SAFE_MODE"
         assert (
@@ -3362,8 +3197,7 @@ def test_wave1_hook_rules_ssot_and_report_consistency():
     # _dex_may_contain_targets and get_rules_for_target derive cleanly from HOOK_RULES skip flags
     assert pf._dex_may_contain_targets(b"Landroid/app/Instrumentation;", "framework", skip_spoof=False)
     assert not pf._dex_may_contain_targets(b"Landroid/app/Instrumentation;", "framework", skip_spoof=True)
-    assert pf._dex_may_contain_targets(b"Landroid/security/keystore2/AndroidKeyStoreSpi;", "framework", skip_keybox=False)
-    assert not pf._dex_may_contain_targets(b"Landroid/security/keystore2/AndroidKeyStoreSpi;", "framework", skip_keybox=True)
+    assert not pf._dex_may_contain_targets(b"Landroid/security/keystore2/AndroidKeyStoreSpi;", "framework")
     assert "services.apps_filter_hide" in {r.rule_id for r in pf.get_rules_for_target("services", skip_app_hide=False)}
     assert "services.apps_filter_hide" not in {r.rule_id for r in pf.get_rules_for_target("services", skip_app_hide=True)}
     assert not pf._dex_may_contain_targets(b"shouldFilterApplication", "services", skip_app_hide=True)
@@ -3473,7 +3307,7 @@ def test_wave1_debug_bundle_redaction(tmp_path: Path):
         ("android/os/Looper.java", "package android.os; public class Looper { private static final Looper MAIN = new Looper(); public static Looper getMainLooper() { return MAIN; } public static Looper myLooper() { return null; } }"),
         ("android/util/Log.java", "package android.util; public final class Log { public static int w(String t, String m) { return 0; } public static int e(String t, String m) { return 0; } public static int i(String t, String m) { return 0; } }"),
         ("android/os/Build.java", "package android.os; public class Build { public static String MODEL = \"X\"; public static String DEVICE = \"nezha\"; public static String DISPLAY = \"OS4\"; public static final class VERSION { public static String RELEASE = \"17\"; } }"),
-        ("com/nezha/control/IntegrityHelper.java", "package com.nezha.control; public final class IntegrityHelper { public static final class OpResult { public final boolean ok; public final String message; public OpResult(boolean ok, String m) { this.ok = ok; this.message = m; } } }"),
+        ("com/nezha/control/OpResult.java", "package com.nezha.control; public final class OpResult { public final boolean ok; public final String message; public OpResult(boolean ok, String m) { this.ok = ok; this.message = m; } }"),
         ("com/nezha/control/DisplayRefreshHelper.java", "package com.nezha.control; import android.content.Context; public final class DisplayRefreshHelper { public static final class DisplayRefreshStatus { public boolean lock120Hz; public String minRefreshRate = \"1.0\"; public String peakRefreshRate = \"120.0\"; public String dynamicFps = \"1\"; } public static DisplayRefreshStatus inspectStatus(Context c) { return new DisplayRefreshStatus(); } }"),
         ("com/nezha/control/BatteryChargeHelper.java", "package com.nezha.control; import android.content.Context; public final class BatteryChargeHelper { public static final class BatteryStats { public int level; public String statusText = \"\"; public float tempC; public float currentMa; public float watts; public int cycleCount = -1; } public static BatteryStats readStats(Context c) { return new BatteryStats(); } }"),
     ):
@@ -3544,7 +3378,7 @@ def test_wave2_manifest_full_coverage_and_qs_tiles():
     assert 'android:versionCode="280"' in manifest_txt
     assert 'android:versionName="2.8.0"' in manifest_txt
 
-    for act in ("IntegrityManagerActivity", "AppRulesActivity"):
+    for act in ("AppRulesActivity",):
         assert f'android:name=".{act}"' in manifest_txt, f"Missing Manifest activity {act}"
 
     for tile in ("PrivateDnsTileService", "TileBypassChargeService", "ScreenshotBypassTileService", "RefreshModeTileService"):
@@ -3723,11 +3557,6 @@ def test_wave2_config_backup_excludes_secrets_and_validates():
     assert "begin private key" in cb_txt.lower()
     assert "androidattestation" in cb_txt.lower()
 
-    # IntegrityManagerActivity must NEVER print private key material
-    im_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityManagerActivity.java").read_text(encoding="utf-8")
-    assert "getSubjectX500Principal" in im_txt
-    assert "getNotAfter" in im_txt
-    assert "getPrivateKey" not in im_txt
 
 
 def test_wave2_zero_deviceidle_whitelist_and_zero_polling():
@@ -3740,7 +3569,6 @@ def test_wave2_zero_deviceidle_whitelist_and_zero_polling():
         "CreativeModeHelper.java",
         "HardwareControlHelper.java",
         "ConfigBackupHelper.java",
-        "IntegrityManagerActivity.java",
         "AppRulesActivity.java",
     )
     for fname in wave2_files:
@@ -4341,7 +4169,7 @@ def test_v270_locale_vulkan_static_safety_checks():
     assert "angle_gl_driver_all_angle=1" not in prop_txt
 
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert len(re.findall(r"<service\b", manifest_txt)) == 20
+    assert len(re.findall(r"<service\b", manifest_txt)) == 19
     assert "CHANGE_CONFIGURATION" not in manifest_txt
 
     cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
@@ -4737,8 +4565,8 @@ def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
     assert "BypassChargeTileService" not in manifest_txt
     assert "PrivateDnsTileService" in manifest_txt
     assert "TileBypassChargeService" in manifest_txt
-    assert len(re.findall(r"<service\b", manifest_txt)) == 20
-    assert len(re.findall(r"<activity\b", manifest_txt)) == 12
+    assert len(re.findall(r"<service\b", manifest_txt)) == 19
+    assert len(re.findall(r"<activity\b", manifest_txt)) == 10
 
     # Verify 6 transparent-background pure-white 24dp vector tile icons exist and are bound
     expected_icons = {
@@ -4802,7 +4630,6 @@ def test_tw_profile_locale_vulkan_appops_firewall_helpers_jvm(tmp_path: Path):
         ("android/content/Context.java", "package android.content; public class Context { public void startActivity(Intent i){} }"),
         ("com/nezha/control/PrivilegedHelper.java", "package com.nezha.control; import android.content.Context; public final class PrivilegedHelper { public static String getSetting(Context c, String ns, String k, String d){ return d; } public static boolean putSetting(Context c, String ns, String k, String v){ return true; } }"),
         ("com/nezha/control/HiddenAppsHelper.java", "package com.nezha.control; import android.content.Context; import java.util.*; public final class HiddenAppsHelper { public static final List<String> DEFAULT_ROOT_TOOL_PKGS = Arrays.asList(\"me.weishu.kernelsu\"); public static final class HideConfig { public Map<String, Set<String>> callerRules = new HashMap<>(); } public static HideConfig readConfig(Context c){ return new HideConfig(); } public static void saveConfig(Context c, HideConfig hc){} }"),
-        ("com/nezha/control/IntegrityHelper.java", "package com.nezha.control; import java.util.*; public final class IntegrityHelper { public static Set<String> readTargetPackages(){ return new HashSet<>(); } public static void writeTargetPackages(Set<String> s){} }"),
     ):
         p = src_dir / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -5362,290 +5189,6 @@ def test_miui_refresh_rate_unthrottle_and_smartpower_relax_kill(tmp_path: Path):
     assert b"persist.sys.nezha.face_strong" in dex_bytes
 
 
-def test_keybox_tag709_deterministic_rot_sec1_and_spoof_diagnostics(tmp_path: Path):
-    # 1. Static safety & diagnostic checks
-    gen_txt = (REPO_ROOT / "scripts" / "hooks" / "NezhaKeyboxChainGenerator.java").read_text(encoding="utf-8")
-    assert "RNG.nextBytes" not in gen_txt, "verifiedBootKey/Hash must never be randomized per call"
-    assert "FIXED_VERIFIED_BOOT_KEY" in gen_txt and "FIXED_VERIFIED_BOOT_HASH" in gen_txt
-    assert "TreeMap<Integer, byte[]>" in gen_txt
-    assert "DER_OID_SECP384R1" in gen_txt and "DER_OID_PRIME256V1" in gen_txt
-
-    prov_txt = (REPO_ROOT / "scripts" / "hooks" / "NezhaKeyboxProvider.java").read_text(encoding="utf-8")
-    assert 'TAG = "NezhaKeybox"' in prov_txt
-    assert "algo_mismatch" in prov_txt
-    assert "cr_null" in prov_txt
-    assert "challenge_missing" in prov_txt
-    assert "xml_parse_failed" in prov_txt
-    assert "generate_failed" in prov_txt
-    assert "Log.i(TAG," in prov_txt and "Log.w(TAG," in prov_txt
-    # Must NOT fall back from RSA -> EC or EC -> RSA
-    assert 'keys.get("EC")' not in prov_txt
-    assert 'keys.get("RSA")' not in prov_txt
-    assert "safeErr(" in prov_txt
-
-    spoof_txt = (REPO_ROOT / "scripts" / "hooks" / "NezhaPropsUtils.java").read_text(encoding="utf-8")
-    assert 'TAG = "NezhaSpoof"' in spoof_txt
-    assert "Log.i(TAG," in spoof_txt and "Log.w(TAG," in spoof_txt
-    assert "entry.isNull(fieldName)" in spoof_txt
-    assert "PIXEL_2027_EXPERIENCE" in spoof_txt
-
-    # 2. Real JVM test: Tag 709 preservation, teeEnforced ascending sort, deterministic RootOfTrust, SEC1 P-256/P-384
-    src_dir = tmp_path / "src"
-    cls_dir = tmp_path / "cls"
-    (src_dir / "android" / "os").mkdir(parents=True)
-    cls_dir.mkdir(parents=True)
-    (src_dir / "android" / "os" / "Build.java").write_text(
-        "package android.os; public final class Build { public static final class VERSION { "
-        "public static String RELEASE = \"16\"; public static String SECURITY_PATCH = \"2026-12-05\"; } }",
-        encoding="utf-8",
-    )
-    harness = src_dir / "TestKeyboxFix.java"
-    harness.write_text(
-        """
-import com.nezha.attest.NezhaKeyboxChainGenerator;
-import java.io.ByteArrayInputStream;
-import java.io.ByteArrayOutputStream;
-import java.math.BigInteger;
-import java.nio.charset.StandardCharsets;
-import java.security.KeyPair;
-import java.security.KeyPairGenerator;
-import java.security.PrivateKey;
-import java.security.Signature;
-import java.security.cert.Certificate;
-import java.security.cert.CertificateFactory;
-import java.security.cert.X509Certificate;
-import java.security.interfaces.ECPrivateKey;
-import java.security.spec.ECGenParameterSpec;
-import java.util.*;
-
-public class TestKeyboxFix {
-    static byte[] lenBytes(int len) {
-        if (len < 128) return new byte[]{(byte) len};
-        if (len < 256) return new byte[]{(byte) 0x81, (byte) len};
-        return new byte[]{(byte) 0x82, (byte) ((len >> 8) & 0xFF), (byte) (len & 0xFF)};
-    }
-    static byte[] wrap(int tag, byte[] content) {
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        b.write(tag);
-        byte[] lb = lenBytes(content.length);
-        b.write(lb, 0, lb.length);
-        b.write(content, 0, content.length);
-        return b.toByteArray();
-    }
-    static byte[] seq(byte[]... items) {
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        for (byte[] it : items) b.write(it, 0, it.length);
-        return wrap(0x30, b.toByteArray());
-    }
-    static byte[] ctx(int tagNum, byte[] content) {
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        if (tagNum < 31) {
-            b.write(0xA0 | tagNum);
-        } else {
-            b.write(0xBF);
-            List<Integer> parts = new ArrayList<>();
-            int v = tagNum;
-            parts.add(v & 0x7F);
-            v >>= 7;
-            while (v > 0) { parts.add((v & 0x7F) | 0x80); v >>= 7; }
-            for (int i = parts.size() - 1; i >= 0; i--) b.write(parts.get(i));
-        }
-        byte[] lb = lenBytes(content.length);
-        b.write(lb, 0, lb.length);
-        b.write(content, 0, content.length);
-        return b.toByteArray();
-    }
-    static byte[] derInt(int v) { return wrap(0x02, BigInteger.valueOf(v).toByteArray()); }
-    static byte[] derEnum(int v) { return wrap(0x0A, BigInteger.valueOf(v).toByteArray()); }
-    static byte[] derOct(byte[] d) { return wrap(0x04, d); }
-    static int readLen(byte[] buf, int[] p) {
-        int l = buf[p[0]++] & 0xFF;
-        if ((l & 0x80) != 0) {
-            int n = l & 0x7F;
-            l = 0;
-            for (int i = 0; i < n; i++) l = (l << 8) | (buf[p[0]++] & 0xFF);
-        }
-        return l;
-    }
-    static byte[] readVal(byte[] buf, int[] p) {
-        p[0]++;
-        int l = readLen(buf, p);
-        byte[] v = Arrays.copyOfRange(buf, p[0], p[0] + l);
-        p[0] += l;
-        return v;
-    }
-    static byte[] readTlv(byte[] buf, int[] p) {
-        int st = p[0];
-        int t = buf[p[0]++] & 0xFF;
-        if ((t & 0x1F) == 31) {
-            while ((buf[p[0]++] & 0x80) != 0) {}
-        }
-        int l = readLen(buf, p);
-        int end = p[0] + l;
-        p[0] = end;
-        return Arrays.copyOfRange(buf, st, end);
-    }
-    static List<Integer> readTagOrder(byte[] seqBody) {
-        List<Integer> tags = new ArrayList<>();
-        int[] p = {0};
-        while (p[0] < seqBody.length) {
-            int b0 = seqBody[p[0]++] & 0xFF;
-            int low = b0 & 0x1F;
-            int tag = low;
-            if (low == 31) {
-                tag = 0;
-                int b;
-                do { b = bufByte(seqBody, p); tag = (tag << 7) | (b & 0x7F); } while ((b & 0x80) != 0);
-            }
-            int l = readLen(seqBody, p);
-            p[0] += l;
-            tags.add(tag);
-        }
-        return tags;
-    }
-    static int bufByte(byte[] b, int[] p) { return b[p[0]++] & 0xFF; }
-    static byte[] extractRootOfTrust(X509Certificate cert) {
-        byte[] ext = cert.getExtensionValue("1.3.6.1.4.1.11129.2.1.17");
-        int[] p = {0};
-        byte[] inner = readVal(ext, p);
-        int[] sp = {0};
-        byte[] seqBody = readVal(inner, sp);
-        int[] fp = {0};
-        for (int i = 0; i < 7; i++) readVal(seqBody, fp);
-        byte[] teeBody = readVal(seqBody, fp);
-        int[] tp = {0};
-        while (tp[0] < teeBody.length) {
-            int b0 = teeBody[tp[0]++] & 0xFF;
-            int tag = b0 & 0x1F;
-            if (tag == 31) {
-                tag = 0;
-                int b;
-                do { b = teeBody[tp[0]++] & 0xFF; tag = (tag << 7) | (b & 0x7F); } while ((b & 0x80) != 0);
-            }
-            int l = readLen(teeBody, tp);
-            byte[] val = Arrays.copyOfRange(teeBody, tp[0], tp[0] + l);
-            tp[0] += l;
-            if (tag == 704) return val;
-        }
-        return null;
-    }
-    static byte[] buildTestLeafWithAttest(KeyPair kp, byte[] swEnf, byte[] teeEnf, byte[] chal) throws Exception {
-        byte[] kd = seq(derInt(300), derEnum(1), derInt(300), derEnum(1), derOct(chal), derOct(new byte[]{1,2}), swEnf, teeEnf);
-        byte[] oidAtt = new byte[]{0x06, 0x0A, 0x2B, 0x06, 0x01, 0x04, 0x01, (byte)0xD6, 0x79, 0x02, 0x01, 0x11};
-        byte[] extAtt = seq(oidAtt, derOct(kd));
-        byte[] exts = wrap(0xA3, seq(extAtt));
-        byte[] sigAlg = seq(new byte[]{0x06, 0x08, 0x2A, (byte)0x86, 0x48, (byte)0xCE, 0x3D, 0x04, 0x03, 0x02});
-        byte[] dn = seq(wrap(0x31, seq(new byte[]{0x06, 0x03, 0x55, 0x04, 0x03}, wrap(0x0C, "Test".getBytes(StandardCharsets.UTF_8)))));
-        byte[] valid = seq(wrap(0x17, "250101000000Z".getBytes(StandardCharsets.US_ASCII)), wrap(0x17, "350101000000Z".getBytes(StandardCharsets.US_ASCII)));
-        byte[] tbs = seq(wrap(0xA0, derInt(2)), derInt(42), sigAlg, dn, valid, dn, kp.getPublic().getEncoded(), exts);
-        Signature s = Signature.getInstance("SHA256withECDSA");
-        s.initSign(kp.getPrivate());
-        s.update(tbs);
-        byte[] sig = s.sign();
-        byte[] bs = new byte[sig.length + 1];
-        System.arraycopy(sig, 0, bs, 1, sig.length);
-        return seq(tbs, sigAlg, wrap(0x03, bs));
-    }
-    static byte[] fixedWidth(BigInteger v, int len) {
-        byte[] raw = v.toByteArray();
-        if (raw.length == len) return raw;
-        byte[] out = new byte[len];
-        if (raw.length > len) System.arraycopy(raw, raw.length - len, out, 0, len);
-        else System.arraycopy(raw, 0, out, len - raw.length, raw.length);
-        return out;
-    }
-    static String toPem(String hdr, byte[] der) {
-        return "-----BEGIN " + hdr + "-----\\n" + Base64.getMimeEncoder(64, "\\n".getBytes()).encodeToString(der) + "\\n-----END " + hdr + "-----\\n";
-    }
-    public static void main(String[] args) throws Exception {
-        KeyPairGenerator kpg = KeyPairGenerator.getInstance("EC");
-        kpg.initialize(new ECGenParameterSpec("secp256r1"));
-        KeyPair caKp = kpg.generateKeyPair();
-        KeyPair leafKp = kpg.generateKeyPair();
-
-        byte[] tag709Payload = "com.test.bank.app".getBytes(StandardCharsets.UTF_8);
-        byte[] origSw = seq(ctx(709, derOct(tag709Payload)));
-        // Deliberately unsorted teeEnforced tags (702 before 1, 2, 3, 705)
-        byte[] origTee = seq(
-                ctx(702, derInt(0)),
-                ctx(1, wrap(0x31, derInt(2))),
-                ctx(2, derInt(3)),
-                ctx(3, derInt(256)),
-                ctx(705, derInt(150000))
-        );
-        byte[] chal = "challenge-tag709".getBytes(StandardCharsets.UTF_8);
-        CertificateFactory cf = CertificateFactory.getInstance("X.509");
-        X509Certificate ca = (X509Certificate) cf.generateCertificate(new ByteArrayInputStream(buildTestLeafWithAttest(caKp, seq(), seq(), new byte[]{0})));
-        X509Certificate origLeaf = (X509Certificate) cf.generateCertificate(new ByteArrayInputStream(buildTestLeafWithAttest(leafKp, origSw, origTee, chal)));
-
-        NezhaKeyboxChainGenerator.KeyboxMaterial mat = new NezhaKeyboxChainGenerator.KeyboxMaterial("EC", caKp.getPrivate(), Collections.singletonList(ca));
-        X509Certificate forged1 = (X509Certificate) NezhaKeyboxChainGenerator.generateChain(origLeaf, mat, chal)[0];
-        X509Certificate forged2 = (X509Certificate) NezhaKeyboxChainGenerator.generateChain(origLeaf, mat, chal)[0];
-        forged1.verify(caKp.getPublic());
-        forged2.verify(caKp.getPublic());
-
-        // Check softwareEnforced (Tag 709) preserved verbatim & teeEnforced sorted ascending
-        byte[] ext = forged1.getExtensionValue("1.3.6.1.4.1.11129.2.1.17");
-        int[] p = {0};
-        byte[] inner = readVal(ext, p);
-        int[] sp = {0};
-        byte[] kdBody = readVal(inner, sp);
-        int[] fp = {0};
-        for (int i = 0; i < 6; i++) readVal(kdBody, fp);
-        byte[] swOut = readTlv(kdBody, fp);
-        byte[] teeOutBody = readVal(kdBody, fp);
-        if (!Arrays.equals(origSw, swOut)) throw new AssertionError("softwareEnforced / Tag 709 was not preserved!");
-        List<Integer> order = readTagOrder(teeOutBody);
-        List<Integer> expected = Arrays.asList(1, 2, 3, 702, 704, 705, 706, 718, 719);
-        if (!order.equals(expected)) throw new AssertionError("teeEnforced tags not sorted or missing: " + order);
-
-        // Check deterministic RootOfTrust across consecutive calls
-        byte[] rot1 = extractRootOfTrust(forged1);
-        byte[] rot2 = extractRootOfTrust(forged2);
-        if (rot1 == null || !Arrays.equals(rot1, rot2)) throw new AssertionError("RootOfTrust is not deterministic!");
-
-        // Test SEC1 P-256 and P-384 parsing (without explicit params) + explicit unsupported curve rejection
-        byte[] sec1P256 = seq(derInt(1), derOct(fixedWidth(((ECPrivateKey) leafKp.getPrivate()).getS(), 32)));
-        PrivateKey parsed256 = NezhaKeyboxChainGenerator.parsePrivateKeyPem(toPem("EC PRIVATE KEY", sec1P256), "EC");
-        if (!"EC".equals(parsed256.getAlgorithm())) throw new AssertionError("P-256 SEC1 parse failed");
-
-        KeyPairGenerator kpg384 = KeyPairGenerator.getInstance("EC");
-        kpg384.initialize(new ECGenParameterSpec("secp384r1"));
-        KeyPair kp384 = kpg384.generateKeyPair();
-        byte[] sec1P384 = seq(derInt(1), derOct(fixedWidth(((ECPrivateKey) kp384.getPrivate()).getS(), 48)));
-        PrivateKey parsed384 = NezhaKeyboxChainGenerator.parsePrivateKeyPem(toPem("EC PRIVATE KEY", sec1P384), "EC");
-        if (!"EC".equals(parsed384.getAlgorithm())) throw new AssertionError("P-384 SEC1 parse failed");
-        if (((ECPrivateKey) parsed384).getParams().getCurve().getField().getFieldSize() != 384) {
-            throw new AssertionError("P-384 SEC1 key wrongly wrapped as non-384 curve!");
-        }
-
-        // Unsupported explicit curve OID must throw (never silently wrap as P-256)
-        byte[] badCurve = seq(derInt(1), derOct(fixedWidth(((ECPrivateKey) leafKp.getPrivate()).getS(), 32)),
-                ctx(0, new byte[]{0x06, 0x05, 0x2B, (byte)0x81, 0x04, 0x00, 0x0A}));
-        boolean threw = false;
-        try {
-            NezhaKeyboxChainGenerator.parsePrivateKeyPem(toPem("EC PRIVATE KEY", badCurve), "EC");
-        } catch (Exception expectedEx) {
-            threw = true;
-        }
-        if (!threw) throw new AssertionError("Unsupported SEC1 curve should have been rejected!");
-
-        System.out.println("KEYBOX_FIX_OK");
-    }
-}
-""",
-        encoding="utf-8",
-    )
-    subprocess.check_call([
-        "javac", "--release", "11", "-d", str(cls_dir),
-        str(src_dir / "android" / "os" / "Build.java"),
-        str(REPO_ROOT / "scripts" / "hooks" / "NezhaKeyboxChainGenerator.java"),
-        str(harness),
-    ])
-    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestKeyboxFix"], text=True)
-    assert "KEYBOX_FIX_OK" in out
-
-
 def test_spoof_8_presets_and_iphone_notice():
     sh_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SpoofHelper.java").read_text(encoding="utf-8")
     expected_presets = (
@@ -5780,35 +5323,6 @@ public class TestFastAb {
     assert "自動亮度快速調光" in main_txt
 
 
-def test_integrity_local_attestation_selftest_and_launchers():
-    ih_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityHelper.java").read_text(encoding="utf-8")
-    for token in (
-        "nezha_attest_self_test",
-        "1.3.6.1.4.1.11129.2.1.17",
-        "KeyProperties.KEY_ALGORITHM_EC",
-        "AndroidKeyStore",
-        "KeyProperties.PURPOSE_SIGN",
-        '"nezha_check"',
-        "getCertificateChain(TEST_ATTEST_ALIAS)",
-        "finally {",
-        "ks.deleteEntry(TEST_ATTEST_ALIAS);",
-        "✓ 本機 Keybox 攔截生效（已回報 LOCKED + VERIFIED）",
-        "⚠ 未放置 Keybox，目前讀到的是手機原廠 TEE 憑證",
-        "✗ 目前回報為 UNLOCKED / UNVERIFIED（Keybox 未生效或未匯入）",
-    ):
-        assert token in ih_txt, f"IntegrityHelper missing token: {token}"
-
-    ima_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityManagerActivity.java").read_text(encoding="utf-8")
-    for token in (
-        "執行本機 Keybox 憑證鏈實測",
-        "gr.nikolasspyr.integritycheck",
-        "com.henrikherzig.playintegritychecker",
-        "market://details?id=gr.nikolasspyr.integritycheck",
-        "com.android.vending",
-    ):
-        assert token in ima_txt, f"IntegrityManagerActivity missing token: {token}"
-
-
 def test_speaker_audio_and_keep_lists_protection():
     import selinux_merge as sm
 
@@ -5861,7 +5375,7 @@ def test_ten_core_qs_tiles_manifest_pending_intent_and_props():
         "SmartPowerTileService": ("後台溫和保活", "true", "ic_tile_shield"),
         "FaceStrongTileService": ("人臉強認證", "true", "ic_tile_shield"),
         "NetworkGamingTileService": ("4G 遊戲網路", "true", "ic_tile_network"),
-        "IntegrityTileService": ("Keybox 三綠", "false", "ic_tile_shield"),
+        "SmartSceneTileService": ("智慧場景", "true", "ic_tile_scene"),
         "ArtOptTileService": ("ART 效能整理", "false", "ic_tile_art"),
     }
 
@@ -5892,7 +5406,7 @@ def test_ten_core_qs_tiles_manifest_pending_intent_and_props():
     assert "startActivityAndCollapse(intent)" not in helper_txt
     assert "StatusBarManager" in helper_txt and "requestAddTileService" in helper_txt
 
-    for entry_cls in ("IntegrityTileService", "ArtOptTileService"):
+    for entry_cls in ("ArtOptTileService",):
         etxt = (tiles_dir / f"{entry_cls}.java").read_text(encoding="utf-8")
         assert "TileHelper.launchActivityFromTile(" in etxt
         assert "startActivityAndCollapse(intent)" not in etxt
@@ -5902,7 +5416,6 @@ def test_ten_core_qs_tiles_manifest_pending_intent_and_props():
     assert "PROP_RELAX_BG_KILL" in (tiles_dir / "SmartPowerTileService.java").read_text(encoding="utf-8")
     assert "PROP_FACE_STRONG" in (tiles_dir / "FaceStrongTileService.java").read_text(encoding="utf-8")
     assert "PROP_GAMING_NET" in (tiles_dir / "NetworkGamingTileService.java").read_text(encoding="utf-8")
-    assert "PROP_KEYBOX_ENABLE" in (tiles_dir / "IntegrityTileService.java").read_text(encoding="utf-8")
     assert "PROP_FAST_AUTO_BRIGHTNESS" in (tiles_dir / "FastAutoBrightnessTileService.java").read_text(encoding="utf-8")
     assert "PROP_UCLAMP_SMOOTH" in (tiles_dir / "SmoothGamingTileService.java").read_text(encoding="utf-8")
     assert "SpeakerAudioHelper.applyProfile" in (tiles_dir / "SpeakerProfileTileService.java").read_text(encoding="utf-8")
@@ -6174,174 +5687,6 @@ public class TestThermalTier {
     assert "目前運作檔位：" in main_txt
 
 
-def test_integrity_keybox_import_and_root_of_trust_parser(tmp_path: Path):
-    import re
-    import subprocess
-
-    ima_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityManagerActivity.java").read_text(encoding="utf-8")
-    ih_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "IntegrityHelper.java").read_text(encoding="utf-8")
-    main_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
-
-    # 1. IntegrityManagerActivity import/remove buttons, SAF picker, temp file cleanup, and no outdated hint
-    for token in (
-        "📁 匯入 keybox.xml",
-        "🗑 移除已匯入 Keybox",
-        "Intent.ACTION_OPEN_DOCUMENT",
-        "Intent.EXTRA_MIME_TYPES",
-        '"text/xml"',
-        '"application/xml"',
-        "installKeyboxFromTempFile(",
-        "tempFile.delete()",
-        "IntegrityHelper.clearKeybox()",
-        "請點擊下方「匯入 keybox.xml」按鈕匯入有效的 OEM Keybox",
-    ):
-        assert token in ima_txt, f"IntegrityManagerActivity missing {token}"
-
-    assert "三綠Keybox" not in ima_txt, "Outdated hint referencing removed tab must be deleted"
-    assert "主頁「三綠Keybox」分頁" not in ima_txt
-    assert "getPrivateKey" not in ima_txt
-
-    # 2. MainActivity direct entries to IntegrityManagerActivity
-    assert main_txt.count("IntegrityManagerActivity.class") >= 2
-
-    # 3. IntegrityHelper target path, permissions, keybox existence guard, and RootOfTrust messages
-    for token in (
-        'KEYBOX_PATH = "/data/system/nezha_keybox.xml"',
-        "chmod 0644 ",
-        "hasKeyboxInstalled()",
-        "Keybox 已匯入！請清除 Google Play 商店資料並重開機後測三綠",
-        "⚠ 未放置 Keybox，目前讀到的是手機原廠 TEE 憑證",
-        "✓ 本機 Keybox 攔截生效（已回報 LOCKED + VERIFIED）",
-        "✗ 目前回報為 UNLOCKED / UNVERIFIED（Keybox 未生效或未匯入）",
-        "parseRootOfTrustFromExtension(",
-        "formatVerifiedBootState(",
-    ):
-        assert token in ih_txt, f"IntegrityHelper missing {token}"
-
-    # 4. Extract & execute real ASN.1 DER RootOfTrust parser from IntegrityHelper on JVM
-    m_block = re.search(
-        r"public static final class RootOfTrustInfo \{.*?public static final class AttestationSelfTestResult",
-        ih_txt,
-        re.DOTALL,
-    )
-    assert m_block is not None, "Could not locate RootOfTrustInfo/parser block in IntegrityHelper.java"
-    parser_code = m_block.group(0).rsplit("public static final class AttestationSelfTestResult", 1)[0]
-    # Remove parseRootOfTrust(X509Certificate) dependency on OID constant by providing OID constant
-    harness = tmp_path / "TestRotParser.java"
-    harness.write_text(
-        """
-import java.io.ByteArrayOutputStream;
-import java.math.BigInteger;
-import java.security.cert.X509Certificate;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
-
-public class TestRotParser {
-    public static final String OID_ANDROID_ATTESTATION = "1.3.6.1.4.1.11129.2.1.17";
-
-""" + parser_code + """
-
-    static byte[] lenBytes(int len) {
-        if (len < 128) return new byte[]{(byte) len};
-        if (len < 256) return new byte[]{(byte) 0x81, (byte) len};
-        return new byte[]{(byte) 0x82, (byte) (len >> 8), (byte) (len & 0xFF)};
-    }
-    static byte[] wrap(int tag, byte[] content) {
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        b.write(tag);
-        byte[] lb = lenBytes(content.length);
-        b.write(lb, 0, lb.length);
-        b.write(content, 0, content.length);
-        return b.toByteArray();
-    }
-    static byte[] seq(byte[]... items) {
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        for (byte[] it : items) b.write(it, 0, it.length);
-        return wrap(0x30, b.toByteArray());
-    }
-    static byte[] ctx(int tagNum, byte[] content) {
-        ByteArrayOutputStream b = new ByteArrayOutputStream();
-        if (tagNum < 31) {
-            b.write(0xA0 | tagNum);
-        } else {
-            b.write(0xBF);
-            List<Integer> parts = new ArrayList<>();
-            int v = tagNum;
-            parts.add(v & 0x7F);
-            v >>= 7;
-            while (v > 0) { parts.add((v & 0x7F) | 0x80); v >>= 7; }
-            for (int i = parts.size() - 1; i >= 0; i--) b.write(parts.get(i));
-        }
-        byte[] lb = lenBytes(content.length);
-        b.write(lb, 0, lb.length);
-        b.write(content, 0, content.length);
-        return b.toByteArray();
-    }
-    static byte[] derInt(int v) { return wrap(0x02, BigInteger.valueOf(v).toByteArray()); }
-    static byte[] derEnum(int v) { return wrap(0x0A, BigInteger.valueOf(v).toByteArray()); }
-    static byte[] derOct(byte[] d) { return wrap(0x04, d); }
-    static byte[] derBool(boolean v) { return new byte[]{0x01, 0x01, (byte) (v ? 0xFF : 0x00)}; }
-
-    static byte[] buildExt(boolean locked, int bootState) {
-        byte[] rot = seq(derOct(new byte[32]), derBool(locked), derEnum(bootState), derOct(new byte[32]));
-        byte[] tee = seq(ctx(1, wrap(0x31, derInt(2))), ctx(702, derInt(0)), ctx(704, rot), ctx(705, derInt(170000)));
-        byte[] kd = seq(derInt(300), derEnum(1), derInt(300), derEnum(1), derOct("nezha_check".getBytes()), derOct(new byte[0]), seq(), tee);
-        return derOct(kd);
-    }
-
-    public static void main(String[] args) {
-        RootOfTrustInfo r1 = parseRootOfTrustFromExtension(buildExt(true, 0));
-        if (r1 == null || !r1.parsed || !r1.deviceLocked || r1.verifiedBootState != 0) {
-            throw new AssertionError("Expected LOCKED + VERIFIED(0)");
-        }
-        if (!"VERIFIED (0)".equals(formatVerifiedBootState(r1.verifiedBootState))) {
-            throw new AssertionError("Bad format for 0");
-        }
-
-        RootOfTrustInfo r2 = parseRootOfTrustFromExtension(buildExt(false, 2));
-        if (r2 == null || !r2.parsed || r2.deviceLocked || r2.verifiedBootState != 2) {
-            throw new AssertionError("Expected UNLOCKED + UNVERIFIED(2)");
-        }
-        if (!"UNVERIFIED (2)".equals(formatVerifiedBootState(r2.verifiedBootState))) {
-            throw new AssertionError("Bad format for 2");
-        }
-
-        RootOfTrustInfo r3 = parseRootOfTrustFromExtension(buildExt(false, 1));
-        if (r3 == null || !r3.parsed || r3.deviceLocked || r3.verifiedBootState != 1) {
-            throw new AssertionError("Expected UNLOCKED + SELF_SIGNED(1)");
-        }
-        if (!"SELF_SIGNED (1)".equals(formatVerifiedBootState(r3.verifiedBootState))) {
-            throw new AssertionError("Bad format for 1");
-        }
-
-        RootOfTrustInfo r4 = parseRootOfTrustFromExtension(buildExt(true, 3));
-        if (r4 == null || !r4.parsed || !r4.deviceLocked || r4.verifiedBootState != 3) {
-            throw new AssertionError("Expected LOCKED + FAILED(3)");
-        }
-        if (!"FAILED (3)".equals(formatVerifiedBootState(r4.verifiedBootState))) {
-            throw new AssertionError("Bad format for 3");
-        }
-
-        // Malformed / missing tag 704 safely returns null
-        if (parseRootOfTrustFromExtension(null) != null) throw new AssertionError("null must return null");
-        if (parseRootOfTrustFromExtension(new byte[]{0x04, 0x02, 0x30, 0x00}) != null) throw new AssertionError("short must return null");
-        byte[] noRot = derOct(seq(derInt(300), derEnum(1), derInt(300), derEnum(1), derOct(new byte[4]), derOct(new byte[0]), seq(), seq(ctx(702, derInt(0)))));
-        if (parseRootOfTrustFromExtension(noRot) != null) throw new AssertionError("missing 704 must return null");
-
-        System.out.println("ROT_PARSER_OK");
-    }
-}
-""",
-        encoding="utf-8",
-    )
-    cls_dir = tmp_path / "cls"
-    cls_dir.mkdir()
-    subprocess.check_call(["javac", "-d", str(cls_dir), str(harness)])
-    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestRotParser"], text=True)
-    assert "ROT_PARSER_OK" in out
-
-
 def test_end_to_end_consistency_audit_invariants(tmp_path: Path):
     import selinux_merge as sm
 
@@ -6356,8 +5701,8 @@ def test_end_to_end_consistency_audit_invariants(tmp_path: Path):
 
     setup_txt = (REPO_ROOT / "scripts" / "setup_nezha_control.sh").read_text(encoding="utf-8")
     assert "nezha_pixel_experience.xml" in setup_txt
-    assert "cmd_keybox_install()" in setup_txt
-    assert "cmd_keybox_remove()" in setup_txt
+    assert "cmd_keybox_install" not in setup_txt
+    assert "cmd_keybox_remove" not in setup_txt
 
     # 2. keep_tw.list (and local keep_custom.list) protect SecurityCenter, Joyose, MiSound/Dolby, and AICore
     keep_tw = {
@@ -6390,7 +5735,7 @@ def test_end_to_end_consistency_audit_invariants(tmp_path: Path):
 
     main_txt = combined_src["MainActivity"]
     all_tiles = sorted(j.stem for j in all_java if "extends TileService" in combined_src[j.stem])
-    assert len(all_tiles) == 17, f"Expected 17 TileServices, got {len(all_tiles)}: {all_tiles}"
+    assert len(all_tiles) == 16, f"Expected 16 TileServices, got {len(all_tiles)}: {all_tiles}"
     for tile in all_tiles:
         assert f"{tile}.class" in main_txt, f"TileService missing from MainActivity pinning list: {tile}"
 
@@ -6400,10 +5745,40 @@ def test_end_to_end_consistency_audit_invariants(tmp_path: Path):
     assert "Pixel 體驗一鍵套用" in sm_txt
     assert "applyPixelExperienceOneClick" in sm_txt
 
-    im_txt = combined_src["IntegrityManagerActivity"]
-    assert "TargetListActivity.class" in im_txt
-    assert "AICore" in im_txt
-    assert "setAiCoreOverrideEnabled" in im_txt
+    # 5. Anti-regression: built-in ROM Keybox interception & UI cleanly removed
+    for removed_rel in (
+        "scripts/hooks/NezhaKeyboxProvider.java",
+        "scripts/hooks/NezhaKeyboxChainGenerator.java",
+        "app/src/com/nezha/control/IntegrityManagerActivity.java",
+        "app/src/com/nezha/control/IntegrityHelper.java",
+        "app/src/com/nezha/control/TargetListActivity.java",
+        "app/src/com/nezha/control/tiles/IntegrityTileService.java",
+    ):
+        assert not (REPO_ROOT / removed_rel).exists(), f"Removed Keybox file must not exist: {removed_rel}"
+
+    pf_txt = (REPO_ROOT / "scripts" / "patch_framework.py").read_text(encoding="utf-8")
+    manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
+    for forbidden in ("NezhaKeyboxProvider", "NezhaKeyboxChainGenerator", "AndroidKeyStoreSpi", "framework.keybox_keystore"):
+        assert forbidden not in pf_txt, f"patch_framework.py still references {forbidden}"
+    for forbidden in ("IntegrityManagerActivity", "IntegrityTileService", "TargetListActivity"):
+        assert forbidden not in manifest_txt, f"AndroidManifest.xml still declares {forbidden}"
+
+    # Lightweight pure external Play Integrity check launcher preserved in MainActivity
+    assert "開啟 Play Integrity 檢查 (SPIC / Play 商店)" in main_txt
+    assert "openPlayIntegrityChecker()" in main_txt
+
+    # All remaining core HOOK_RULES intact
+    rule_ids = {r.rule_id for r in pf.HOOK_RULES}
+    for kept in (
+        "framework.spoof_instrumentation",
+        "framework.spoof_package_manager",
+        "services.biometric_face_weak",
+        "miui.refresh_rate_unthrottle",
+        "miui.smartpower_relax_kill",
+        "miui.fast_auto_brightness",
+    ):
+        assert kept in rule_ids, f"HOOK_RULES missing preserved rule: {kept}"
+    assert "framework.keybox_keystore" not in rule_ids
 
 
 

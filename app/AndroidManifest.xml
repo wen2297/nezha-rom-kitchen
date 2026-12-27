@@ -46,11 +46,6 @@
             android:label="自訂 App 機型模擬管理" />
 
         <activity
-            android:name=".TargetListActivity"
-            android:exported="false"
-            android:label="管理 Keybox 目標清單" />
-
-        <activity
             android:name=".DebloatManagerActivity"
             android:exported="false"
             android:label="系統應用管理（凍結箱／移除）" />
@@ -74,11 +69,6 @@
             android:name=".KsuModulesActivity"
             android:exported="false"
             android:label="@string/title_ksu_modules" />
-
-        <activity
-            android:name=".IntegrityManagerActivity"
-            android:exported="false"
-            android:label="單軌 Keybox 與認證衝突管理" />
 
         <activity
             android:name=".AppRulesActivity"
@@ -326,23 +316,6 @@
             <meta-data
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="true" />
-        </service>
-
-        <service
-            android:name=".tiles.IntegrityTileService"
-            android:exported="true"
-            android:icon="@drawable/ic_tile_shield"
-            android:label="Keybox 三綠"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.action.QS_TILE" />
-            </intent-filter>
-            <meta-data
-                android:name="android.service.quicksettings.ACTIVE_TILE"
-                android:value="false" />
-            <meta-data
-                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
-                android:value="false" />
         </service>
 
         <service

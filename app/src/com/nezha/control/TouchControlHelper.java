@@ -47,40 +47,40 @@ public final class TouchControlHelper {
         return isValidEdgeLevel(lv) ? lv : 0;
     }
 
-    public static IntegrityHelper.OpResult setRateMode(String mode) {
+    public static OpResult setRateMode(String mode) {
         if (!isValidRateMode(mode)) {
-            return new IntegrityHelper.OpResult(false, "不合法的觸控取樣模式（限 auto / 300 / eco）");
+            return new OpResult(false, "不合法的觸控取樣模式（限 auto / 300 / eco）");
         }
         PrivilegedHelper.setProp(PROP_TOUCH_RATE, mode);
         if (isGameTurboActive() && RATE_ECO.equals(mode)) {
-            return new IntegrityHelper.OpResult(true, "已儲存偏好；偵測到 Game Turbo 啟用中，暫時避讓不強制降頻");
+            return new OpResult(true, "已儲存偏好；偵測到 Game Turbo 啟用中，暫時避讓不強制降頻");
         }
         SuExecutor.Result r = SuExecutor.execRoot(
                 BIN_TOUCHCTL + " " + SuExecutor.shellQuote(mode)
         );
         if (r.ok) {
-            return new IntegrityHelper.OpResult(true, "已套用觸控取樣模式：" + mode);
+            return new OpResult(true, "已套用觸控取樣模式：" + mode);
         }
-        return new IntegrityHelper.OpResult(false, "已儲存偏好，但執行 nezha_touchctl 失敗：" + r.stderr);
+        return new OpResult(false, "已儲存偏好，但執行 nezha_touchctl 失敗：" + r.stderr);
     }
 
-    public static IntegrityHelper.OpResult setWetMode(boolean enable) {
+    public static OpResult setWetMode(boolean enable) {
         String val = enable ? "1" : "0";
         PrivilegedHelper.setProp(PROP_TOUCH_WET, val);
         SuExecutor.Result r = SuExecutor.execRoot(BIN_TOUCHCTL + " wet " + val);
-        return new IntegrityHelper.OpResult(
+        return new OpResult(
                 r.ok,
                 r.ok ? ("濕手觸控已" + (enable ? "開啟" : "關閉")) : ("已儲存偏好，節點寫入失敗：" + r.stderr)
         );
     }
 
-    public static IntegrityHelper.OpResult setEdgeLevel(int level) {
+    public static OpResult setEdgeLevel(int level) {
         if (!isValidEdgeLevel(level)) {
-            return new IntegrityHelper.OpResult(false, "不合法的邊緣防誤觸等級（限 0..3）");
+            return new OpResult(false, "不合法的邊緣防誤觸等級（限 0..3）");
         }
         PrivilegedHelper.setProp(PROP_TOUCH_EDGE, String.valueOf(level));
         SuExecutor.Result r = SuExecutor.execRoot(BIN_TOUCHCTL + " edge " + level);
-        return new IntegrityHelper.OpResult(
+        return new OpResult(
                 r.ok,
                 r.ok ? ("邊緣防誤觸等級已設為 " + level) : ("已儲存偏好，節點寫入失敗：" + r.stderr)
         );

@@ -79,18 +79,18 @@ public final class BootScriptSyncHelper {
         }
     }
 
-    public static IntegrityHelper.OpResult syncBuiltInScripts(boolean forceApplyLive) {
+    public static OpResult syncBuiltInScripts(boolean forceApplyLive) {
         String script = buildSyncShellSnippet(!forceApplyLive)
                 + (forceApplyLive
                 ? "if [ -x /data/adb/service.d/nezha_hw_boot.sh ]; then NEZHA_DRY_RUN=1 sh /data/adb/service.d/nezha_hw_boot.sh >/dev/null 2>&1 && echo LIVE_OK; fi\n"
                 : "");
         SuExecutor.Result r = SuExecutor.execRoot(script);
         if (!r.ok) {
-            return new IntegrityHelper.OpResult(false, "同步開機腳本失敗（請確認已授權 Root）");
+            return new OpResult(false, "同步開機腳本失敗（請確認已授權 Root）");
         }
         String summary = parseSyncTag(r.stdout);
         boolean live = r.stdout != null && r.stdout.contains("LIVE_OK");
-        return new IntegrityHelper.OpResult(
+        return new OpResult(
                 true,
                 "開機腳本同步完成（" + summary + (live ? "，已即時套用硬體／網路調校" : "") + "）"
         );

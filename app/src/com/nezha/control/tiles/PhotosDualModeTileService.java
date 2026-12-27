@@ -6,7 +6,7 @@ import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 import android.widget.Toast;
 
-import com.nezha.control.IntegrityHelper;
+import com.nezha.control.OpResult;
 import com.nezha.control.SpoofHelper;
 
 import java.util.concurrent.ExecutorService;
@@ -41,7 +41,7 @@ public class PhotosDualModeTileService extends TileService {
         mExecutor.execute(() -> {
             boolean cur = SpoofHelper.isGooglePhotosPixelXlEnabled();
             boolean next = !cur;
-            IntegrityHelper.OpResult res = SpoofHelper.setAppProfile(
+            OpResult res = SpoofHelper.setAppProfile(
                     SpoofHelper.PHOTOS_PKG,
                     SpoofHelper.PRESET_PIXEL_XL,
                     next

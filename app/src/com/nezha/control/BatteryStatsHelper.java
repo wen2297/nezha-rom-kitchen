@@ -87,9 +87,9 @@ public final class BatteryStatsHelper {
         return new Snapshot(health, endurance, topApps, topWakelocks);
     }
 
-    public static IntegrityHelper.OpResult resetBatteryStats() {
+    public static OpResult resetBatteryStats() {
         SuExecutor.Result r = SuExecutor.execRoot("dumpsys batterystats --reset");
-        return new IntegrityHelper.OpResult(
+        return new OpResult(
                 r.ok,
                 r.ok ? "已重置耗電統計基準（可開始精準記錄續航與耗電）" : ("重置失敗：" + r.stderr)
         );

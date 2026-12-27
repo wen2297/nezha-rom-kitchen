@@ -144,18 +144,18 @@ public final class GameBoostHelper {
         return -1;
     }
 
-    public static IntegrityHelper.OpResult applyVfsCachePressure(int pressure, boolean forceOverride) {
+    public static OpResult applyVfsCachePressure(int pressure, boolean forceOverride) {
         if (!isValidVfsCachePressure(pressure)) {
-            return new IntegrityHelper.OpResult(false, "不支援的 vfs_cache_pressure 數值（僅限 60 / 100）");
+            return new OpResult(false, "不支援的 vfs_cache_pressure 數值（僅限 60 / 100）");
         }
         String cmd = "(sysctl -w vm.vfs_cache_pressure=" + pressure + " 2>/dev/null || echo "
                 + pressure + " > /proc/sys/vm/vfs_cache_pressure) && setprop "
                 + NezhaProps.PROP_VFS_CACHE_PRESSURE + " " + pressure;
         SuExecutor.Result res = SuExecutor.execRoot(cmd);
         if (res.ok) {
-            return new IntegrityHelper.OpResult(true, "已套用 Page Cache 保留調校：vm.vfs_cache_pressure=" + pressure);
+            return new OpResult(true, "已套用 Page Cache 保留調校：vm.vfs_cache_pressure=" + pressure);
         }
-        return new IntegrityHelper.OpResult(false, "套用 vm.vfs_cache_pressure 失敗：" + res.stderr);
+        return new OpResult(false, "套用 vm.vfs_cache_pressure 失敗：" + res.stderr);
     }
 
     public static int readCurrentUfsReadAheadKb() {
@@ -172,9 +172,9 @@ public final class GameBoostHelper {
         return -1;
     }
 
-    public static IntegrityHelper.OpResult applyUfsReadAheadKb(int kb, boolean forceOverride) {
+    public static OpResult applyUfsReadAheadKb(int kb, boolean forceOverride) {
         if (!isValidReadAheadKb(kb)) {
-            return new IntegrityHelper.OpResult(false, "不支援的預讀值（僅限 256 / 512 / 1024 KB）");
+            return new OpResult(false, "不支援的預讀值（僅限 256 / 512 / 1024 KB）");
         }
         String cmd = "applied=0\n"
                 + "for f in /sys/block/sd*/queue/read_ahead_kb /sys/block/dm-*/queue/read_ahead_kb; do\n"
@@ -191,9 +191,9 @@ public final class GameBoostHelper {
         } catch (NumberFormatException ignored) {
         }
         if (res.ok && cnt > 0) {
-            return new IntegrityHelper.OpResult(true, "已單次套用 UFS read_ahead_kb=" + kb + " KB（共 " + cnt + " 個裝置節點）");
+            return new OpResult(true, "已單次套用 UFS read_ahead_kb=" + kb + " KB（共 " + cnt + " 個裝置節點）");
         }
-        return new IntegrityHelper.OpResult(false, "找不到可寫入的 UFS queue/read_ahead_kb 節點");
+        return new OpResult(false, "找不到可寫入的 UFS queue/read_ahead_kb 節點");
     }
 
     public static Set<String> readGameList(Context ctx) {
@@ -309,9 +309,9 @@ public final class GameBoostHelper {
         );
     }
 
-    public static IntegrityHelper.OpResult restoreGamesToStandard(Set<String> pkgs) {
+    public static OpResult restoreGamesToStandard(Set<String> pkgs) {
         if (pkgs == null || pkgs.isEmpty()) {
-            return new IntegrityHelper.OpResult(false, "請先勾選要還原的遊戲或 App");
+            return new OpResult(false, "請先勾選要還原的遊戲或 App");
         }
         StringBuilder sb = new StringBuilder();
         int count = 0;
@@ -324,35 +324,35 @@ public final class GameBoostHelper {
             count++;
         }
         if (count == 0) {
-            return new IntegrityHelper.OpResult(false, "無有效套件可還原");
+            return new OpResult(false, "無有效套件可還原");
         }
         SuExecutor.Result res = SuExecutor.execRoot(sb.toString());
-        return new IntegrityHelper.OpResult(
+        return new OpResult(
                 res.ok,
                 res.ok ? ("已還原 " + count + " 個套件為標準模式 (cmd game mode standard)") : ("還原失敗：" + res.stderr)
         );
     }
 
-    public static IntegrityHelper.OpResult launchGameWithHighRefresh(Context ctx, String pkg) {
+    public static OpResult launchGameWithHighRefresh(Context ctx, String pkg) {
         if (!ArtOptimizerHelper.isSafePackageName(pkg)) {
-            return new IntegrityHelper.OpResult(false, "無效的套件名稱");
+            return new OpResult(false, "無效的套件名稱");
         }
         boolean refreshOk = DisplayRefreshHelper.enableGameHighRefreshMode(ctx);
         try {
             PackageManager pm = ctx.getPackageManager();
             Intent launch = pm.getLaunchIntentForPackage(pkg);
             if (launch == null) {
-                return new IntegrityHelper.OpResult(false, pkg + " 沒有可啟動的桌面入口 Activity");
+                return new OpResult(false, pkg + " 沒有可啟動的桌面入口 Activity");
             }
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(launch);
-            return new IntegrityHelper.OpResult(
+            return new OpResult(
                     true,
                     (refreshOk ? "已切換遊戲 120Hz 並啟動 " : "高刷切換異常，仍已啟動 ")
                             + pkg + "；結束後可下拉快捷方塊切回 LTPO 1Hz"
             );
         } catch (Throwable t) {
-            return new IntegrityHelper.OpResult(false, "啟動 " + pkg + " 失敗：" + t.getMessage());
+            return new OpResult(false, "啟動 " + pkg + " 失敗：" + t.getMessage());
         }
     }
 

@@ -40,7 +40,6 @@ SUPER_SIZE_OVERRIDE=""
 SKIP_DEBLOAT=0
 SKIP_FRAMEWORK=0
 SKIP_SPOOF=0
-SKIP_KEYBOX=0
 SKIP_INSTALL_BYPASS=0
 SKIP_APP_HIDE=0
 SKIP_SCENE_HOOK=0
@@ -99,7 +98,6 @@ Options:
   --no-framework-patch      Skip framework.jar / services.jar smali patching (alias: --skip-framework)
   --skip-framework          Alias for --no-framework-patch
   --skip-spoof              Skip Per-App Device Spoofing hooks in framework.jar
-  --skip-keybox             Skip ROM-native Keybox attestation hook in framework.jar
   --skip-install-bypass     Skip APK install security scan bypass hooks in services/miui-services
   --skip-app-hide           Skip ROM-native hidden app visibility hook in services.jar (AppsFilterBase)
   --skip-scene-hook         Skip event-driven top-activity scene switch hook in services.jar (NezhaSceneHook)
@@ -133,7 +131,6 @@ while [[ $# -gt 0 ]]; do
         --no-debloat|--skip-debloat)         SKIP_DEBLOAT=1; shift ;;
         --no-framework-patch|--skip-framework) SKIP_FRAMEWORK=1; shift ;;
         --skip-spoof)         SKIP_SPOOF=1; shift ;;
-        --skip-keybox)        SKIP_KEYBOX=1; shift ;;
         --skip-install-bypass) SKIP_INSTALL_BYPASS=1; shift ;;
         --skip-app-hide)      SKIP_APP_HIDE=1; shift ;;
         --skip-scene-hook)    SKIP_SCENE_HOOK=1; shift ;;
@@ -836,7 +833,6 @@ if [[ "${SKIP_FRAMEWORK}" -eq 0 ]]; then
             --report-out "${OUT_DIR}/framework_patch_report.txt"
         )
         [[ "${SKIP_SPOOF}" -eq 1 ]] && PF_ARGS+=(--skip-spoof)
-        [[ "${SKIP_KEYBOX}" -eq 1 ]] && PF_ARGS+=(--skip-keybox)
         [[ "${SKIP_INSTALL_BYPASS}" -eq 1 ]] && PF_ARGS+=(--skip-install-bypass)
         [[ "${SKIP_APP_HIDE}" -eq 1 ]] && PF_ARGS+=(--skip-app-hide)
         [[ "${SKIP_SCENE_HOOK}" -eq 1 ]] && PF_ARGS+=(--skip-scene-hook)
@@ -1379,7 +1375,7 @@ Region Profile   : ${REGION_INFO}
 Build Timestamp  : ${BUILD_TS}
 EROFS Comp       : ${EROFS_COMP}
 Debloated APKs   : ${DEBLOAT_COUNT} (freed ${DEBLOAT_FREED_MB} MB)
-Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (framework.jar + services.jar + miui-services.jar + nezha_hooks.dex; NezhaHooks, NezhaPropsUtils, NezhaKeyboxProvider, NezhaHideUtils, NezhaSceneHook, NezhaBiometricHook, NezhaUiHook)" || echo "Skipped")
+Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (framework.jar + services.jar + miui-services.jar + nezha_hooks.dex; NezhaHooks, NezhaPropsUtils, NezhaHideUtils, NezhaSceneHook, NezhaBiometricHook, NezhaUiHook)" || echo "Skipped")
 App Hide Hook    : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_APP_HIDE} -eq 0 ]] && echo "Enabled (AppsFilterBase.shouldFilterApplication)" || echo "Skipped")
 Scene Auto Hook  : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_SCENE_HOOK} -eq 0 ]] && echo "Enabled (NezhaSceneHook + transient overlay guard + camera yield)" || echo "Skipped")
 NezhaControl APK : ${APK_INFO}

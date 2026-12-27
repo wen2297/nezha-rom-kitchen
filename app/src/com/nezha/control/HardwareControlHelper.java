@@ -101,11 +101,11 @@ public final class HardwareControlHelper {
         return new HardwareProbeResult(touchW, touchPath, camW, camPath, hints);
     }
 
-    public static IntegrityHelper.OpResult setTouch300HzPreference(boolean enable) {
+    public static OpResult setTouch300HzPreference(boolean enable) {
         HardwareProbeResult probe = probeHardwareNodes();
         PrivilegedHelper.setProp(NezhaProps.PROP_HW_TOUCH_300HZ, enable ? "1" : "0");
         if (!probe.touch300Writable || probe.touchNodePath.isEmpty()) {
-            return new IntegrityHelper.OpResult(
+            return new OpResult(
                     true,
                     "未偵測到可寫 300Hz 觸控節點（已保留偏好設定，未盲寫 /sys/）"
             );
@@ -115,12 +115,12 @@ public final class HardwareControlHelper {
                 "echo " + val + " > " + SuExecutor.shellQuote(probe.touchNodePath)
         );
         if (res.ok) {
-            return new IntegrityHelper.OpResult(
+            return new OpResult(
                     true,
                     (enable ? "已開啟" : "已關閉") + " 300Hz 觸控取樣 (" + probe.touchNodePath + ")"
             );
         }
-        return new IntegrityHelper.OpResult(false, "寫入觸控節點失敗：" + res.stderr);
+        return new OpResult(false, "寫入觸控節點失敗：" + res.stderr);
     }
 
     public static boolean setCameraMapPreference(String mode) {

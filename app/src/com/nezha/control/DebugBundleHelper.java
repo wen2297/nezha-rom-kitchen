@@ -79,7 +79,7 @@ public final class DebugBundleHelper {
         return s;
     }
 
-    public static IntegrityHelper.OpResult exportDebugBundle(Context ctx) {
+    public static OpResult exportDebugBundle(Context ctx) {
         String ts = new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         String baseName = "nezha_debug_" + ts;
         String zipPath = DOWNLOAD_DIR + "/" + baseName + ".zip";
@@ -112,7 +112,7 @@ public final class DebugBundleHelper {
                         + "done\n";
         SuExecutor.Result sumRes = SuExecutor.execRoot(summaryScript, 25_000L);
         if (!sumRes.ok && sumRes.stdout.trim().isEmpty()) {
-            return new IntegrityHelper.OpResult(false, "匯出診斷包失敗（請確認已授權 Root）：" + sumRes.stderr);
+            return new OpResult(false, "匯出診斷包失敗（請確認已授權 Root）：" + sumRes.stderr);
         }
 
         // 2. Collect crash logs, filtered logcat, and dmesg tail
@@ -164,7 +164,7 @@ public final class DebugBundleHelper {
             );
             tmpZip.delete();
             if (mvRes.ok) {
-                return new IntegrityHelper.OpResult(true, "已匯出遮蔽敏感資訊的診斷包至：" + zipPath);
+                return new OpResult(true, "已匯出遮蔽敏感資訊的診斷包至：" + zipPath);
             }
         } catch (Throwable ignored) {
         }
@@ -183,11 +183,11 @@ public final class DebugBundleHelper {
             );
             tmpTxt.delete();
             if (mvRes.ok) {
-                return new IntegrityHelper.OpResult(true, "ZIP 失敗已自動降級匯出遮蔽版日誌：" + txtPath);
+                return new OpResult(true, "ZIP 失敗已自動降級匯出遮蔽版日誌：" + txtPath);
             }
-            return new IntegrityHelper.OpResult(false, "匯出診斷包失敗：" + mvRes.stderr);
+            return new OpResult(false, "匯出診斷包失敗：" + mvRes.stderr);
         } catch (Throwable t) {
-            return new IntegrityHelper.OpResult(false, "匯出診斷包失敗：" + t.getMessage());
+            return new OpResult(false, "匯出診斷包失敗：" + t.getMessage());
         }
     }
 

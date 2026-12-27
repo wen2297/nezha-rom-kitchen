@@ -539,7 +539,7 @@ public class FastLaunchActivity extends Activity {
 
     private void launchGame120HzAsync(String pkg, String label) {
         mExecutor.execute(() -> {
-            IntegrityHelper.OpResult res = GameBoostHelper.launchGameWithHighRefresh(this, pkg);
+            OpResult res = GameBoostHelper.launchGameWithHighRefresh(this, pkg);
             runUi(() -> Toast.makeText(this, res.ok ? ("[" + label + "] " + res.message) : res.message, Toast.LENGTH_LONG).show());
         });
     }
@@ -580,7 +580,7 @@ public class FastLaunchActivity extends Activity {
     private void applyVfsCachePressureAsync(int pressure) {
         final boolean force = mSwOverrideTuner.isChecked();
         mExecutor.execute(() -> {
-            IntegrityHelper.OpResult res = GameBoostHelper.applyVfsCachePressure(pressure, force);
+            OpResult res = GameBoostHelper.applyVfsCachePressure(pressure, force);
             runUi(() -> {
                 if (res.ok) {
                     mCurrentVfsPressure = pressure;
@@ -594,7 +594,7 @@ public class FastLaunchActivity extends Activity {
     private void applyReadAheadAsync(int kb) {
         final boolean force = mSwOverrideTuner.isChecked();
         mExecutor.execute(() -> {
-            IntegrityHelper.OpResult res = GameBoostHelper.applyUfsReadAheadKb(kb, force);
+            OpResult res = GameBoostHelper.applyUfsReadAheadKb(kb, force);
             runUi(() -> {
                 if (res.ok) {
                     mCurrentUfsKb = kb;
@@ -651,7 +651,7 @@ public class FastLaunchActivity extends Activity {
         if (mTaskRunning) return;
         final Set<String> snapshot = new LinkedHashSet<>(mSelectedPkgs);
         mExecutor.execute(() -> {
-            IntegrityHelper.OpResult res = GameBoostHelper.restoreGamesToStandard(snapshot);
+            OpResult res = GameBoostHelper.restoreGamesToStandard(snapshot);
             runUi(() -> {
                 mBoostStatusTv.setText("狀態：" + res.message);
                 Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();

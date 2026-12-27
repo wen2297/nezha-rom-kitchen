@@ -130,7 +130,7 @@ public final class TwProfileHelper {
     }
 
     /**
-     * Apply Taiwan Bank / Payment selective root hiding + Keybox target protection.
+     * Apply Taiwan Bank / Payment selective root hiding.
      * Also clears any accidental ANGLE override on matched finance apps.
      */
     public static ApplyResult applyTwFinanceProtection(Context ctx) {
@@ -141,13 +141,11 @@ public final class TwProfileHelper {
         }
 
         HiddenAppsHelper.HideConfig hc = HiddenAppsHelper.readConfig(ctx);
-        Set<String> kbTargets = new LinkedHashSet<>(IntegrityHelper.readTargetPackages());
         for (String pkg : matched) {
             Set<String> hidden = hc.callerRules.computeIfAbsent(pkg, k -> new LinkedHashSet<>());
             for (String rp : HiddenAppsHelper.DEFAULT_ROOT_TOOL_PKGS) {
                 if (!rp.equals(pkg)) hidden.add(rp);
             }
-            kbTargets.add(pkg);
             // Ensure finance apps never keep accidental ANGLE overrides
             AppVulkanHelper.AngleSelectionState ang = AppVulkanHelper.readSelectionState();
             if (!ang.malformed && ang.map.containsKey(pkg)) {
@@ -155,12 +153,11 @@ public final class TwProfileHelper {
             }
         }
         HiddenAppsHelper.saveConfig(ctx, hc);
-        IntegrityHelper.writeTargetPackages(kbTargets);
 
         return new ApplyResult(
                 matched.size(),
                 matched.size(),
-                "已將 " + matched.size() + " 款台灣銀行／支付 App 加入選擇性隱藏＋Keybox 目標（已排除 ANGLE）。"
+                "已將 " + matched.size() + " 款台灣銀行／支付 App 加入選擇性隱藏（已排除 ANGLE）。"
         );
     }
 }

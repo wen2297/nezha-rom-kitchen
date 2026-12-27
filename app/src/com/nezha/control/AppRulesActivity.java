@@ -339,8 +339,6 @@ public class AppRulesActivity extends Activity {
                     && !hideCfg.callerRules.get(entry.pkg).isEmpty();
             final Set<String> ssList = NezhaProps.readScreenshotPackageList();
             final boolean isSsWhite = ssList.contains(entry.pkg);
-            final Set<String> kbTargets = IntegrityHelper.readTargetPackages();
-            final boolean isKbTarget = kbTargets.contains(entry.pkg);
             final Set<String> gameList = GameBoostHelper.readGameList(this);
             final boolean isGamePerf = gameList.contains(entry.pkg);
             final SceneRulesHelper.SceneRule sceneRule = SceneRulesHelper.getRuleForPackage(this, entry.pkg);
@@ -357,7 +355,7 @@ public class AppRulesActivity extends Activity {
             mMain.post(() -> {
                 if (!isUiAlive()) return;
                 showRuleEditorDialog(
-                        entry, isHidden, hasCallerRootHide, isSsWhite, isKbTarget,
+                        entry, isHidden, hasCallerRootHide, isSsWhite,
                         isGamePerf, sceneRule, isFwBlocked, curLocale, gfxProbe, curOps, artStatus
                 );
             });
@@ -387,7 +385,6 @@ public class AppRulesActivity extends Activity {
             boolean isHidden,
             boolean hasCallerRootHide,
             boolean isSsWhite,
-            boolean isKbTarget,
             boolean isGamePerf,
             SceneRulesHelper.SceneRule sceneRule,
             boolean isFwBlocked,
@@ -417,7 +414,6 @@ public class AppRulesActivity extends Activity {
         LinearLayout sec1 = UiTheme.makeCollapsibleSection(this, body, "1. 基礎防護與保活", true);
         Switch swHide = UiTheme.makeSwitchRow(this, sec1, "全域隱藏", "從桌面／商店／他 App 隱藏", isHidden);
         Switch swCallerHide = UiTheme.makeSwitchRow(this, sec1, "隱藏 Root 工具鏈", "此 App 查詢時隱藏 KernelSU / Termux / hkf", hasCallerRootHide);
-        Switch swKb = UiTheme.makeSwitchRow(this, sec1, "加入 Keybox 目標", "銀行／支付環境認證保護", isKbTarget);
         Switch swSs = UiTheme.makeSwitchRow(this, sec1, "允許截圖白名單", "解除此 App 的截圖限制", isSsWhite);
         Switch swGame = UiTheme.makeSwitchRow(this, sec1, "遊戲效能模式", "進入遊戲時套用效能檔位", isGamePerf);
         Switch swSc120 = UiTheme.makeSwitchRow(this, sec1, "自動 120Hz 防降幀", "離開自動切回 LTPO 1Hz", sceneRule.high120);
@@ -682,7 +678,6 @@ public class AppRulesActivity extends Activity {
                 .setPositiveButton("儲存規則", (d, w) -> mExecutor.execute(() -> {
                     boolean nextHide = swHide.isChecked();
                     boolean nextCallerHide = swCallerHide.isChecked();
-                    boolean nextKb = swKb.isChecked();
                     boolean nextSs = swSs.isChecked();
                     boolean nextGame = swGame.isChecked();
                     boolean nextFw = swFw.isChecked();
@@ -702,11 +697,6 @@ public class AppRulesActivity extends Activity {
                         hc.callerRules.remove(entry.pkg);
                     }
                     HiddenAppsHelper.saveConfig(this, hc);
-
-                    Set<String> kb = new LinkedHashSet<>(IntegrityHelper.readTargetPackages());
-                    if (nextKb) kb.add(entry.pkg);
-                    else kb.remove(entry.pkg);
-                    IntegrityHelper.writeTargetPackages(kb);
 
                     Set<String> ss = NezhaProps.readScreenshotPackageList();
                     if (nextSs) ss.add(entry.pkg);

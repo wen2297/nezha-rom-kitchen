@@ -29,7 +29,7 @@ public final class RescueHelper {
         return SuExecutor.execRoot("rm -rf /data/system/package_cache/* && sync && (svc power reboot || reboot)").ok;
     }
 
-    public static IntegrityHelper.OpResult exportDebugLog(Context ctx) {
+    public static OpResult exportDebugLog(Context ctx) {
         return DebugBundleHelper.exportDebugBundle(ctx);
     }
 

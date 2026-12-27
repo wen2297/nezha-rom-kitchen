@@ -6,7 +6,7 @@ import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 import android.widget.Toast;
 
-import com.nezha.control.IntegrityHelper;
+import com.nezha.control.OpResult;
 import com.nezha.control.SpeakerAudioHelper;
 
 import java.util.concurrent.ExecutorService;
@@ -38,7 +38,7 @@ public class SpeakerProfileTileService extends TileService {
             int curIdx = indexOfProfile(cur);
             int nextIdx = (curIdx + 1) % SpeakerAudioHelper.PROFILES.length;
             String next = SpeakerAudioHelper.PROFILES[nextIdx];
-            IntegrityHelper.OpResult res = SpeakerAudioHelper.applyProfile(next);
+            OpResult res = SpeakerAudioHelper.applyProfile(next);
             String actual = res.ok ? next : cur;
             mMain.post(() -> {
                 render(actual);

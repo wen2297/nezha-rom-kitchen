@@ -153,7 +153,7 @@ public class SpoofManagerActivity extends Activity {
     private void togglePhotosDualModeAsync() {
         final boolean target = !mPhotosPixelXl;
         mExecutor.execute(() -> {
-            IntegrityHelper.OpResult res = SpoofHelper.setAppProfile(
+            OpResult res = SpoofHelper.setAppProfile(
                     SpoofHelper.PHOTOS_PKG, SpoofHelper.PRESET_PIXEL_XL, target
             );
             if (res.ok) {
@@ -174,7 +174,7 @@ public class SpoofManagerActivity extends Activity {
 
     private void applyPixelExperienceOneClickAsync() {
         mExecutor.execute(() -> {
-            IntegrityHelper.OpResult res = SpoofHelper.applyPixelExperienceOneClick();
+            OpResult res = SpoofHelper.applyPixelExperienceOneClick();
             mMainHandler.post(() -> {
                 Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
                 loadAppsAsync();
@@ -390,7 +390,7 @@ public class SpoofManagerActivity extends Activity {
 
     private void applyProfileAsync(AppRow app, SpoofHelper.DeviceProfile profile, boolean enable) {
         mExecutor.execute(() -> {
-            IntegrityHelper.OpResult res = SpoofHelper.setAppProfile(app.pkg, profile, enable);
+            OpResult res = SpoofHelper.setAppProfile(app.pkg, profile, enable);
             mMainHandler.post(() -> {
                 Toast.makeText(this, res.message, Toast.LENGTH_SHORT).show();
                 loadAppsAsync();

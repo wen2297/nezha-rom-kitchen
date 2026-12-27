@@ -373,13 +373,6 @@ public final class ConfigBackupHelper {
             root.put("net_keepalive_time", KernelTuningHelper.getKeepaliveTime());
             root.put("io_adios_enable", KernelTuningHelper.isAdiosEnabled() ? "1" : "0");
             root.put("zram_algo", KernelTuningHelper.getZramAlgo());
-
-            // Keybox mode & target list ONLY (never XML / private key / certs)
-            root.put("keybox_enable", PrivilegedHelper.getProp(IntegrityHelper.PROP_KEYBOX_ENABLE, "0"));
-            String kbTargets = PrivilegedHelper.getSetting(ctx, "secure", IntegrityHelper.SECURE_KEY_KEYBOX_TARGETS, "");
-            if (kbTargets != null && !kbTargets.trim().isEmpty()) {
-                root.put("keybox_targets", kbTargets.trim());
-            }
         } catch (Throwable ignored) {
         }
         return stripForbiddenFields(root);
@@ -628,13 +621,6 @@ public final class ConfigBackupHelper {
             if (cfg.has("zram_algo")) {
                 String za = cfg.optString("zram_algo", "lz4");
                 if (KernelTuningHelper.isValidZramAlgo(za)) PrivilegedHelper.setProp(KernelTuningHelper.PROP_ZRAM_ALGO, za);
-            }
-            if (cfg.has("keybox_enable")) {
-                IntegrityHelper.setKeyboxEnabled("1".equals(cfg.optString("keybox_enable", "0")));
-            }
-            String kbTargets = cfg.optString("keybox_targets", "");
-            if (!kbTargets.isEmpty()) {
-                PrivilegedHelper.putSetting(ctx, "secure", IntegrityHelper.SECURE_KEY_KEYBOX_TARGETS, kbTargets);
             }
             StringBuilder msg = new StringBuilder("設定已還原完成！");
             if (locOk + locSkip > 0) {

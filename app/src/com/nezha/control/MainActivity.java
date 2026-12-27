@@ -71,7 +71,6 @@ public class MainActivity extends Activity {
     // Header & banners
     private TextView mRootPillTv;
     private TextView mSafeModePillTv;
-    private TextView mIntegrityPillTv;
     private LinearLayout mReadOnlyBanner;
     private LinearLayout mPkgCacheBanner;
     private TextView mPkgCacheMsgTv;
@@ -292,23 +291,15 @@ public class MainActivity extends Activity {
         pillRow.setOrientation(LinearLayout.HORIZONTAL);
         mRootPillTv = UiTheme.makePillBadge(this, "檢查 Root...", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
         mSafeModePillTv = UiTheme.makePillBadge(this, "正常模式", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
-        mIntegrityPillTv = UiTheme.makePillBadge(this, "認證檢查中", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
-        mIntegrityPillTv.setOnClickListener(v -> startActivity(new Intent(this, IntegrityManagerActivity.class)));
 
         LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
         mp.leftMargin = UiTheme.dp(this, 6);
         mSafeModePillTv.setLayoutParams(mp);
-        LinearLayout.LayoutParams mp2 = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        mp2.leftMargin = UiTheme.dp(this, 6);
-        mIntegrityPillTv.setLayoutParams(mp2);
 
         pillRow.addView(mRootPillTv);
         pillRow.addView(mSafeModePillTv);
-        pillRow.addView(mIntegrityPillTv);
         bar.addView(pillRow);
         wrapper.addView(bar);
 
@@ -667,7 +658,7 @@ public class MainActivity extends Activity {
         mSwJoyose.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult res = JoyoseHelper.setEnabled(checked);
+                OpResult res = JoyoseHelper.setEnabled(checked);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
@@ -689,7 +680,7 @@ public class MainActivity extends Activity {
         battDiagCard.addView(openBattStatsBtn);
         page.addView(battDiagCard);
 
-        // 5. Quick Settings Tiles One-Tap Pinning Card (all 17 TileServices)
+        // 5. Quick Settings Tiles One-Tap Pinning Card (all 16 TileServices: 10 core + 6 built-in)
         LinearLayout tilesCard = UiTheme.makeCard(this);
         tilesCard.addView(UiTheme.makeSectionHeader(this, "🧩 控制中心快捷磁磚（一鍵釘選）"));
         TextView tilesDesc = new TextView(this);
@@ -708,7 +699,6 @@ public class MainActivity extends Activity {
                 com.nezha.control.tiles.SmartPowerTileService.class,
                 com.nezha.control.tiles.FaceStrongTileService.class,
                 com.nezha.control.tiles.NetworkGamingTileService.class,
-                com.nezha.control.tiles.IntegrityTileService.class,
                 com.nezha.control.tiles.ArtOptTileService.class,
                 com.nezha.control.tiles.SmartSceneTileService.class,
                 RefreshModeTileService.class,
@@ -720,17 +710,17 @@ public class MainActivity extends Activity {
         };
         final String[] tileLabels = {
                 "相簿雙模式", "快速自動亮度", "絲滑遊戲調度", "喇叭音效", "高刷新率解鎖",
-                "後台溫和保活", "人臉強認證", "4G 遊戲網路", "Keybox 三綠", "ART 效能整理",
-                "智慧場景", "LTPO / 120Hz", "私人 DNS", "臨時截圖", "截圖解除",
-                "旁路供電", "效能疊層"
+                "後台溫和保活", "人臉強認證", "4G 遊戲網路", "ART 效能整理", "智慧場景",
+                "LTPO / 120Hz", "私人 DNS", "臨時截圖", "截圖解除", "旁路供電",
+                "效能疊層"
         };
         final int[] tileIcons = {
                 R.drawable.ic_tile_photos, R.drawable.ic_tile_brightness, R.drawable.ic_tile_perf_overlay,
                 R.drawable.ic_tile_speaker, R.drawable.ic_tile_refresh, R.drawable.ic_tile_shield,
-                R.drawable.ic_tile_shield, R.drawable.ic_tile_network, R.drawable.ic_tile_shield,
-                R.drawable.ic_tile_art, R.drawable.ic_tile_scene, R.drawable.ic_tile_refresh,
-                R.drawable.ic_tile_private_dns, R.drawable.ic_tile_screenshot_bypass, R.drawable.ic_tile_screenshot,
-                R.drawable.ic_tile_bypass_charge, R.drawable.ic_tile_perf_overlay
+                R.drawable.ic_tile_shield, R.drawable.ic_tile_network, R.drawable.ic_tile_art,
+                R.drawable.ic_tile_scene, R.drawable.ic_tile_refresh, R.drawable.ic_tile_private_dns,
+                R.drawable.ic_tile_screenshot_bypass, R.drawable.ic_tile_screenshot, R.drawable.ic_tile_bypass_charge,
+                R.drawable.ic_tile_perf_overlay
         };
         for (int i = 0; i < tileClasses.length; i += 2) {
             final int i1 = i;
@@ -885,7 +875,7 @@ public class MainActivity extends Activity {
             final String rMode = FocusRingHelper.MODES[idx];
             mSegRing.selectIndex(idx);
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = FocusRingHelper.setMode(rMode);
+                OpResult r = FocusRingHelper.setMode(rMode);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
@@ -903,7 +893,7 @@ public class MainActivity extends Activity {
             final String rm = tRateModes[idx];
             mSegTouchRate.selectIndex(idx);
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = TouchControlHelper.setRateMode(rm);
+                OpResult r = TouchControlHelper.setRateMode(rm);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
@@ -916,7 +906,7 @@ public class MainActivity extends Activity {
         mSwTouchWet.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = TouchControlHelper.setWetMode(checked);
+                OpResult r = TouchControlHelper.setWetMode(checked);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
@@ -935,7 +925,7 @@ public class MainActivity extends Activity {
             if (!requireRootOrWarn()) return;
             mSegTouchEdge.selectIndex(idx);
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = TouchControlHelper.setEdgeLevel(idx);
+                OpResult r = TouchControlHelper.setEdgeLevel(idx);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
@@ -1005,7 +995,7 @@ public class MainActivity extends Activity {
                     final String prof = SpeakerAudioHelper.PROFILES[idx];
                     mSegSpeakerProfile.selectIndex(idx);
                     mExecutor.execute(() -> {
-                        IntegrityHelper.OpResult r = SpeakerAudioHelper.applyProfile(prof);
+                        OpResult r = SpeakerAudioHelper.applyProfile(prof);
                         mMainHandler.post(() -> {
                             if (!isUiAlive()) return;
                             Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
@@ -1107,20 +1097,18 @@ public class MainActivity extends Activity {
         quickCard.addView(makeTwoColRow(bSs, bFast));
         page.addView(quickCard);
 
-        // 3. Spoofing & Keybox Attestation Zone
+        // 3. Per-App Device Spoofing & Google Photos Dual Mode Zone
         LinearLayout spoofCard = UiTheme.makeCard(this);
-        spoofCard.addView(UiTheme.makeSectionHeader(this, "偽裝與認證專區"));
+        spoofCard.addView(UiTheme.makeSectionHeader(this, "機型模擬與 Pixel 體驗專區"));
         TextView spoofDesc = new TextView(this);
-        spoofDesc.setText("集中管理 Google 相簿無限空間／自訂機型模擬，以及單軌 Keybox 認證憑證鏈。");
+        spoofDesc.setText("集中管理 Google 相簿無限原始畫質雙模式、安全版 Pixel 體驗與 8 組自訂 App 機型模擬（Play Integrity 由系統原生或外掛模組管理）。");
         spoofDesc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         spoofDesc.setTextSize(12f);
         spoofCard.addView(spoofDesc);
 
-        Button bSpoof = UiTheme.makePillButton(this, "機型模擬／相簿無限空間", UiTheme.COLOR_ACCENT, Color.WHITE);
+        Button bSpoof = makeFullBtn("開啟機型模擬／相簿雙模式／Pixel 體驗 →", UiTheme.COLOR_ACCENT, Color.WHITE);
         bSpoof.setOnClickListener(v -> startActivity(new Intent(this, SpoofManagerActivity.class)));
-        Button btnKb = UiTheme.makePillButton(this, "Keybox 認證管理", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
-        btnKb.setOnClickListener(v -> startActivity(new Intent(this, IntegrityManagerActivity.class)));
-        spoofCard.addView(makeTwoColRow(bSpoof, btnKb));
+        spoofCard.addView(bSpoof);
         page.addView(spoofCard);
 
         // 4. Installer & Freeform Framework Hooks (moved from Tab 1)
@@ -1252,7 +1240,7 @@ public class MainActivity extends Activity {
                     final String mode = (idx == 0) ? "bbr3" : "cubic";
                     mSegCc.selectIndex(idx);
                     mExecutor.execute(() -> {
-                        IntegrityHelper.OpResult r = KernelTuningHelper.setNetCcMode(mode);
+                        OpResult r = KernelTuningHelper.setNetCcMode(mode);
                         mMainHandler.post(() -> {
                             if (!isUiAlive()) return;
                             Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
@@ -1266,7 +1254,7 @@ public class MainActivity extends Activity {
         mSwCgnat.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = KernelTuningHelper.setCgnatEnabled(checked);
+                OpResult r = KernelTuningHelper.setCgnatEnabled(checked);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
@@ -1283,7 +1271,7 @@ public class MainActivity extends Activity {
                     final int sec = KernelTuningHelper.KEEPALIVE_OPTIONS[idx];
                     mSegKeepalive.selectIndex(idx);
                     mExecutor.execute(() -> {
-                        IntegrityHelper.OpResult r = KernelTuningHelper.setKeepaliveTime(sec);
+                        OpResult r = KernelTuningHelper.setKeepaliveTime(sec);
                         mMainHandler.post(() -> {
                             if (!isUiAlive()) return;
                             Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
@@ -1330,7 +1318,7 @@ public class MainActivity extends Activity {
         mSwAdios.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = KernelTuningHelper.setAdiosEnabled(checked);
+                OpResult r = KernelTuningHelper.setAdiosEnabled(checked);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
@@ -1343,7 +1331,7 @@ public class MainActivity extends Activity {
             final String algo = KernelTuningHelper.ZRAM_ALGOS[idx];
             mSegZram.selectIndex(idx);
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = KernelTuningHelper.setZramAlgo(algo);
+                OpResult r = KernelTuningHelper.setZramAlgo(algo);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
@@ -1387,7 +1375,7 @@ public class MainActivity extends Activity {
         btnSyncBoot.setOnClickListener(v -> {
             if (!requireRootOrWarn()) return;
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = BootScriptSyncHelper.syncBuiltInScripts(true);
+                OpResult r = BootScriptSyncHelper.syncBuiltInScripts(true);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
@@ -1448,6 +1436,10 @@ public class MainActivity extends Activity {
             }
         });
         hsCard.addView(makeTwoColRow(bBatt, bDev));
+
+        Button bPiCheck = makeFullBtn("開啟 Play Integrity 檢查 (SPIC / Play 商店)", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_CYAN);
+        bPiCheck.setOnClickListener(v -> openPlayIntegrityChecker());
+        hsCard.addView(bPiCheck);
         page.addView(hsCard);
 
         // 6. Quick Reboot, Sanitized Debug Rescue & Collapsible Diagnostics
@@ -1462,7 +1454,7 @@ public class MainActivity extends Activity {
         bDbg.setOnClickListener(v -> {
             if (!requireRootOrWarn()) return;
             mExecutor.execute(() -> {
-                IntegrityHelper.OpResult r = RescueHelper.exportDebugLog(this);
+                OpResult r = RescueHelper.exportDebugLog(this);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     Toast.makeText(this, r.message, Toast.LENGTH_LONG).show();
@@ -1786,7 +1778,6 @@ public class MainActivity extends Activity {
             final boolean blur = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
             final boolean fastAb = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FAST_AUTO_BRIGHTNESS, "0"));
             final String speakerProfile = SpeakerAudioHelper.getSavedProfile();
-            final boolean kbOn = "1".equals(PrivilegedHelper.getProp(IntegrityHelper.PROP_KEYBOX_ENABLE, "0"));
             final String romVer = PrivilegedHelper.getProp("ro.nezha.rom.version", "2.8.0");
             final String romCtrlCode = PrivilegedHelper.getProp(PROP_RO_CTRL_VERSION_CODE, "");
             final String buildTs = PrivilegedHelper.getProp("ro.nezha.rom.build_ts", "");
@@ -1880,10 +1871,6 @@ public class MainActivity extends Activity {
                 mSafeModePillTv.setBackground(UiTheme.roundedRect(this, safeMode ? UiTheme.COLOR_RED : UiTheme.COLOR_BG_ELEVATED, 999, safeMode ? 0 : UiTheme.COLOR_BORDER));
                 mSafeModePillTv.setTextColor(safeMode ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
 
-                mIntegrityPillTv.setText(kbOn ? "Keybox 啟用" : "Keybox 關閉");
-                mIntegrityPillTv.setBackground(UiTheme.roundedRect(this, kbOn ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 999, kbOn ? 0 : UiTheme.COLOR_BORDER));
-                mIntegrityPillTv.setTextColor(kbOn ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
-
                 mStatPowerValTv.setText(powerHeadline);
                 mStatPowerSubTv.setText(powerSub);
                 mStatSysValTv.setText(lock120 ? "鎖定 120Hz" : "LTPO 自適應");
@@ -1943,5 +1930,36 @@ public class MainActivity extends Activity {
                 mDiagTv.setText(diag);
             });
         });
+    }
+
+    /**
+     * Pure external launcher for Play Integrity verification (SPIC / YASNAC / Play Store).
+     * Performs zero certificate or attestation interception.
+     */
+    private void openPlayIntegrityChecker() {
+        String[] pkgs = {
+                "gr.nikolasspyr.integritycheck",
+                "com.henrikherzig.playintegritychecker",
+                "com.android.vending"
+        };
+        for (String pkg : pkgs) {
+            try {
+                Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(launch);
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        try {
+            startActivity(new Intent(
+                    Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://play.google.com/store/apps/details?id=gr.nikolasspyr.integritycheck")
+            ));
+        } catch (Throwable ignored) {
+            Toast.makeText(this, "找不到 Play Integrity 檢查工具或 Play 商店", Toast.LENGTH_SHORT).show();
+        }
     }
 }

@@ -263,9 +263,9 @@ public final class SpoofHelper {
         return map;
     }
 
-    public static IntegrityHelper.OpResult setAppProfile(String pkg, DeviceProfile profile, boolean enabled) {
+    public static OpResult setAppProfile(String pkg, DeviceProfile profile, boolean enabled) {
         if (isProtected(pkg)) {
-            return new IntegrityHelper.OpResult(false, "安全攔截：系統核心套件 " + pkg + " 禁止套用機型模擬！");
+            return new OpResult(false, "安全攔截：系統核心套件 " + pkg + " 禁止套用機型模擬！");
         }
         try {
             JSONObject root = readConfigRoot();
@@ -281,11 +281,11 @@ public final class SpoofHelper {
             }
             return writeConfigRoot(root);
         } catch (Throwable t) {
-            return new IntegrityHelper.OpResult(false, "寫入機型模擬設定失敗：" + t.getMessage());
+            return new OpResult(false, "寫入機型模擬設定失敗：" + t.getMessage());
         }
     }
 
-    public static IntegrityHelper.OpResult writeConfigRoot(JSONObject root) {
+    public static OpResult writeConfigRoot(JSONObject root) {
         try {
             // Strip any protected packages as a hard safety invariant
             JSONObject apps = root.optJSONObject("apps");
@@ -300,11 +300,11 @@ public final class SpoofHelper {
                     "settings put secure " + SECURE_KEY_SPOOF + " " + PrivilegedHelper.shellQuote(b64) + "\n";
             PrivilegedHelper.ExecResult res = PrivilegedHelper.execRoot(script);
             if (!res.ok) {
-                return new IntegrityHelper.OpResult(false, "寫入 Settings.Secure[" + SECURE_KEY_SPOOF + "] 失敗：" + res.stderr);
+                return new OpResult(false, "寫入 Settings.Secure[" + SECURE_KEY_SPOOF + "] 失敗：" + res.stderr);
             }
-            return new IntegrityHelper.OpResult(true, "已儲存機型模擬設定至 Settings.Secure（SELinux Enforcing 原生可讀）");
+            return new OpResult(true, "已儲存機型模擬設定至 Settings.Secure（SELinux Enforcing 原生可讀）");
         } catch (Throwable t) {
-            return new IntegrityHelper.OpResult(false, "序列化設定失敗：" + t.getMessage());
+            return new OpResult(false, "序列化設定失敗：" + t.getMessage());
         }
     }
 
@@ -327,12 +327,12 @@ public final class SpoofHelper {
         return PrivilegedHelper.getPropBool(NezhaProps.PROP_AICORE_OVERRIDE, false);
     }
 
-    public static IntegrityHelper.OpResult setAiCoreOverrideEnabled(boolean enabled) {
-        IntegrityHelper.OpResult r = setAppProfile(AICORE_PKG, PRESET_PIXEL_11_PRO_XL, enabled);
+    public static OpResult setAiCoreOverrideEnabled(boolean enabled) {
+        OpResult r = setAppProfile(AICORE_PKG, PRESET_PIXEL_11_PRO_XL, enabled);
         PrivilegedHelper.setProp(NezhaProps.PROP_AICORE_OVERRIDE, enabled ? "1" : "0");
         if (r.ok) {
             forceStopPackage(AICORE_PKG);
-            return new IntegrityHelper.OpResult(
+            return new OpResult(
                     true,
                     enabled
                             ? "已啟用 AICore Pixel 11 Pro XL 體驗覆蓋（不觸碰 GMS）"
@@ -350,14 +350,14 @@ public final class SpoofHelper {
         return r.ok;
     }
 
-    public static IntegrityHelper.OpResult applyPixelExperienceOneClick() {
-        IntegrityHelper.OpResult r1 = setAppProfile(PHOTOS_PKG, PRESET_PIXEL_XL, true);
+    public static OpResult applyPixelExperienceOneClick() {
+        OpResult r1 = setAppProfile(PHOTOS_PKG, PRESET_PIXEL_XL, true);
         if (!r1.ok) return r1;
-        IntegrityHelper.OpResult r2 = setAiCoreOverrideEnabled(true);
+        OpResult r2 = setAiCoreOverrideEnabled(true);
         forceStopPackage(PHOTOS_PKG);
         if (!r2.ok) {
-            return new IntegrityHelper.OpResult(true, "已套用 Google 相簿 Pixel XL 無限備份（AICore 設定略過）");
+            return new OpResult(true, "已套用 Google 相簿 Pixel XL 無限備份（AICore 設定略過）");
         }
-        return new IntegrityHelper.OpResult(true, "已一鍵套用安全版 Pixel 體驗（Google 相簿 Pixel XL + AICore Pixel 11 Pro XL，零 GMS 衝突）");
+        return new OpResult(true, "已一鍵套用安全版 Pixel 體驗（Google 相簿 Pixel XL + AICore Pixel 11 Pro XL，零 GMS 衝突）");
     }
 }

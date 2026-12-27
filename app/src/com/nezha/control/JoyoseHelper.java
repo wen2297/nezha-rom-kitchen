@@ -43,13 +43,13 @@ public final class JoyoseHelper {
      *                     (fallback: pm uninstall -k --user 0 com.xiaomi.joyose)
      *   - enable = true:  cmd package install-existing com.xiaomi.joyose && pm enable com.xiaomi.joyose
      */
-    public static IntegrityHelper.OpResult setEnabled(boolean enable) {
+    public static OpResult setEnabled(boolean enable) {
         if (enable) {
             SuExecutor.Result r = SuExecutor.execRoot(
                     "cmd package install-existing " + PKG + " >/dev/null 2>&1 || true; "
                             + "pm enable " + PKG
             );
-            return new IntegrityHelper.OpResult(
+            return new OpResult(
                     r.ok,
                     r.ok ? "已還原原廠 Joyose 雲控服務（含預設溫控保護）" : ("還原 Joyose 失敗：" + r.stderr)
             );
@@ -58,7 +58,7 @@ public final class JoyoseHelper {
                     "pm disable-user --user 0 " + PKG
                             + " || pm uninstall -k --user 0 " + PKG
             );
-            return new IntegrityHelper.OpResult(
+            return new OpResult(
                     r.ok,
                     r.ok ? "已暫時停用 Joyose 雲控（可隨時一鍵還原原廠）" : ("停用 Joyose 失敗：" + r.stderr)
             );

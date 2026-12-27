@@ -46,26 +46,26 @@ public final class FocusRingHelper {
         return !MODE_OFF.equals(getSavedMode()) && !sCameraPaused && sScreenOn;
     }
 
-    public static IntegrityHelper.OpResult setMode(String mode) {
+    public static OpResult setMode(String mode) {
         if (!isValidMode(mode)) {
-            return new IntegrityHelper.OpResult(false, "不合法的變焦環模式（限 off / volume / scroll / brightness）");
+            return new OpResult(false, "不合法的變焦環模式（限 off / volume / scroll / brightness）");
         }
         PrivilegedHelper.setProp(PROP_RING_MODE, mode);
         if (MODE_OFF.equals(mode)) {
             stopRingd();
-            return new IntegrityHelper.OpResult(true, "大師變焦環映射已關閉（完全零常駐）");
+            return new OpResult(true, "大師變焦環映射已關閉（完全零常駐）");
         }
         if (sCameraPaused || !sScreenOn) {
             stopRingd();
-            return new IntegrityHelper.OpResult(true, "已設定變焦環模式為 " + mode + "（離開相機並亮屏後自動啟用）");
+            return new OpResult(true, "已設定變焦環模式為 " + mode + "（離開相機並亮屏後自動啟用）");
         }
         return startRingd(mode);
     }
 
-    public static IntegrityHelper.OpResult startRingd(String mode) {
+    public static OpResult startRingd(String mode) {
         if (!isValidMode(mode) || MODE_OFF.equals(mode)) {
             stopRingd();
-            return new IntegrityHelper.OpResult(true, "已停止 nezha_ringd");
+            return new OpResult(true, "已停止 nezha_ringd");
         }
         String cmd = "pkill -x nezha_ringd >/dev/null 2>&1 || true; "
                 + "if [ -x " + BIN_RINGD + " ]; then "
@@ -74,9 +74,9 @@ public final class FocusRingHelper {
         SuExecutor.Result r = SuExecutor.execRoot(cmd);
         String out = r.stdout != null ? r.stdout.trim() : "";
         if (r.ok && out.contains("OK")) {
-            return new IntegrityHelper.OpResult(true, "已啟動大師變焦環映射：" + mode + "（阻塞式零輪詢）");
+            return new OpResult(true, "已啟動大師變焦環映射：" + mode + "（阻塞式零輪詢）");
         }
-        return new IntegrityHelper.OpResult(false, "找不到可執行的 " + BIN_RINGD + "：" + r.stderr);
+        return new OpResult(false, "找不到可執行的 " + BIN_RINGD + "：" + r.stderr);
     }
 
     public static void stopRingd() {
