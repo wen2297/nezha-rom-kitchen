@@ -87,14 +87,13 @@ else
     javac --release 11 -d "${STUB_CLASSES_DIR}" "${STUB_SRC}" "${AT_STUB}"
 fi
 
-echo "[build_hooks] Compiling NezhaHooks, NezhaBiometricHook, NezhaUiHook, NezhaPropsUtils, NezhaHideUtils, NezhaSceneHook..."
+echo "[build_hooks] Compiling NezhaHooks, NezhaUiHook, NezhaPropsUtils, NezhaHideUtils, NezhaSceneHook..."
 CP="${STUB_CLASSES_DIR}"
 if [[ -n "${ANDROID_JAR}" ]]; then
     CP="${CP}:${ANDROID_JAR}"
 fi
 javac --release 11 -cp "${CP}" -d "${CLASSES_DIR}" \
     "${SCRIPT_DIR}/NezhaHooks.java" \
-    "${SCRIPT_DIR}/NezhaBiometricHook.java" \
     "${SCRIPT_DIR}/NezhaUiHook.java" \
     "${SCRIPT_DIR}/NezhaPropsUtils.java" \
     "${SCRIPT_DIR}/NezhaHideUtils.java" \

@@ -50,11 +50,9 @@ public class MainActivity extends Activity {
     private static final String[] TAB_LABELS = { "✦ 總覽", "⚡ 顯示硬體", "❖ 應用偽裝", "⚙ 系統救援" };
     private static final String[] CHARGE_LIMIT_LABELS = { "關閉", "80%", "85%", "90%" };
     private static final int[] CHARGE_LIMIT_VALUES = { 0, 80, 85, 90 };
-    private static final String[] FACE_STRENGTH_LABELS = { "關閉", "WEAK 255（安全）", "STRONG 15（實測）" };
     private static final String[] QDISC_LABELS = { "CAKE（4G 防爆 Ping）", "FQ（吞吐優先）" };
     private static final String[] QDISC_VALUES = { "cake", "fq" };
 
-    private static final String PROP_FACE_WEAK = NezhaProps.PROP_FACE_WEAK;
     private static final String PROP_SKIP_COUNTDOWN = NezhaProps.PROP_SKIP_COUNTDOWN;
     private static final String PROP_RO_CTRL_VERSION_CODE = NezhaProps.PROP_RO_CTRL_VERSION_CODE;
 
@@ -105,7 +103,6 @@ public class MainActivity extends Activity {
     private UiTheme.SegmentedGroup mSegTouchRate;
     private Switch mSwTouchWet;
     private UiTheme.SegmentedGroup mSegTouchEdge;
-    private UiTheme.SegmentedGroup mSegFaceStrength;
     private boolean mAnimExpanded = false;
     private Button mAnimCollapseBtn;
     private LinearLayout mAnimCollapseBody;
@@ -698,7 +695,6 @@ public class MainActivity extends Activity {
                 com.nezha.control.tiles.SpeakerProfileTileService.class,
                 com.nezha.control.tiles.RefreshRateTileService.class,
                 com.nezha.control.tiles.SmartPowerTileService.class,
-                com.nezha.control.tiles.FaceStrongTileService.class,
                 com.nezha.control.tiles.NetworkGamingTileService.class,
                 com.nezha.control.tiles.ArtOptTileService.class,
                 com.nezha.control.tiles.SmartSceneTileService.class,
@@ -711,17 +707,15 @@ public class MainActivity extends Activity {
         };
         final String[] tileLabels = {
                 "相簿雙模式", "快速自動亮度", "絲滑遊戲調度", "喇叭音效", "高刷新率解鎖",
-                "後台溫和保活", "人臉強認證", "4G 遊戲網路", "ART 效能整理", "智慧場景",
-                "LTPO / 120Hz", "私人 DNS", "臨時截圖", "截圖解除", "旁路供電",
-                "效能疊層"
+                "後台溫和保活", "4G 遊戲網路", "ART 效能整理", "智慧場景", "LTPO / 120Hz",
+                "私人 DNS", "臨時截圖", "截圖解除", "旁路供電", "效能疊層"
         };
         final int[] tileIcons = {
                 R.drawable.ic_tile_photos, R.drawable.ic_tile_brightness, R.drawable.ic_tile_perf_overlay,
                 R.drawable.ic_tile_speaker, R.drawable.ic_tile_refresh, R.drawable.ic_tile_shield,
-                R.drawable.ic_tile_shield, R.drawable.ic_tile_network, R.drawable.ic_tile_art,
-                R.drawable.ic_tile_scene, R.drawable.ic_tile_refresh, R.drawable.ic_tile_private_dns,
-                R.drawable.ic_tile_screenshot_bypass, R.drawable.ic_tile_screenshot, R.drawable.ic_tile_bypass_charge,
-                R.drawable.ic_tile_perf_overlay
+                R.drawable.ic_tile_network, R.drawable.ic_tile_art, R.drawable.ic_tile_scene,
+                R.drawable.ic_tile_refresh, R.drawable.ic_tile_private_dns, R.drawable.ic_tile_screenshot_bypass,
+                R.drawable.ic_tile_screenshot, R.drawable.ic_tile_bypass_charge, R.drawable.ic_tile_perf_overlay
         };
         for (int i = 0; i < tileClasses.length; i += 2) {
             final int i1 = i;
@@ -957,40 +951,7 @@ public class MainActivity extends Activity {
         });
         touchCard.addView(mSegTouchEdge.container);
 
-        // 5. Face Unlock Strength Segmented Control (OFF / WEAK 255 / STRONG 15)
-        LinearLayout faceCard = UiTheme.makeCard(this);
-        faceCard.addView(UiTheme.makeSectionHeader(this, "臉部辨識提權設定"));
-        mSegFaceStrength = new UiTheme.SegmentedGroup(this, FACE_STRENGTH_LABELS, UiTheme.COLOR_ACCENT, idx -> {
-            if (!requireRootOrWarn()) return;
-            final String weakVal = (idx == 0) ? "0" : "1";
-            final String strongVal = (idx == 2) ? "1" : "0";
-            final String label = FACE_STRENGTH_LABELS[idx];
-            mSegFaceStrength.selectIndex(idx);
-            mExecutor.execute(() -> {
-                boolean ok1 = PrivilegedHelper.setProp(PROP_FACE_WEAK, weakVal);
-                boolean ok2 = PrivilegedHelper.setProp(NezhaProps.PROP_FACE_STRONG, strongVal);
-                final boolean ok = ok1 && ok2;
-                mMainHandler.post(() -> {
-                    if (!isUiAlive()) return;
-                    Toast.makeText(
-                            this,
-                            ok ? ("已設為「" + label + "」，重開機後生效") : "寫入臉部提權屬性失敗（請確認 Root 授權）",
-                            Toast.LENGTH_SHORT
-                    ).show();
-                });
-            });
-        });
-        faceCard.addView(mSegFaceStrength.container);
-
-        TextView faceHint = new TextView(this);
-        faceHint.setText("變更後需重開機；若銀行 App 驗證異常請切回 WEAK 255（絕不動指紋 Class 3）");
-        faceHint.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        faceHint.setTextSize(11f);
-        faceHint.setPadding(0, UiTheme.dp(this, 6), 0, 0);
-        faceCard.addView(faceHint);
-        page.addView(faceCard);
-
-        // 5b. Safe ROM Speaker & Dolby Atmos Card (never touches mixer_paths or ACDB)
+        // 5. Safe ROM Speaker & Dolby Atmos Card (never touches mixer_paths or ACDB)
         LinearLayout audioCard = UiTheme.makeCard(this);
         audioCard.addView(UiTheme.makeSectionHeader(this, "🔊 喇叭與杜比音效"));
 
@@ -1793,9 +1754,6 @@ public class MainActivity extends Activity {
             final boolean allowMismatch = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_ALLOW_SIG_MISMATCH, "0"));
             final boolean disableSig = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_DISABLE_SIG_VERIFY, "0"));
             final boolean skipScan = InstallerHelper.isSkipInstallScanEnabled();
-            final boolean faceWeak = "1".equals(PrivilegedHelper.getProp(PROP_FACE_WEAK, "0"));
-            final boolean faceStrong = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FACE_STRONG, "0"));
-            final int faceModeIdx = !faceWeak ? 0 : (faceStrong ? 2 : 1);
             final boolean skipCd = !"0".equals(PrivilegedHelper.getProp(PROP_SKIP_COUNTDOWN, "1"));
             final boolean freeform = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FREEFORM_UNLIMITED, "0"));
             final boolean blur = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
@@ -1879,9 +1837,7 @@ public class MainActivity extends Activity {
                     + "\ndowngrade=" + (allowDown ? "1" : "0")
                     + " | sig_mismatch=" + (allowMismatch ? "1" : "0")
                     + " | sig_verify_off=" + (disableSig ? "1" : "0")
-                    + "\nface_weak_enable=" + (faceWeak ? "1" : "0")
-                    + " | face_strong=" + (faceStrong ? "1" : "0")
-                    + " | skip_countdown=" + (skipCd ? "1" : "0")
+                    + "\nskip_countdown=" + (skipCd ? "1" : "0")
                     + " | safe_mode=" + (safeMode ? "1" : "0");
 
             mMainHandler.post(() -> {
@@ -1932,7 +1888,6 @@ public class MainActivity extends Activity {
                 ));
                 mSwTouchWet.setChecked(touchWet);
                 mSegTouchEdge.selectIndex(Math.max(0, Math.min(3, touchEdge)));
-                mSegFaceStrength.selectIndex(faceModeIdx);
 
                 mSwAllowDowngrade.setChecked(allowDown);
                 mSwAllowSigMismatch.setChecked(allowMismatch);

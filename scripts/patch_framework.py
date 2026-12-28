@@ -45,7 +45,6 @@ HOOK_CLASS = "Lcom/nezha/hooks/NezhaHooks;"
 SPOOF_CLASS = "Lcom/nezha/util/NezhaPropsUtils;"
 HIDE_CLASS = "Lcom/nezha/util/NezhaHideUtils;"
 SCENE_CLASS = "Lcom/nezha/util/NezhaSceneHook;"
-BIOMETRIC_CLASS = "Lcom/nezha/hooks/NezhaBiometricHook;"
 UI_HOOK_CLASS = "Lcom/nezha/hooks/NezhaUiHook;"
 MARKER_PREFIX = "# NEZHA_HOOK:"
 
@@ -229,21 +228,6 @@ HOOK_RULES: Tuple[HookRule, ...] = (
         fallback_policy="warn_and_skip",
         dex_markers=(b"Landroid/os/CountDownTimer;",),
         description="Shorten SecurityCenter 4s-15s warning countdown to 100ms (NezhaUiHook)",
-    ),
-    HookRule(
-        rule_id="services.biometric_face_weak",
-        target_class="Lcom/android/server/biometrics/BiometricService;|Lcom/android/server/biometrics/BiometricSensor;",
-        candidate_jars=("services",),
-        method_pattern=r"^(registerAuthenticator|<init>)$",
-        return_type="V",
-        relocatable_on_overflow=True,
-        fallback_policy="warn_and_skip",
-        dex_markers=(
-            b"Lcom/android/server/biometrics/BiometricService;",
-            b"Lcom/android/server/biometrics/BiometricSensor;",
-            b"registerAuthenticator",
-        ),
-        description="Promote Face modality=8 oemStrength=4095 to BIOMETRIC_WEAK 255 (NezhaBiometricHook)",
     ),
     HookRule(
         rule_id="miui.refresh_rate_unthrottle",
@@ -1434,63 +1418,6 @@ def patch_countdown_timer_smali(smali_text: str) -> Tuple[str, List[str], List[s
     return _patch_smali_methods(smali_text, transform), applied, skipped
 
 
-def patch_biometric_face_strength_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
-    """
-    Safely hook explicit AOSP biometric authenticator registration signatures:
-      1. BiometricService.registerAuthenticator(IIILandroid/hardware/biometrics/IBiometricAuthenticator;)V
-         (p1=id, p2=modality, p3=strength)
-      2. BiometricSensor.<init>(Landroid/content/Context;IIILandroid/hardware/biometrics/IBiometricAuthenticator;)V
-         (p2=id, p3=modality, p4=oemStrength)
-    Strictly zero blind guessing on unknown signatures.
-    """
-    applied: List[str] = []
-    skipped: List[str] = []
-    marker = f"{MARKER_PREFIX} NezhaBiometricHook.maybePromoteFaceStrength"
-
-    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
-        name = m.group("name")
-        params_desc = m.group("params")
-        ret = m.group("ret")
-        flags = set(m.group("access").split())
-        if "static" in flags or "abstract" in flags or "native" in flags or ret != "V":
-            return method_lines
-
-        mod_reg: Optional[str] = None
-        str_reg: Optional[str] = None
-        if (
-            name == "registerAuthenticator"
-            and params_desc == "IIILandroid/hardware/biometrics/IBiometricAuthenticator;"
-        ):
-            mod_reg, str_reg = "p2", "p3"
-        elif (
-            name == "<init>"
-            and params_desc == "Landroid/content/Context;IIILandroid/hardware/biometrics/IBiometricAuthenticator;"
-        ):
-            mod_reg, str_reg = "p3", "p4"
-        else:
-            return method_lines
-
-        sig = f"{name}({params_desc})V"
-        if any(marker in ln for ln in method_lines):
-            skipped.append(sig)
-            return method_lines
-        inj_idx, reg_idx, _reg_kind = _find_injection_index(method_lines)
-        if reg_idx is None:
-            return method_lines
-
-        new_lines = list(method_lines)
-        snippet = [
-            f"    {marker}",
-            f"    invoke-static/range {{{mod_reg} .. {str_reg}}}, {BIOMETRIC_CLASS}->maybePromoteFaceStrength(II)I",
-            f"    move-result {str_reg}",
-        ]
-        new_lines[inj_idx:inj_idx] = snippet
-        applied.append(sig)
-        return new_lines
-
-    return _patch_smali_methods(smali_text, transform), applied, skipped
-
-
 def patch_miui_refresh_rate_policy_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
     """
     Rule #16 (part 1): Patch com/miui/server/mirim/policy/RefreshRatePolicy:
@@ -1870,20 +1797,6 @@ def _apply_smali_dir_patches(
                 candidates_out=scene_candidates_out,
                 jar_label=effective_label,
             )
-
-        # 5. Face Unlock Class 2 (BIOMETRIC_WEAK) strength promotion hook (default off via persist.sys.nezha.face_weak_enable)
-        for bio_rel in (
-            "com/android/server/biometrics/BiometricService.smali",
-            "com/android/server/biometrics/BiometricSensor.smali",
-        ):
-            bio_path = smali_dir / bio_rel
-            if bio_path.is_file():
-                orig = bio_path.read_text(encoding="utf-8")
-                patched, applied, skipped = patch_biometric_face_strength_smali(orig)
-                if applied:
-                    bio_path.write_text(patched, encoding="utf-8")
-                if applied or skipped:
-                    results.append(PatchResult(str(bio_path), applied, skipped))
 
     elif target_kind == "miui-services":
         # 1. HyperOS Freeform simultaneous window limit unlock + candidate diagnostics

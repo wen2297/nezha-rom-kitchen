@@ -1375,7 +1375,7 @@ Region Profile   : ${REGION_INFO}
 Build Timestamp  : ${BUILD_TS}
 EROFS Comp       : ${EROFS_COMP}
 Debloated APKs   : ${DEBLOAT_COUNT} (freed ${DEBLOAT_FREED_MB} MB)
-Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (framework.jar + services.jar + miui-services.jar + nezha_hooks.dex; NezhaHooks, NezhaPropsUtils, NezhaHideUtils, NezhaSceneHook, NezhaBiometricHook, NezhaUiHook)" || echo "Skipped")
+Framework Patch  : $([[ ${SKIP_FRAMEWORK} -eq 0 ]] && echo "Enabled (framework.jar + services.jar + miui-services.jar + nezha_hooks.dex; NezhaHooks, NezhaPropsUtils, NezhaHideUtils, NezhaSceneHook, NezhaUiHook)" || echo "Skipped")
 App Hide Hook    : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_APP_HIDE} -eq 0 ]] && echo "Enabled (AppsFilterBase.shouldFilterApplication)" || echo "Skipped")
 Scene Auto Hook  : $([[ ${SKIP_FRAMEWORK} -eq 0 && ${SKIP_SCENE_HOOK} -eq 0 ]] && echo "Enabled (NezhaSceneHook + transient overlay guard + camera yield)" || echo "Skipped")
 NezhaControl APK : ${APK_INFO}

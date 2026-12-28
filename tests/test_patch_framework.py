@@ -362,7 +362,7 @@ def test_compiled_nezha_hooks_dex_is_valid():
     dexdump = Path("/opt/android-sdk/build-tools/35.0.0/dexdump")
     if dexdump.is_file():
         out = subprocess.check_output([str(dexdump), "-f", str(dex_path)], text=True)
-        assert "class_defs_size     : 15" in out
+        assert "class_defs_size     : 14" in out
         full = subprocess.check_output([str(dexdump), str(dex_path)], text=True)
         assert "Class descriptor  : 'Landroid/os/SystemProperties;'" not in full
         assert "Class descriptor  : 'Landroid/app/ActivityThread;'" not in full
@@ -519,7 +519,7 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "BypassChargeTileService" not in manifest_txt
     assert "ScreenshotBypassTileService" in manifest_txt
     assert "SceneSwitchReceiver" in manifest_txt
-    assert manifest_txt.count("<service") == 19, "Expected 2 existing FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices + NezhaSceneService"
+    assert manifest_txt.count("<service") == 18, "Expected 2 existing FGS + 6 existing QS TileServices + 9 .tiles.* QS TileServices + NezhaSceneService"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
@@ -2285,7 +2285,7 @@ def test_manifest_covers_all_activities_and_intent_targets():
     assert "ScreenshotBypassTileService" in service_classes
     assert "SmartSceneTileService" in service_classes
     assert "NezhaSceneService" in service_classes
-    assert len(service_classes) == 19, f"Expected 19 services (2 FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices + NezhaSceneService), got: {service_classes}"
+    assert len(service_classes) == 18, f"Expected 18 services (2 FGS + 6 existing QS TileServices + 9 .tiles.* QS TileServices + NezhaSceneService), got: {service_classes}"
 
     # 2. Every Intent(..., XxxActivity.class | XxxService.class) target referenced anywhere in app/src must be declared
     referenced_targets = set(activity_classes) | set(service_classes)
@@ -3172,7 +3172,7 @@ def test_multidex_overflow_split_zero_dup_and_skip_fallback(tmp_path: Path):
 
 def test_wave1_safe_mode_fuse_across_all_hooks():
     hooks_dir = REPO_ROOT / "scripts" / "hooks"
-    for fname in ("NezhaHooks.java", "NezhaBiometricHook.java", "NezhaUiHook.java", "NezhaPropsUtils.java", "NezhaHideUtils.java"):
+    for fname in ("NezhaHooks.java", "NezhaUiHook.java", "NezhaPropsUtils.java", "NezhaHideUtils.java"):
         txt = (hooks_dir / fname).read_text(encoding="utf-8")
         assert "persist.sys.nezha.safe_mode" in txt, f"{fname} missing PROP_SAFE_MODE"
         assert (
@@ -4169,7 +4169,7 @@ def test_v270_locale_vulkan_static_safety_checks():
     assert "angle_gl_driver_all_angle=1" not in prop_txt
 
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert len(re.findall(r"<service\b", manifest_txt)) == 19
+    assert len(re.findall(r"<service\b", manifest_txt)) == 18
     assert "CHANGE_CONFIGURATION" not in manifest_txt
 
     cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
@@ -4464,7 +4464,7 @@ public class TestOverlayGuard {
     assert "OVERLAY_AND_CAMERA_YIELD_OK" in out
 
 
-def test_biometric_face_weak_and_countdown_hooks_jvm(tmp_path: Path):
+def test_countdown_hook_jvm(tmp_path: Path):
     src_dir = tmp_path / "src"
     cls_dir = tmp_path / "cls"
     cls_dir.mkdir(parents=True)
@@ -4477,40 +4477,18 @@ def test_biometric_face_weak_and_countdown_hooks_jvm(tmp_path: Path):
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(code, encoding="utf-8")
 
-    harness = src_dir / "TestBioAndCd.java"
+    harness = src_dir / "TestCd.java"
     harness.write_text(
         """
 import android.app.ActivityThread;
 import android.os.SystemProperties;
-import com.nezha.hooks.NezhaBiometricHook;
 import com.nezha.hooks.NezhaUiHook;
 
-public class TestBioAndCd {
+public class TestCd {
     static void eq(long a, long b, String msg) {
         if (a != b) throw new AssertionError(msg + ": got " + a + " expected " + b);
     }
     public static void main(String[] args) {
-        // Default off -> face stays 4095
-        SystemProperties.MAP.clear();
-        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 4095, "default off");
-        // Enabled -> face promotes to 255 (default face_strong=0), fingerprint untouched at 15
-        SystemProperties.MAP.put(NezhaBiometricHook.PROP_FACE_WEAK_ENABLE, "1");
-        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 255, "face promoted to Class 2");
-        eq(NezhaBiometricHook.maybePromoteFaceStrength(2, 15), 15, "fingerprint unchanged");
-        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 255), 255, "already weak unchanged");
-        // face_strong=1 -> face promotes to 15 (BIOMETRIC_STRONG / Class 3)
-        SystemProperties.MAP.put(NezhaBiometricHook.PROP_FACE_STRONG, "1");
-        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 15, "face promoted to Class 3 when face_strong=1");
-        eq(NezhaBiometricHook.maybePromoteFaceStrength(2, 15), 15, "fingerprint unchanged when face_strong=1");
-        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 255), 255, "already weak unchanged when face_strong=1");
-        // Safe mode fuse -> back to 4095 even with face_strong=1
-        SystemProperties.MAP.put(NezhaBiometricHook.PROP_SAFE_MODE, "1");
-        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 4095, "safe mode bypass bio");
-        // Revert face_strong=0 -> back to 255
-        SystemProperties.MAP.put(NezhaBiometricHook.PROP_SAFE_MODE, "0");
-        SystemProperties.MAP.put(NezhaBiometricHook.PROP_FACE_STRONG, "0");
-        eq(NezhaBiometricHook.maybePromoteFaceStrength(8, 4095), 255, "face reverted to Class 2");
-
         // CountDownTimer shortening
         SystemProperties.MAP.clear();
         ActivityThread.PKG = "com.miui.securitycenter";
@@ -4527,7 +4505,7 @@ public class TestBioAndCd {
         SystemProperties.MAP.put(NezhaUiHook.PROP_SKIP_COUNTDOWN, "0");
         eq(NezhaUiHook.maybeShortenWarningCountdown(10000L), 10000L, "disabled bypass countdown");
 
-        System.out.println("BIO_AND_CD_OK");
+        System.out.println("CD_OK");
     }
 }
 """,
@@ -4537,20 +4515,15 @@ public class TestBioAndCd {
     subprocess.check_call([
         "javac", "--release", "11", "-d", str(cls_dir),
         *stub_files,
-        str(REPO_ROOT / "scripts" / "hooks" / "NezhaBiometricHook.java"),
         str(REPO_ROOT / "scripts" / "hooks" / "NezhaUiHook.java"),
     ])
-    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestBioAndCd"], text=True)
-    assert "BIO_AND_CD_OK" in out
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestCd"], text=True)
+    assert "CD_OK" in out
 
-    # Also verify Smali patchers for CountDownTimer and BiometricService
+    # Also verify Smali patcher for CountDownTimer
     cdt_smali = ".class public Landroid/os/CountDownTimer;\n.method public constructor <init>(JJ)V\n    .locals 1\n    return-void\n.end method\n"
     p_cdt, app_cdt, _ = pf.patch_countdown_timer_smali(cdt_smali)
     assert app_cdt == ["<init>(JJ)V"] and "NezhaUiHook;->maybeShortenWarningCountdown(J)J" in p_cdt
-
-    bio_smali = ".class public Lcom/android/server/biometrics/BiometricService;\n.method public registerAuthenticator(IIILandroid/hardware/biometrics/IBiometricAuthenticator;)V\n    .locals 1\n    return-void\n.end method\n"
-    p_bio, app_bio, _ = pf.patch_biometric_face_strength_smali(bio_smali)
-    assert len(app_bio) == 1 and "NezhaBiometricHook;->maybePromoteFaceStrength(II)I" in p_bio
 
 
 def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
@@ -4565,7 +4538,7 @@ def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
     assert "BypassChargeTileService" not in manifest_txt
     assert "PrivateDnsTileService" in manifest_txt
     assert "TileBypassChargeService" in manifest_txt
-    assert len(re.findall(r"<service\b", manifest_txt)) == 19
+    assert len(re.findall(r"<service\b", manifest_txt)) == 18
     assert len(re.findall(r"<activity\b", manifest_txt)) == 10
 
     # Verify 6 transparent-background pure-white 24dp vector tile icons exist and are bound
@@ -5182,11 +5155,10 @@ def test_miui_refresh_rate_unthrottle_and_smartpower_relax_kill(tmp_path: Path):
     props_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
     assert "persist.sys.nezha.unlock_fps_throttle=1" in props_txt
     assert "persist.sys.nezha.relax_bg_kill=1" in props_txt
-    assert "persist.sys.nezha.face_strong=0" in props_txt
-    # Also verify compiled nezha_hooks.dex header & markers
+    # Also verify compiled nezha_hooks.dex header
     dex_bytes = (REPO_ROOT / "scripts" / "hooks" / "nezha_hooks.dex").read_bytes()
     pf.verify_dex_header(dex_bytes, "nezha_hooks.dex")
-    assert b"persist.sys.nezha.face_strong" in dex_bytes
+    assert b"persist.sys.nezha.face_strong" not in dex_bytes
 
 
 def test_spoof_8_presets_and_iphone_notice():
@@ -5373,7 +5345,6 @@ def test_ten_core_qs_tiles_manifest_pending_intent_and_props():
         "SpeakerProfileTileService": ("喇叭音效", "true", "ic_tile_speaker"),
         "RefreshRateTileService": ("高刷新率解鎖", "true", "ic_tile_refresh"),
         "SmartPowerTileService": ("後台溫和保活", "true", "ic_tile_shield"),
-        "FaceStrongTileService": ("人臉強認證", "true", "ic_tile_shield"),
         "NetworkGamingTileService": ("4G 遊戲網路", "true", "ic_tile_network"),
         "SmartSceneTileService": ("智慧場景", "true", "ic_tile_scene"),
         "ArtOptTileService": ("ART 效能整理", "false", "ic_tile_art"),
@@ -5414,7 +5385,6 @@ def test_ten_core_qs_tiles_manifest_pending_intent_and_props():
     # Verify exact real property keys reused across tiles, NezhaProps, build_tweaks.prop, and nezha_hw_boot.sh
     assert "PROP_UNLOCK_FPS_THROTTLE" in (tiles_dir / "RefreshRateTileService.java").read_text(encoding="utf-8")
     assert "PROP_RELAX_BG_KILL" in (tiles_dir / "SmartPowerTileService.java").read_text(encoding="utf-8")
-    assert "PROP_FACE_STRONG" in (tiles_dir / "FaceStrongTileService.java").read_text(encoding="utf-8")
     assert "PROP_GAMING_NET" in (tiles_dir / "NetworkGamingTileService.java").read_text(encoding="utf-8")
     assert "PROP_FAST_AUTO_BRIGHTNESS" in (tiles_dir / "FastAutoBrightnessTileService.java").read_text(encoding="utf-8")
     assert "PROP_UCLAMP_SMOOTH" in (tiles_dir / "SmoothGamingTileService.java").read_text(encoding="utf-8")
@@ -5735,7 +5705,7 @@ def test_end_to_end_consistency_audit_invariants(tmp_path: Path):
 
     main_txt = combined_src["MainActivity"]
     all_tiles = sorted(j.stem for j in all_java if "extends TileService" in combined_src[j.stem])
-    assert len(all_tiles) == 16, f"Expected 16 TileServices, got {len(all_tiles)}: {all_tiles}"
+    assert len(all_tiles) == 15, f"Expected 15 TileServices, got {len(all_tiles)}: {all_tiles}"
     for tile in all_tiles:
         assert f"{tile}.class" in main_txt, f"TileService missing from MainActivity pinning list: {tile}"
 
@@ -5772,13 +5742,13 @@ def test_end_to_end_consistency_audit_invariants(tmp_path: Path):
     for kept in (
         "framework.spoof_instrumentation",
         "framework.spoof_package_manager",
-        "services.biometric_face_weak",
         "miui.refresh_rate_unthrottle",
         "miui.smartpower_relax_kill",
         "miui.fast_auto_brightness",
     ):
         assert kept in rule_ids, f"HOOK_RULES missing preserved rule: {kept}"
     assert "framework.keybox_keystore" not in rule_ids
+    assert "services.biometric_face_weak" not in rule_ids
 
 
 

@@ -30,8 +30,6 @@ persist.sys.nezha.hide_apps_enable=1
 persist.sys.nezha.uclamp_smooth=1
 persist.sys.nezha.unlock_fps_throttle=1
 persist.sys.nezha.relax_bg_kill=1
-# 人臉辨識強度切換（預設 0=BIOMETRIC_WEAK 255 維持指紋 KeyMint 安全；1=BIOMETRIC_STRONG 15 供實機測試）
-persist.sys.nezha.face_strong=0
 # 網路佇列排程預設（可切換 cake / fq）
 persist.sys.nezha.net_qdisc=cake
 persist.sys.nezha.gaming_net=1
