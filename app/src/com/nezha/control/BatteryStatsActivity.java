@@ -31,6 +31,7 @@ public class BatteryStatsActivity extends Activity {
     private TextView mEnduranceTv;
     private LinearLayout mTopAppsContainer;
     private LinearLayout mWakelocksContainer;
+    private Button mRefreshBtn;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -89,12 +90,12 @@ public class BatteryStatsActivity extends Activity {
         LinearLayout actCard = UiTheme.makeCard(this);
         actCard.addView(UiTheme.makeSectionHeader(this, "4. 操作"));
 
-        Button refreshBtn = UiTheme.makePillButton(this, "↻ 刷新數據", UiTheme.COLOR_ACCENT, Color.WHITE);
-        refreshBtn.setLayoutParams(new LinearLayout.LayoutParams(
+        mRefreshBtn = UiTheme.makePillButton(this, "↻ 刷新數據", UiTheme.COLOR_ACCENT, Color.WHITE);
+        mRefreshBtn.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-        refreshBtn.setOnClickListener(v -> loadSnapshotAsync());
-        actCard.addView(refreshBtn);
+        mRefreshBtn.setOnClickListener(v -> loadSnapshotAsync());
+        actCard.addView(mRefreshBtn);
 
         Button resetBtn = UiTheme.makePillButton(this, "重置耗電統計基準", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_AMBER);
         LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
@@ -126,6 +127,10 @@ public class BatteryStatsActivity extends Activity {
     }
 
     private void loadSnapshotAsync() {
+        if (mRefreshBtn != null) {
+            mRefreshBtn.setEnabled(false);
+            mRefreshBtn.setText("讀取中...");
+        }
         mHealthTv.setText("讀取中...");
         mEnduranceTv.setText("解析中...");
         mExecutor.execute(() -> {
@@ -136,6 +141,10 @@ public class BatteryStatsActivity extends Activity {
                 mEnduranceTv.setText(snap.enduranceText);
                 renderRankList(mTopAppsContainer, snap.topApps, "目前無可用 App 耗電資料（建議充飽後使用一段時間再查）。");
                 renderRankList(mWakelocksContainer, snap.topWakelocks, "目前無顯著背景 Partial Wakelocks 紀錄。");
+                if (mRefreshBtn != null) {
+                    mRefreshBtn.setEnabled(true);
+                    mRefreshBtn.setText("↻ 刷新數據");
+                }
             });
         });
     }

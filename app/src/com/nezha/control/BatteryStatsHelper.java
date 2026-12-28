@@ -3,6 +3,7 @@ package com.nezha.control;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.os.SystemClock;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -58,12 +59,21 @@ public final class BatteryStatsHelper {
                 + "  if [ -r " + BATT_DIR + "/$k ]; then echo \"$k=$(cat " + BATT_DIR + "/$k 2>/dev/null)\"; fi\n"
                 + "done\n"
                 + "echo '===NEZHA_DUMP==='\n"
-                + "dumpsys batterystats 2>/dev/null | head -n 1200\n";
+                + "DUMP=\"$(dumpsys batterystats --charged 2>&1 | awk '/^Statistics since last charge:/{f=1} f')\"\n"
+                + "if [ -z \"$DUMP\" ]; then\n"
+                + "  DUMP=\"$(dumpsys batterystats --unplugged 2>&1 | awk '/^Statistics since last charge:/{f=1} f')\"\n"
+                + "fi\n"
+                + "printf '%s\\n' \"$DUMP\"\n";
         SuExecutor.Result r = SuExecutor.execRoot(cmd);
         if (!r.ok || r.stdout == null || r.stdout.isEmpty()) {
+            String err = (r.stderr != null) ? r.stderr.trim().replaceAll("\\s+", " ") : "";
+            if (err.length() > 160) {
+                err = err.substring(0, 160) + "...";
+            }
+            String reason = err.isEmpty() ? "未收到輸出（請確認已授權 KernelSU Root）" : err;
             return new Snapshot(
-                    "讀取失敗（請確認已授權 KernelSU Root）。",
-                    "無法取得 dumpsys batterystats 帳本。",
+                    "讀取失敗：" + reason,
+                    "無法取得 dumpsys batterystats 帳本（" + reason + "）。",
                     Collections.emptyList(),
                     Collections.emptyList()
             );
@@ -118,10 +128,6 @@ public final class BatteryStatsHelper {
 
         double rawI = parseDoubleOr(kv.get("current_now"), Double.NaN);
         double curMa = Double.isNaN(rawI) ? Double.NaN : (Math.abs(rawI) >= 10000 ? rawI / 1000.0 : rawI);
-        // Handle Android/GKI 6.12 where current_now is always µA even when small
-        if (!Double.isNaN(rawI) && Math.abs(rawI) > 0 && Math.abs(rawI) < 10000 && kv.containsKey("voltage_now")) {
-            curMa = rawI / 1000.0;
-        }
         String dir = "Charging".equalsIgnoreCase(status) ? "充電中" : ("Discharging".equalsIgnoreCase(status) ? "放電中" : status);
         String curStr = Double.isNaN(curMa) ? "系統未提供" : String.format(Locale.US, "%.1f mA（%s）", Math.abs(curMa), dir);
 
@@ -154,7 +160,6 @@ public final class BatteryStatsHelper {
     private static String formatEndurance(String dump) {
         String totalOnBatt = extractMatch(dump, "Time on battery:\\s*([^(\\n]+)");
         String screenOn = extractMatch(dump, "Screen on:\\s*([^(\\n]+)");
-        String deepSleep = extractMatch(dump, "Time on battery:\\s*[^\\n]+\\((\\d+(?:\\.\\d+)?)%\\)");
         String dischargeMah = extractMatch(dump, "Discharge:\\s*([0-9]+(?:\\.[0-9]+)?)\\s*mAh");
         String screenOnPct = extractMatch(dump, "Amount discharged while screen on:\\s*(\\d+)");
         String screenOffPct = extractMatch(dump, "Amount discharged while screen off:\\s*(\\d+)");
@@ -172,9 +177,11 @@ public final class BatteryStatsHelper {
                 ? String.format(Locale.US, "%.2f %%/hr", offPctVal / screenOffHrs)
                 : "樣本不足";
 
-        String sleepStr = (deepSleep != null && !deepSleep.isEmpty())
-                ? (deepSleep + "%")
-                : (totalHrs > 0.01 ? String.format(Locale.US, "%.1f%%（估算）", Math.min(100.0, (screenOffHrs / totalHrs) * 100.0)) : "樣本不足");
+        long elapsedMs = SystemClock.elapsedRealtime();
+        long uptimeMs = SystemClock.uptimeMillis();
+        long deepSleepMs = Math.max(0L, elapsedMs - uptimeMs);
+        double deepSleepPct = (deepSleepMs * 100.0) / Math.max(1L, elapsedMs);
+        String sleepStr = String.format(Locale.US, "%.1f%%（%s / 開機後）", deepSleepPct, formatDurationMs(deepSleepMs));
 
         return "• 總運作時間：" + (totalOnBatt != null ? totalOnBatt.trim() : "系統未提供") + "\n"
                 + "• 亮屏時間：" + (screenOn != null ? screenOn.trim() : "系統未提供") + "\n"
@@ -184,15 +191,34 @@ public final class BatteryStatsHelper {
                 + (dischargeMah != null ? ("\n• 累計放電量：" + dischargeMah + " mAh") : "");
     }
 
+    private static String extractSection(String dump, String header) {
+        int start = dump.indexOf(header);
+        if (start < 0) return "";
+        int lineEnd = dump.indexOf('\n', start);
+        if (lineEnd < 0) return "";
+        String[] lines = dump.substring(lineEnd + 1).split("\\r?\\n");
+        StringBuilder sb = new StringBuilder();
+        for (String line : lines) {
+            if (line.trim().isEmpty()) {
+                break;
+            }
+            if (line.matches("^(?:  )?[A-Z][A-Za-z0-9 ()_-]*:\\s*$")
+                    || (line.length() > 0 && !Character.isWhitespace(line.charAt(0)))) {
+                break;
+            }
+            sb.append(line).append('\n');
+        }
+        return sb.toString();
+    }
+
     private static List<RankEntry> parseTopApps(Context ctx, String dump) {
         List<RankEntry> list = new ArrayList<>();
         PackageManager pm = ctx != null ? ctx.getPackageManager() : null;
-        int start = dump.indexOf("Estimated power use");
-        if (start < 0) return list;
-        String section = dump.substring(start, Math.min(dump.length(), start + 15000));
-        Pattern uidPat = Pattern.compile("^\\s*(?:Uid\\s+)?([u0-9a]+):\\s*([0-9]+(?:\\.[0-9]+)?)", Pattern.MULTILINE);
+        String section = extractSection(dump, "Estimated power use");
+        if (section.isEmpty()) return list;
+        Pattern uidPat = Pattern.compile("^\\s*(?:Uid\\s+)?([u0-9a]+):\\s*([0-9]+(?:\\.[0-9]+)?)", Pattern.MULTILINE | Pattern.CASE_INSENSITIVE);
         Matcher m = uidPat.matcher(section);
-        while (m.find() && list.size() < 40) {
+        while (m.find()) {
             String uidTag = m.group(1);
             double mah = parseDoubleOr(m.group(2), 0.0);
             if (mah <= 0.01) continue;
@@ -205,12 +231,11 @@ public final class BatteryStatsHelper {
 
     private static List<RankEntry> parseTopWakelocks(String dump) {
         List<RankEntry> list = new ArrayList<>();
-        int start = dump.indexOf("All partial wake locks:");
-        if (start < 0) return list;
-        String section = dump.substring(start, Math.min(dump.length(), start + 15000));
-        Pattern wlPat = Pattern.compile("Wake lock\\s+\\S+\\s+([^:]+):\\s*([0-9hms\\s]+)\\s*\\((\\d+)\\s*times\\)");
+        String section = extractSection(dump, "All partial wake locks:");
+        if (section.isEmpty()) return list;
+        Pattern wlPat = Pattern.compile("Wake lock\\s+\\S+\\s+([^:]+):\\s*([0-9dhms\\s]+)\\s*\\((\\d+)\\s*times\\)");
         Matcher m = wlPat.matcher(section);
-        while (m.find() && list.size() < 40) {
+        while (m.find()) {
             String name = m.group(1).trim();
             String dur = m.group(2).trim();
             String times = m.group(3).trim();
@@ -256,16 +281,27 @@ public final class BatteryStatsHelper {
         }
     }
 
+    private static String formatDurationMs(long ms) {
+        long totalSec = Math.max(0L, ms / 1000L);
+        long days = totalSec / 86400L;
+        long hrs = (totalSec % 86400L) / 3600L;
+        long mins = (totalSec % 3600L) / 60L;
+        if (days > 0) return days + "d " + hrs + "h " + mins + "m";
+        if (hrs > 0) return hrs + "h " + mins + "m";
+        return mins + "m";
+    }
+
     private static double parseDurationHours(String raw) {
         if (raw == null || raw.isEmpty()) return 0.0;
+        String cleaned = raw.replaceAll("\\d+ms", " ");
         double sec = 0.0;
-        Matcher d = Pattern.compile("(\\d+)d").matcher(raw);
+        Matcher d = Pattern.compile("(\\d+)d").matcher(cleaned);
         if (d.find()) sec += Double.parseDouble(d.group(1)) * 86400.0;
-        Matcher h = Pattern.compile("(\\d+)h").matcher(raw);
+        Matcher h = Pattern.compile("(\\d+)h").matcher(cleaned);
         if (h.find()) sec += Double.parseDouble(h.group(1)) * 3600.0;
-        Matcher mn = Pattern.compile("(\\d+)m").matcher(raw);
+        Matcher mn = Pattern.compile("(\\d+)m").matcher(cleaned);
         if (mn.find()) sec += Double.parseDouble(mn.group(1)) * 60.0;
-        Matcher s = Pattern.compile("(\\d+)s").matcher(raw);
+        Matcher s = Pattern.compile("(\\d+)s").matcher(cleaned);
         if (s.find()) sec += Double.parseDouble(s.group(1));
         return sec / 3600.0;
     }
