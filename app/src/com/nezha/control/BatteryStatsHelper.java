@@ -59,11 +59,10 @@ public final class BatteryStatsHelper {
                 + "  if [ -r " + BATT_DIR + "/$k ]; then echo \"$k=$(cat " + BATT_DIR + "/$k 2>/dev/null)\"; fi\n"
                 + "done\n"
                 + "echo '===NEZHA_DUMP==='\n"
-                + "DUMP=\"$(dumpsys batterystats --charged 2>&1 | awk '/^Statistics since last charge:/{f=1} f')\"\n"
-                + "if [ -z \"$DUMP\" ]; then\n"
-                + "  DUMP=\"$(dumpsys batterystats --unplugged 2>&1 | awk '/^Statistics since last charge:/{f=1} f')\"\n"
-                + "fi\n"
-                + "printf '%s\\n' \"$DUMP\"\n";
+                + "dumpsys batterystats --charged 2>&1 | awk '/^Statistics since last charge:/{f=1} f{print} END{exit !f}'\n"
+                + "if [ $? -ne 0 ]; then\n"
+                + "  dumpsys batterystats --unplugged 2>&1 | awk '/^Statistics since last charge:/{f=1} f{print} END{exit !f}' || true\n"
+                + "fi\n";
         SuExecutor.Result r = SuExecutor.execRoot(cmd);
         if (!r.ok || r.stdout == null || r.stdout.isEmpty()) {
             String err = (r.stderr != null) ? r.stderr.trim().replaceAll("\\s+", " ") : "";
