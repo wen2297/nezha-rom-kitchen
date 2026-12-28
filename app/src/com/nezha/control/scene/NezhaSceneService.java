@@ -10,6 +10,7 @@ import android.view.accessibility.AccessibilityEvent;
 
 import com.nezha.control.NezhaProps;
 import com.nezha.control.PrivilegedHelper;
+import com.nezha.control.SuExecutor;
 
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -25,9 +26,17 @@ import java.util.concurrent.Executors;
  */
 public class NezhaSceneService extends AccessibilityService {
 
+    private static final String CAMERA_PKG = "com.android.camera";
+    private static final String SCENE_CAMERA = "camera";
+    private static final String PROP_SMARTPOWER_RELAX_KILL = "persist.sys.nezha.smartpower_relax_kill";
+
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
     private volatile String mLastPkg = "";
     private volatile boolean mInGameScene = false;
+    private volatile boolean mInCameraScene = false;
+    private volatile String mSavedCamUclamp = "";
+    private volatile String mSavedCamRelaxKill = "0";
+    private volatile String mSavedCamPrevScene = SmartSceneConfig.SCENE_NORMAL;
     private volatile int mThermalTier = SmartSceneConfig.THERMAL_TIER_FULL;
     private boolean mBatteryReceiverRegistered = false;
 
@@ -64,6 +73,14 @@ public class NezhaSceneService extends AccessibilityService {
         }
         mLastPkg = pkg;
         mExecutor.execute(() -> {
+            if (CAMERA_PKG.equals(pkg)) {
+                exitGameBatteryListener();
+                enterCameraScene();
+                return;
+            }
+            if (mInCameraScene) {
+                exitCameraScene();
+            }
             String scene = SmartSceneConfig.classifyPackage(getApplicationContext(), pkg);
             if (SmartSceneConfig.SCENE_GAME.equals(scene)) {
                 mInGameScene = true;
@@ -79,6 +96,60 @@ public class NezhaSceneService extends AccessibilityService {
                 SmartSceneConfig.applySceneTransition(getApplicationContext(), scene);
             }
         });
+    }
+
+    private void enterCameraScene() {
+        if (mInCameraScene) {
+            return;
+        }
+        mInCameraScene = true;
+        int batteryPct = readBatteryPct();
+        SuExecutor.Result bk = SuExecutor.execRoot(
+                "cat /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || echo 0"
+        );
+        mSavedCamUclamp = (bk.ok && bk.stdout != null && !bk.stdout.trim().isEmpty())
+                ? bk.stdout.trim() : "0";
+        mSavedCamRelaxKill = PrivilegedHelper.getProp(PROP_SMARTPOWER_RELAX_KILL, "0");
+        mSavedCamPrevScene = PrivilegedHelper.getProp(NezhaProps.PROP_ACTIVE_SCENE, SmartSceneConfig.SCENE_NORMAL);
+
+        StringBuilder cmd = new StringBuilder();
+        if (batteryPct < 0 || batteryPct > 20) {
+            cmd.append("[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '18\\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n");
+        }
+        cmd.append("setprop ").append(PROP_SMARTPOWER_RELAX_KILL).append(" 1\n");
+        cmd.append("setprop ").append(NezhaProps.PROP_ACTIVE_SCENE).append(" ").append(SCENE_CAMERA);
+        SuExecutor.execRoot(cmd.toString());
+    }
+
+    private void exitCameraScene() {
+        if (!mInCameraScene) {
+            return;
+        }
+        mInCameraScene = false;
+        String uclamp = (mSavedCamUclamp != null && mSavedCamUclamp.matches("[0-9]{1,3}")) ? mSavedCamUclamp : "0";
+        String relax = "1".equals(mSavedCamRelaxKill) ? "1" : "0";
+        String prevScene = (mSavedCamPrevScene != null && mSavedCamPrevScene.matches("[a-z_]{1,20}"))
+                ? mSavedCamPrevScene : SmartSceneConfig.SCENE_NORMAL;
+        String cmd = "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '%s\\n' " + uclamp
+                + " > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n"
+                + "setprop " + PROP_SMARTPOWER_RELAX_KILL + " " + relax + "\n"
+                + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + prevScene;
+        SuExecutor.execRoot(cmd);
+    }
+
+    private int readBatteryPct() {
+        try {
+            Intent sticky = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (sticky != null) {
+                int level = sticky.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                int scale = sticky.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+                if (level >= 0 && scale > 0) {
+                    return Math.round((level * 100.0f) / scale);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
     }
 
     private void handleBatteryIntent(Intent intent) {
@@ -156,6 +227,9 @@ public class NezhaSceneService extends AccessibilityService {
     @Override
     public void onDestroy() {
         exitGameBatteryListener();
+        if (mInCameraScene) {
+            exitCameraScene();
+        }
         mExecutor.shutdownNow();
         super.onDestroy();
     }

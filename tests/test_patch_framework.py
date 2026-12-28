@@ -519,7 +519,7 @@ def test_prebuilt_nezha_control_system_app_apk():
     assert "BypassChargeTileService" not in manifest_txt
     assert "ScreenshotBypassTileService" in manifest_txt
     assert "SceneSwitchReceiver" in manifest_txt
-    assert manifest_txt.count("<service") == 18, "Expected 2 existing FGS + 6 existing QS TileServices + 9 .tiles.* QS TileServices + NezhaSceneService"
+    assert manifest_txt.count("<service") == 19, "Expected 2 existing FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices + NezhaSceneService"
 
     aapt2 = Path("/opt/android-sdk/build-tools/35.0.0/aapt2")
     apksigner = Path("/opt/android-sdk/build-tools/35.0.0/apksigner")
@@ -2285,7 +2285,7 @@ def test_manifest_covers_all_activities_and_intent_targets():
     assert "ScreenshotBypassTileService" in service_classes
     assert "SmartSceneTileService" in service_classes
     assert "NezhaSceneService" in service_classes
-    assert len(service_classes) == 18, f"Expected 18 services (2 FGS + 6 existing QS TileServices + 9 .tiles.* QS TileServices + NezhaSceneService), got: {service_classes}"
+    assert len(service_classes) == 19, f"Expected 19 services (2 FGS + 6 existing QS TileServices + 10 .tiles.* QS TileServices + NezhaSceneService), got: {service_classes}"
 
     # 2. Every Intent(..., XxxActivity.class | XxxService.class) target referenced anywhere in app/src must be declared
     referenced_targets = set(activity_classes) | set(service_classes)
@@ -4169,7 +4169,7 @@ def test_v270_locale_vulkan_static_safety_checks():
     assert "angle_gl_driver_all_angle=1" not in prop_txt
 
     manifest_txt = (REPO_ROOT / "app" / "AndroidManifest.xml").read_text(encoding="utf-8")
-    assert len(re.findall(r"<service\b", manifest_txt)) == 18
+    assert len(re.findall(r"<service\b", manifest_txt)) == 19
     assert "CHANGE_CONFIGURATION" not in manifest_txt
 
     cb_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "ConfigBackupHelper.java").read_text(encoding="utf-8")
@@ -4538,7 +4538,7 @@ def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
     assert "BypassChargeTileService" not in manifest_txt
     assert "PrivateDnsTileService" in manifest_txt
     assert "TileBypassChargeService" in manifest_txt
-    assert len(re.findall(r"<service\b", manifest_txt)) == 18
+    assert len(re.findall(r"<service\b", manifest_txt)) == 19
     assert len(re.findall(r"<activity\b", manifest_txt)) == 10
 
     # Verify 6 transparent-background pure-white 24dp vector tile icons exist and are bound
@@ -5705,7 +5705,7 @@ def test_end_to_end_consistency_audit_invariants(tmp_path: Path):
 
     main_txt = combined_src["MainActivity"]
     all_tiles = sorted(j.stem for j in all_java if "extends TileService" in combined_src[j.stem])
-    assert len(all_tiles) == 15, f"Expected 15 TileServices, got {len(all_tiles)}: {all_tiles}"
+    assert len(all_tiles) == 16, f"Expected 16 TileServices, got {len(all_tiles)}: {all_tiles}"
     for tile in all_tiles:
         assert f"{tile}.class" in main_txt, f"TileService missing from MainActivity pinning list: {tile}"
 

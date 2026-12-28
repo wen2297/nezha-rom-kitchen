@@ -95,6 +95,7 @@ public class MainActivity extends Activity {
     private Switch mSwForceHighBlur;
     private Switch mSwFastAutoBrightness;
     private Switch mSwAospSmooth;
+    private Switch mSwCameraLab;
     private UiTheme.SegmentedGroup mSegSpeakerProfile;
     private Switch mSwHbm;
     private Switch mSwCabc;
@@ -703,19 +704,22 @@ public class MainActivity extends Activity {
                 ScreenshotBypassTileService.class,
                 TileScreenshotService.class,
                 TileBypassChargeService.class,
-                TilePerfOverlayService.class
+                TilePerfOverlayService.class,
+                com.nezha.control.tiles.CaffeineTileService.class
         };
         final String[] tileLabels = {
                 "相簿雙模式", "快速自動亮度", "絲滑遊戲調度", "喇叭音效", "高刷新率解鎖",
                 "後台溫和保活", "4G 遊戲網路", "ART 效能整理", "智慧場景", "LTPO / 120Hz",
-                "私人 DNS", "臨時截圖", "截圖解除", "旁路供電", "效能疊層"
+                "私人 DNS", "臨時截圖", "截圖解除", "旁路供電", "效能疊層",
+                "咖啡因常亮"
         };
         final int[] tileIcons = {
                 R.drawable.ic_tile_photos, R.drawable.ic_tile_brightness, R.drawable.ic_tile_perf_overlay,
                 R.drawable.ic_tile_speaker, R.drawable.ic_tile_refresh, R.drawable.ic_tile_shield,
                 R.drawable.ic_tile_network, R.drawable.ic_tile_art, R.drawable.ic_tile_scene,
                 R.drawable.ic_tile_refresh, R.drawable.ic_tile_private_dns, R.drawable.ic_tile_screenshot_bypass,
-                R.drawable.ic_tile_screenshot, R.drawable.ic_tile_bypass_charge, R.drawable.ic_tile_perf_overlay
+                R.drawable.ic_tile_screenshot, R.drawable.ic_tile_bypass_charge, R.drawable.ic_tile_perf_overlay,
+                R.drawable.ic_tile_brightness
         };
         for (int i = 0; i < tileClasses.length; i += 2) {
             final int i1 = i;
@@ -821,6 +825,37 @@ public class MainActivity extends Activity {
                         mSyncingUi = false;
                     }
                     Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
+        mSwCameraLab = UiTheme.makeSwitchRow(
+                this,
+                dispCard,
+                "小米相機隱藏實驗室 (Lab Options)",
+                "一鍵解鎖原廠相機實驗室設定（不改 APK，切換後自動重啟相機生效）",
+                false
+        );
+        mSwCameraLab.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            final String cmd = checked
+                    ? "mkdir -p /sdcard/DCIM/Camera && touch /sdcard/DCIM/Camera/lab_options_visible && am force-stop com.android.camera"
+                    : "rm -f /sdcard/DCIM/Camera/lab_options_visible && am force-stop com.android.camera";
+            mExecutor.execute(() -> {
+                SuExecutor.Result r = SuExecutor.execRoot(cmd);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    if (!r.ok) {
+                        mSyncingUi = true;
+                        mSwCameraLab.setChecked(!checked);
+                        mSyncingUi = false;
+                        Toast.makeText(this, "切換失敗（請確認 Root 授權）", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(
+                                this,
+                                checked ? "已開啟相機實驗室並重啟相機" : "已關閉相機實驗室並重啟相機",
+                                Toast.LENGTH_SHORT
+                        ).show();
+                    }
                 });
             });
         });
@@ -1344,6 +1379,29 @@ public class MainActivity extends Activity {
         Button btnArt = makeFullBtn("開啟 ART 效能整理 →", UiTheme.COLOR_ACCENT, Color.WHITE);
         btnArt.setOnClickListener(v -> startActivity(new Intent(this, ArtOptimizerActivity.class)));
         artCard.addView(btnArt);
+
+        Button btnSpeedUi = makeFullBtn("10 秒桌面／系統介面極速編譯 (speed)", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        btnSpeedUi.setOnClickListener(v -> {
+            if (!requireRootOrWarn()) return;
+            btnSpeedUi.setEnabled(false);
+            btnSpeedUi.setText("編譯中（桌面／SystemUI）...");
+            mExecutor.execute(() -> {
+                SuExecutor.Result r = SuExecutor.execRoot(
+                        "cmd package compile -m speed -f com.miui.home && cmd package compile -m speed -f com.android.systemui"
+                );
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    btnSpeedUi.setEnabled(true);
+                    btnSpeedUi.setText("10 秒桌面／系統介面極速編譯 (speed)");
+                    Toast.makeText(
+                            this,
+                            r.ok ? "桌面與系統介面 speed 編譯完成" : "編譯失敗（請確認 Root 授權）",
+                            Toast.LENGTH_SHORT
+                    ).show();
+                });
+            });
+        });
+        artCard.addView(btnSpeedUi);
         page.addView(artCard);
 
         // 3. KernelSU Modules & Built-in Boot Scripts Self-Deployment Card
@@ -1771,13 +1829,15 @@ public class MainActivity extends Activity {
                     + "echo \"DFPS=$(cat " + DisplayRefreshHelper.MI_DISPLAY_DYNAMIC_FPS_PATH + " 2>/dev/null || echo -)\"\n"
                     + "if pm list packages -e " + JoyoseHelper.PKG + " 2>/dev/null | grep -qx 'package:" + JoyoseHelper.PKG + "'; then echo \"JOYOSE=1\"; "
                     + "elif (pm list packages -d " + JoyoseHelper.PKG + " 2>/dev/null; pm list packages -u " + JoyoseHelper.PKG + " 2>/dev/null) | grep -qx 'package:" + JoyoseHelper.PKG + "'; then echo \"JOYOSE=0\"; "
-                    + "else echo \"JOYOSE=1\"; fi\n";
+                    + "else echo \"JOYOSE=1\"; fi\n"
+                    + "echo \"CAMLAB=$([ -f /sdcard/DCIM/Camera/lab_options_visible ] && echo 1 || echo 0)\"\n";
             SuExecutor.Result batchRes = SuExecutor.execRoot(batchCmd);
 
             boolean rootUidZero = false;
             String zramStatusRaw = "unknown";
             String dynFpsRaw = "-";
             boolean joyoseEnabledVal = true;
+            boolean cameraLabVal = false;
             if (batchRes.ok && batchRes.stdout != null) {
                 for (String line : batchRes.stdout.split("\\r?\\n")) {
                     String t = line.trim();
@@ -1786,10 +1846,13 @@ public class MainActivity extends Activity {
                     else if (t.startsWith("DFPS=")) dynFpsRaw = t.substring(5).trim();
                     else if ("JOYOSE=0".equals(t)) joyoseEnabledVal = false;
                     else if ("JOYOSE=1".equals(t)) joyoseEnabledVal = true;
+                    else if ("CAMLAB=1".equals(t)) cameraLabVal = true;
+                    else if ("CAMLAB=0".equals(t)) cameraLabVal = false;
                 }
             }
             final boolean rootOk = rootUidZero;
             final boolean joyoseOn = joyoseEnabledVal;
+            final boolean cameraLab = cameraLabVal;
             final String zramStatus = zramStatusRaw.isEmpty() ? "unknown" : zramStatusRaw;
             final String bootSyncSummary = rootOk ? BootScriptSyncHelper.parseSyncTag(batchRes.stdout) : "等待 Root 授權";
             final String minHz = PrivilegedHelper.getSetting(this, "system", "min_refresh_rate", "未設定");
@@ -1880,6 +1943,7 @@ public class MainActivity extends Activity {
                 mSwForceHighBlur.setChecked(blur);
                 mSwFastAutoBrightness.setChecked(fastAb);
                 mSwAospSmooth.setChecked(aospSmooth);
+                mSwCameraLab.setChecked(cameraLab);
                 mSegSpeakerProfile.selectIndex(indexOfStr(SpeakerAudioHelper.PROFILES, speakerProfile, 0));
                 mSegRing.selectIndex(indexOfStr(FocusRingHelper.MODES, ringMode, 0));
                 mSegTouchRate.selectIndex(indexOfStr(
