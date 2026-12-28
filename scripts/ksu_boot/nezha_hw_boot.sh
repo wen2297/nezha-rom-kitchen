@@ -309,6 +309,20 @@ else
     restore_uclamp_if_backed_up bg_max /dev/cpuctl/background/cpu.uclamp.max
 fi
 
+# 11b. AOSP Smooth Feel mode (default 0; when 1: disable window blurs, uclamp 18/5/15, 60-120Hz floor)
+AOSP_SMOOTH="$(getprop persist.sys.nezha.aosp_smooth 2>/dev/null || true)"
+[ -z "${AOSP_SMOOTH}" ] && AOSP_SMOOTH="0"
+if [ "${AOSP_SMOOTH}" = "1" ]; then
+    settings put global disable_window_blurs 1 >/dev/null 2>&1 || true
+    write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 18
+    write_uclamp_node /dev/cpuctl/foreground/cpu.uclamp.min 5
+    if [ -w /dev/cpuctl/sf/cpu.uclamp.min ]; then
+        write_uclamp_node /dev/cpuctl/sf/cpu.uclamp.min 15
+    fi
+    settings put system min_refresh_rate 60.0 >/dev/null 2>&1 || true
+    settings put system peak_refresh_rate 120.0 >/dev/null 2>&1 || true
+fi
+
 # 12. One-shot background core UI speed compilation (once per build incremental)
 #     Waits for sys.boot_completed=1 + 90s idle delay in a detached subshell so
 #     boot time is unaffected and SLOW_BOOT_DEXOPT_KEYS remain untouched.

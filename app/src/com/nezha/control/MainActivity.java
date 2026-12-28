@@ -96,6 +96,7 @@ public class MainActivity extends Activity {
     private TextView mDispStatusTv;
     private Switch mSwForceHighBlur;
     private Switch mSwFastAutoBrightness;
+    private Switch mSwAospSmooth;
     private UiTheme.SegmentedGroup mSegSpeakerProfile;
     private Switch mSwHbm;
     private Switch mSwCabc;
@@ -807,6 +808,28 @@ public class MainActivity extends Activity {
                 false,
                 "已更新自動亮度快速調光（免重開機即時生效）"
         );
+        mSwAospSmooth = UiTheme.makeSwitchRow(
+                this,
+                dispCard,
+                "類原生極致順滑模式 (AOSP Feel)",
+                "關閉視窗即時模糊 + 強化前台/合成器 uclamp (18/5) + 鎖定 60–120Hz 防 LTPO 頓挫，免重開機即時生效",
+                false
+        );
+        mSwAospSmooth.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                OpResult r = KernelTuningHelper.setAospSmoothMode(checked);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    if (!r.ok) {
+                        mSyncingUi = true;
+                        mSwAospSmooth.setChecked(!checked);
+                        mSyncingUi = false;
+                    }
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
         page.addView(dispCard);
 
         // 2. Collapsible TCL M10 mi_disp Advanced Display Controls
@@ -1777,6 +1800,7 @@ public class MainActivity extends Activity {
             final boolean freeform = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FREEFORM_UNLIMITED, "0"));
             final boolean blur = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
             final boolean fastAb = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FAST_AUTO_BRIGHTNESS, "0"));
+            final boolean aospSmooth = KernelTuningHelper.isAospSmoothEnabled();
             final String speakerProfile = SpeakerAudioHelper.getSavedProfile();
             final String romVer = PrivilegedHelper.getProp("ro.nezha.rom.version", "2.8.0");
             final String romCtrlCode = PrivilegedHelper.getProp(PROP_RO_CTRL_VERSION_CODE, "");
@@ -1842,6 +1866,7 @@ public class MainActivity extends Activity {
                     + " | fps_unthrottle=" + (unlockFpsThrottle ? "1" : "0")
                     + " | relax_kill=" + (relaxBgKill ? "1" : "0")
                     + " | fast_ab=" + (fastAb ? "1" : "0")
+                    + " | aosp_smooth=" + (aospSmooth ? "1" : "0")
                     + " | speaker=" + speakerProfile
                     + "\nsmart_scene=" + (smartSceneOn ? "1" : "0")
                     + " | scene_thermal=" + (smartSceneThermalOn ? "1" : "0")
@@ -1898,6 +1923,7 @@ public class MainActivity extends Activity {
                 mDispStatusTv.setText(dispSummary + "\n" + DisplayRefreshHelper.LOW_BRIGHTNESS_NOTICE);
                 mSwForceHighBlur.setChecked(blur);
                 mSwFastAutoBrightness.setChecked(fastAb);
+                mSwAospSmooth.setChecked(aospSmooth);
                 mSegSpeakerProfile.selectIndex(indexOfStr(SpeakerAudioHelper.PROFILES, speakerProfile, 0));
                 mSegRing.selectIndex(indexOfStr(FocusRingHelper.MODES, ringMode, 0));
                 mSegTouchRate.selectIndex(indexOfStr(

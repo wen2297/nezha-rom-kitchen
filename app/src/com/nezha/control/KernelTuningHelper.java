@@ -11,6 +11,7 @@ public final class KernelTuningHelper {
     public static final String PROP_NET_KEEPALIVE_TIME = "persist.sys.nezha.net_keepalive_time";
     public static final String PROP_IO_ADIOS_ENABLE = "persist.sys.nezha.io_adios_enable";
     public static final String PROP_ZRAM_ALGO = "persist.sys.nezha.zram_algo";
+    public static final String PROP_AOSP_SMOOTH = "persist.sys.nezha.aosp_smooth";
 
     public static final String ZRAM_STATUS_FILE = "/data/adb/nezha_zram_status";
     public static final String HW_BOOT_SCRIPT = "/data/adb/service.d/nezha_hw_boot.sh";
@@ -102,6 +103,37 @@ public final class KernelTuningHelper {
         }
         PrivilegedHelper.setProp(PROP_ZRAM_ALGO, algo);
         return new OpResult(true, "已設定 ZRAM 演算法為 " + algo + "（下次重開機 post-fs-data 生效，不執行 swapoff）");
+    }
+
+    public static boolean isAospSmoothEnabled() {
+        return "1".equals(PrivilegedHelper.getProp(PROP_AOSP_SMOOTH, "0"));
+    }
+
+    public static OpResult setAospSmoothMode(boolean enable) {
+        String cmd;
+        if (enable) {
+            cmd = "setprop " + PROP_AOSP_SMOOTH + " 1\n"
+                    + "settings put global disable_window_blurs 1\n"
+                    + "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '18\\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '5\\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/sf/cpu.uclamp.min ] && printf '15\\n' > /dev/cpuctl/sf/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "settings put system min_refresh_rate 60.0 && settings put system peak_refresh_rate 120.0";
+        } else {
+            cmd = "setprop " + PROP_AOSP_SMOOTH + " 0\n"
+                    + "settings put global disable_window_blurs 0\n"
+                    + "if [ \"$(getprop persist.sys.nezha.uclamp_smooth 2>/dev/null)\" = \"1\" ]; then TOP_VAL=10; else TOP_VAL=0; fi\n"
+                    + "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '%s\\n' \"$TOP_VAL\" > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '0\\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/sf/cpu.uclamp.min ] && printf '0\\n' > /dev/cpuctl/sf/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "settings delete system min_refresh_rate >/dev/null 2>&1 || true";
+        }
+        SuExecutor.Result r = SuExecutor.execRoot(cmd);
+        if (!r.ok) {
+            return new OpResult(false, "套用失敗：" + (r.stderr != null && !r.stderr.trim().isEmpty() ? r.stderr.trim() : "需要 Root 權限"));
+        }
+        return new OpResult(true, enable
+                ? "已啟用類原生極致順滑模式（免重開機即時生效）"
+                : "已關閉類原生極致順滑模式並還原設定");
     }
 
     private static String applyLiveHardwareBootScript() {
