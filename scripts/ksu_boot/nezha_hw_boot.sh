@@ -261,10 +261,12 @@ if [ -n "${CUR_TILES}" ] && [ "${CUR_TILES}" != "null" ]; then
     fi
 fi
 
-# 11. One-shot uclamp & latency_sensitive tuning for foreground smoothness
-#     Controlled by persist.sys.nezha.uclamp_smooth (default 0 = stock; 1 = apply).
+# 11. One-shot uclamp & AOSP Smooth Feel tuning (aligned with build_tweaks.prop)
+#     uclamp_smooth default = 1 (10/1/5/50); aosp_smooth=1 supersedes with 18/1/5/50 + sf=15 + no window blur + 60-120Hz floor.
 UCLAMP_SMOOTH="$(getprop persist.sys.nezha.uclamp_smooth 2>/dev/null || true)"
-[ -z "${UCLAMP_SMOOTH}" ] && UCLAMP_SMOOTH="0"
+[ -z "${UCLAMP_SMOOTH}" ] && UCLAMP_SMOOTH="1"
+AOSP_SMOOTH="$(getprop persist.sys.nezha.aosp_smooth 2>/dev/null || true)"
+[ -z "${AOSP_SMOOTH}" ] && AOSP_SMOOTH="0"
 
 backup_uclamp_once() {
     local name="$1"
@@ -292,35 +294,34 @@ write_uclamp_node() {
     fi
 }
 
-if [ "${UCLAMP_SMOOTH}" = "1" ]; then
+if [ "${AOSP_SMOOTH}" = "1" ] || [ "${UCLAMP_SMOOTH}" = "1" ]; then
     backup_uclamp_once top_app_min /dev/cpuctl/top-app/cpu.uclamp.min
     backup_uclamp_once top_app_latency /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive
     backup_uclamp_once fg_min /dev/cpuctl/foreground/cpu.uclamp.min
     backup_uclamp_once bg_max /dev/cpuctl/background/cpu.uclamp.max
 
-    write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 10
-    write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
-    write_uclamp_node /dev/cpuctl/foreground/cpu.uclamp.min 5
-    write_uclamp_node /dev/cpuctl/background/cpu.uclamp.max 50
+    if [ "${AOSP_SMOOTH}" = "1" ]; then
+        settings put global disable_window_blurs 1 >/dev/null 2>&1 || true
+        write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 18
+        write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
+        write_uclamp_node /dev/cpuctl/foreground/cpu.uclamp.min 5
+        write_uclamp_node /dev/cpuctl/background/cpu.uclamp.max 50
+        if [ -w /dev/cpuctl/sf/cpu.uclamp.min ]; then
+            write_uclamp_node /dev/cpuctl/sf/cpu.uclamp.min 15
+        fi
+        settings put system min_refresh_rate 60.0 >/dev/null 2>&1 || true
+        settings put system peak_refresh_rate 120.0 >/dev/null 2>&1 || true
+    else
+        write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 10
+        write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
+        write_uclamp_node /dev/cpuctl/foreground/cpu.uclamp.min 5
+        write_uclamp_node /dev/cpuctl/background/cpu.uclamp.max 50
+    fi
 else
     restore_uclamp_if_backed_up top_app_min /dev/cpuctl/top-app/cpu.uclamp.min
     restore_uclamp_if_backed_up top_app_latency /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive
     restore_uclamp_if_backed_up fg_min /dev/cpuctl/foreground/cpu.uclamp.min
     restore_uclamp_if_backed_up bg_max /dev/cpuctl/background/cpu.uclamp.max
-fi
-
-# 11b. AOSP Smooth Feel mode (default 0; when 1: disable window blurs, uclamp 18/5/15, 60-120Hz floor)
-AOSP_SMOOTH="$(getprop persist.sys.nezha.aosp_smooth 2>/dev/null || true)"
-[ -z "${AOSP_SMOOTH}" ] && AOSP_SMOOTH="0"
-if [ "${AOSP_SMOOTH}" = "1" ]; then
-    settings put global disable_window_blurs 1 >/dev/null 2>&1 || true
-    write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 18
-    write_uclamp_node /dev/cpuctl/foreground/cpu.uclamp.min 5
-    if [ -w /dev/cpuctl/sf/cpu.uclamp.min ]; then
-        write_uclamp_node /dev/cpuctl/sf/cpu.uclamp.min 15
-    fi
-    settings put system min_refresh_rate 60.0 >/dev/null 2>&1 || true
-    settings put system peak_refresh_rate 120.0 >/dev/null 2>&1 || true
 fi
 
 # 12. One-shot background core UI speed compilation (once per build incremental)

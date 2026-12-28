@@ -27,15 +27,13 @@ import java.util.concurrent.Executors;
 public class NezhaSceneService extends AccessibilityService {
 
     private static final String CAMERA_PKG = "com.android.camera";
-    private static final String SCENE_CAMERA = "camera";
-    private static final String PROP_SMARTPOWER_RELAX_KILL = "persist.sys.nezha.smartpower_relax_kill";
 
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
     private volatile String mLastPkg = "";
     private volatile boolean mInGameScene = false;
     private volatile boolean mInCameraScene = false;
     private volatile String mSavedCamUclamp = "";
-    private volatile String mSavedCamRelaxKill = "0";
+    private volatile String mSavedCamRelaxKill = "1";
     private volatile String mSavedCamPrevScene = SmartSceneConfig.SCENE_NORMAL;
     private volatile int mThermalTier = SmartSceneConfig.THERMAL_TIER_FULL;
     private boolean mBatteryReceiverRegistered = false;
@@ -78,10 +76,12 @@ public class NezhaSceneService extends AccessibilityService {
                 enterCameraScene();
                 return;
             }
+            String scene = SmartSceneConfig.classifyPackage(getApplicationContext(), pkg);
             if (mInCameraScene) {
+                // If returning to normal, exitCameraScene restores the saved baseline directly;
+                // otherwise restore hardware/prop baseline and let applySceneTransition switch cleanly.
                 exitCameraScene();
             }
-            String scene = SmartSceneConfig.classifyPackage(getApplicationContext(), pkg);
             if (SmartSceneConfig.SCENE_GAME.equals(scene)) {
                 mInGameScene = true;
                 Intent sticky = registerBatteryReceiver();
@@ -105,20 +105,22 @@ public class NezhaSceneService extends AccessibilityService {
         mInCameraScene = true;
         int batteryPct = readBatteryPct();
         SuExecutor.Result bk = SuExecutor.execRoot(
-                "cat /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || echo 0"
+                "cat " + com.nezha.control.KernelTuningHelper.UCLAMP_TOP_MIN + " 2>/dev/null || echo 0"
         );
         mSavedCamUclamp = (bk.ok && bk.stdout != null && !bk.stdout.trim().isEmpty())
                 ? bk.stdout.trim() : "0";
-        mSavedCamRelaxKill = PrivilegedHelper.getProp(PROP_SMARTPOWER_RELAX_KILL, "0");
+        mSavedCamRelaxKill = PrivilegedHelper.getProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
         mSavedCamPrevScene = PrivilegedHelper.getProp(NezhaProps.PROP_ACTIVE_SCENE, SmartSceneConfig.SCENE_NORMAL);
 
         StringBuilder cmd = new StringBuilder();
         if (batteryPct < 0 || batteryPct > 20) {
-            cmd.append("[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '18\\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n");
+            cmd.append(com.nezha.control.KernelTuningHelper.writeUclampSnippet(
+                    com.nezha.control.KernelTuningHelper.UCLAMP_TOP_MIN, "18"));
         }
-        cmd.append("setprop ").append(PROP_SMARTPOWER_RELAX_KILL).append(" 1\n");
-        cmd.append("setprop ").append(NezhaProps.PROP_ACTIVE_SCENE).append(" ").append(SCENE_CAMERA);
+        cmd.append("setprop ").append(NezhaProps.PROP_RELAX_BG_KILL).append(" 1\n");
+        cmd.append("setprop ").append(NezhaProps.PROP_ACTIVE_SCENE).append(" ").append(SmartSceneConfig.SCENE_CAMERA);
         SuExecutor.execRoot(cmd.toString());
+        SmartSceneConfig.markActiveScene(getApplicationContext(), SmartSceneConfig.SCENE_CAMERA);
     }
 
     private void exitCameraScene() {
@@ -130,11 +132,12 @@ public class NezhaSceneService extends AccessibilityService {
         String relax = "1".equals(mSavedCamRelaxKill) ? "1" : "0";
         String prevScene = (mSavedCamPrevScene != null && mSavedCamPrevScene.matches("[a-z_]{1,20}"))
                 ? mSavedCamPrevScene : SmartSceneConfig.SCENE_NORMAL;
-        String cmd = "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '%s\\n' " + uclamp
-                + " > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n"
-                + "setprop " + PROP_SMARTPOWER_RELAX_KILL + " " + relax + "\n"
+        String cmd = com.nezha.control.KernelTuningHelper.writeUclampSnippet(
+                com.nezha.control.KernelTuningHelper.UCLAMP_TOP_MIN, uclamp)
+                + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " " + relax + "\n"
                 + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + prevScene;
         SuExecutor.execRoot(cmd);
+        SmartSceneConfig.markActiveScene(getApplicationContext(), prevScene);
     }
 
     private int readBatteryPct() {

@@ -5,6 +5,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 
@@ -18,8 +20,9 @@ import java.util.concurrent.Executors;
  *   0 (off) -> 5 (5m) -> 15 (15m) -> 30 (30m) -> -1 (infinite) -> 0 (off)
  *
  * Saves the user's original screen_off_timeout before activating, restores it
- * when turned off or on Intent.ACTION_SCREEN_OFF, and unregisters the receiver
- * immediately so standby overhead is zero.
+ * when turned off, on Intent.ACTION_SCREEN_OFF, or on BOOT_COMPLETED via
+ * {@link #restoreIfNeeded(Context)}. UI updates always run on the main thread
+ * through {@link TileHelper#updateTile}.
  */
 public class CaffeineTileService extends TileService {
 
@@ -27,10 +30,12 @@ public class CaffeineTileService extends TileService {
     private static final String KEY_LEVEL = "caffeine_level";
     private static final String KEY_ORIG_TIMEOUT = "orig_screen_off_timeout";
     private static final int DEFAULT_ORIG_TIMEOUT_MS = 60000;
+    private static final String LABEL = "咖啡因常亮";
 
     private static final int[] LEVELS = { 0, 5, 15, 30, -1 };
 
     private final ExecutorService mExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mMain = new Handler(Looper.getMainLooper());
     private boolean mScreenOffRegistered = false;
 
     private final BroadcastReceiver mScreenOffReceiver = new BroadcastReceiver() {
@@ -41,9 +46,26 @@ public class CaffeineTileService extends TileService {
             }
             unregisterScreenOffReceiver();
             final Context appCtx = getApplicationContext();
-            mExecutor.execute(() -> restoreOriginalTimeout(appCtx));
+            mExecutor.execute(() -> {
+                restoreOriginalTimeout(appCtx);
+                postTileUpdate(0);
+            });
         }
     };
+
+    /**
+     * One-shot boot safety net: restores original screen_off_timeout if a previous
+     * session left Caffeine active across a reboot or TileService recycle.
+     */
+    public static void restoreIfNeeded(Context ctx) {
+        if (ctx == null) {
+            return;
+        }
+        SharedPreferences sp = getPrefs(ctx);
+        if (sp.getInt(KEY_LEVEL, 0) != 0) {
+            restoreOriginalTimeout(ctx);
+        }
+    }
 
     @Override
     public void onStartListening() {
@@ -52,7 +74,7 @@ public class CaffeineTileService extends TileService {
         if (level != 0) {
             registerScreenOffReceiver();
         }
-        updateTile(level);
+        updateTileOnMain(level);
     }
 
     @Override
@@ -62,7 +84,7 @@ public class CaffeineTileService extends TileService {
         final int next = nextLevel(cur);
         final Context appCtx = getApplicationContext();
         saveLevel(appCtx, next);
-        updateTile(next);
+        updateTileOnMain(next);
 
         if (next == 0) {
             unregisterScreenOffReceiver();
@@ -87,7 +109,7 @@ public class CaffeineTileService extends TileService {
         super.onDestroy();
     }
 
-    private void restoreOriginalTimeout(Context ctx) {
+    private static void restoreOriginalTimeout(Context ctx) {
         SharedPreferences sp = getPrefs(ctx);
         int orig = sp.getInt(KEY_ORIG_TIMEOUT, DEFAULT_ORIG_TIMEOUT_MS);
         if (orig <= 0) {
@@ -95,7 +117,6 @@ public class CaffeineTileService extends TileService {
         }
         SuExecutor.execRoot("settings put system screen_off_timeout " + orig);
         sp.edit().putInt(KEY_LEVEL, 0).apply();
-        updateTile(0);
     }
 
     private int readCurrentTimeoutMs() {
@@ -137,15 +158,17 @@ public class CaffeineTileService extends TileService {
         return "已關閉";
     }
 
-    private void updateTile(int level) {
-        Tile tile = getQsTile();
-        if (tile == null) {
-            return;
-        }
-        tile.setLabel("咖啡因常亮");
-        tile.setSubtitle(subtitleForLevel(level));
-        tile.setState(level == 0 ? Tile.STATE_INACTIVE : Tile.STATE_ACTIVE);
-        tile.updateTile();
+    private void postTileUpdate(int level) {
+        mMain.post(() -> updateTileOnMain(level));
+    }
+
+    private void updateTileOnMain(int level) {
+        TileHelper.updateTile(
+                this,
+                level == 0 ? Tile.STATE_INACTIVE : Tile.STATE_ACTIVE,
+                LABEL,
+                subtitleForLevel(level)
+        );
     }
 
     private synchronized void registerScreenOffReceiver() {

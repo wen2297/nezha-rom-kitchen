@@ -15,6 +15,13 @@ public final class KernelTuningHelper {
 
     public static final String ZRAM_STATUS_FILE = "/data/adb/nezha_zram_status";
     public static final String HW_BOOT_SCRIPT = "/data/adb/service.d/nezha_hw_boot.sh";
+    public static final String HW_BACKUP_DIR = "/data/adb/nezha_hw_backup";
+
+    public static final String UCLAMP_TOP_MIN = "/dev/cpuctl/top-app/cpu.uclamp.min";
+    public static final String UCLAMP_TOP_LATENCY = "/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive";
+    public static final String UCLAMP_FG_MIN = "/dev/cpuctl/foreground/cpu.uclamp.min";
+    public static final String UCLAMP_BG_MAX = "/dev/cpuctl/background/cpu.uclamp.max";
+    public static final String UCLAMP_SF_MIN = "/dev/cpuctl/sf/cpu.uclamp.min";
 
     public static final String[] CC_MODES = {"bbr3", "cubic"};
     public static final int[] KEEPALIVE_OPTIONS = {240, 300, 480};
@@ -109,22 +116,38 @@ public final class KernelTuningHelper {
         return "1".equals(PrivilegedHelper.getProp(PROP_AOSP_SMOOTH, "0"));
     }
 
+    public static String writeUclampSnippet(String path, String val) {
+        return "[ -w " + path + " ] && printf '" + val + "\\n' > " + path + " 2>/dev/null || true\n";
+    }
+
+    public static String restoreUclampFromBackupSnippet(String backupName, String path) {
+        String bk = HW_BACKUP_DIR + "/" + backupName;
+        return "[ -f " + bk + " ] && [ -w " + path + " ] && cat " + bk + " > " + path + " 2>/dev/null || true\n";
+    }
+
     public static OpResult setAospSmoothMode(boolean enable) {
         String cmd;
         if (enable) {
             cmd = "setprop " + PROP_AOSP_SMOOTH + " 1\n"
                     + "settings put global disable_window_blurs 1\n"
-                    + "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '18\\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n"
-                    + "[ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '5\\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true\n"
-                    + "[ -w /dev/cpuctl/sf/cpu.uclamp.min ] && printf '15\\n' > /dev/cpuctl/sf/cpu.uclamp.min 2>/dev/null || true\n"
+                    + writeUclampSnippet(UCLAMP_TOP_MIN, "18")
+                    + writeUclampSnippet(UCLAMP_TOP_LATENCY, "1")
+                    + writeUclampSnippet(UCLAMP_FG_MIN, "5")
+                    + writeUclampSnippet(UCLAMP_BG_MAX, "50")
+                    + writeUclampSnippet(UCLAMP_SF_MIN, "15")
                     + "settings put system min_refresh_rate 60.0 && settings put system peak_refresh_rate 120.0";
         } else {
             cmd = "setprop " + PROP_AOSP_SMOOTH + " 0\n"
                     + "settings put global disable_window_blurs 0\n"
-                    + "if [ \"$(getprop persist.sys.nezha.uclamp_smooth 2>/dev/null)\" = \"1\" ]; then TOP_VAL=10; else TOP_VAL=0; fi\n"
-                    + "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '%s\\n' \"$TOP_VAL\" > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n"
-                    + "[ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '0\\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true\n"
-                    + "[ -w /dev/cpuctl/sf/cpu.uclamp.min ] && printf '0\\n' > /dev/cpuctl/sf/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "U_SM=\"$(getprop persist.sys.nezha.uclamp_smooth 2>/dev/null)\"\n"
+                    + "if [ -z \"$U_SM\" ] || [ \"$U_SM\" = \"1\" ]; then\n"
+                    + "  " + writeUclampSnippet(UCLAMP_TOP_MIN, "10")
+                    + "  " + writeUclampSnippet(UCLAMP_FG_MIN, "5")
+                    + "else\n"
+                    + "  " + restoreUclampFromBackupSnippet("uclamp_top_app_min", UCLAMP_TOP_MIN)
+                    + "  " + restoreUclampFromBackupSnippet("uclamp_fg_min", UCLAMP_FG_MIN)
+                    + "fi\n"
+                    + writeUclampSnippet(UCLAMP_SF_MIN, "0")
                     + "settings delete system min_refresh_rate >/dev/null 2>&1 || true";
         }
         SuExecutor.Result r = SuExecutor.execRoot(cmd);

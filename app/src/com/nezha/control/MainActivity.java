@@ -719,7 +719,7 @@ public class MainActivity extends Activity {
                 R.drawable.ic_tile_network, R.drawable.ic_tile_art, R.drawable.ic_tile_scene,
                 R.drawable.ic_tile_refresh, R.drawable.ic_tile_private_dns, R.drawable.ic_tile_screenshot_bypass,
                 R.drawable.ic_tile_screenshot, R.drawable.ic_tile_bypass_charge, R.drawable.ic_tile_perf_overlay,
-                R.drawable.ic_tile_brightness
+                R.drawable.ic_tile_caffeine
         };
         for (int i = 0; i < tileClasses.length; i += 2) {
             final int i1 = i;

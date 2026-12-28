@@ -46,15 +46,17 @@ public class SmoothGamingTileService extends TileService {
             if (ok) {
                 if (next) {
                     SuExecutor.execRoot(
-                            "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '10\\n' > /dev/cpuctl/top-app/cpu.uclamp.min; "
-                                    + "[ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && printf '1\\n' > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive; "
-                                    + "true"
+                            com.nezha.control.KernelTuningHelper.writeUclampSnippet(
+                                    com.nezha.control.KernelTuningHelper.UCLAMP_TOP_MIN, "10")
+                                    + com.nezha.control.KernelTuningHelper.writeUclampSnippet(
+                                            com.nezha.control.KernelTuningHelper.UCLAMP_TOP_LATENCY, "1")
                     );
                 } else {
                     SuExecutor.execRoot(
-                            "[ -f /data/adb/nezha_hw_backup/uclamp_top_app_min ] && [ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && cat /data/adb/nezha_hw_backup/uclamp_top_app_min > /dev/cpuctl/top-app/cpu.uclamp.min; "
-                                    + "[ -f /data/adb/nezha_hw_backup/uclamp_top_app_latency ] && [ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && cat /data/adb/nezha_hw_backup/uclamp_top_app_latency > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive; "
-                                    + "true"
+                            com.nezha.control.KernelTuningHelper.restoreUclampFromBackupSnippet(
+                                    "uclamp_top_app_min", com.nezha.control.KernelTuningHelper.UCLAMP_TOP_MIN)
+                                    + com.nezha.control.KernelTuningHelper.restoreUclampFromBackupSnippet(
+                                            "uclamp_top_app_latency", com.nezha.control.KernelTuningHelper.UCLAMP_TOP_LATENCY)
                     );
                 }
             }

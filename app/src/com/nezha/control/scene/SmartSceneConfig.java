@@ -43,6 +43,7 @@ public final class SmartSceneConfig {
     public static final String SCENE_GAME_COOL = "game_cool";
     public static final String SCENE_GAME_PROTECT = "game_protect";
     public static final String SCENE_VIDEO = "video";
+    public static final String SCENE_CAMERA = "camera";
 
     // Battery-safe 3-tier thermal & battery scaling thresholds (with hysteresis)
     public static final int THERMAL_TIER_FULL = 0;
@@ -158,10 +159,18 @@ public final class SmartSceneConfig {
 
     public static String getActiveScene() {
         String s = PrivilegedHelper.getProp(NezhaProps.PROP_ACTIVE_SCENE, SCENE_NORMAL);
-        if (SCENE_GAME.equals(s) || SCENE_GAME_COOL.equals(s) || SCENE_GAME_PROTECT.equals(s) || SCENE_VIDEO.equals(s)) {
+        if (SCENE_GAME.equals(s) || SCENE_GAME_COOL.equals(s) || SCENE_GAME_PROTECT.equals(s)
+                || SCENE_VIDEO.equals(s) || SCENE_CAMERA.equals(s)) {
             return s;
         }
         return SCENE_NORMAL;
+    }
+
+    public static synchronized void markActiveScene(Context ctx, String scene) {
+        String safe = (scene == null || scene.isEmpty()) ? SCENE_NORMAL : scene;
+        sLastAppliedScene = safe;
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putString(KEY_LAST_SCENE, safe).apply();
     }
 
     public static String describeScene(boolean enabled, String scene) {
@@ -170,6 +179,7 @@ public final class SmartSceneConfig {
         if (SCENE_GAME_COOL.equals(scene)) return "溫和降溫";
         if (SCENE_GAME_PROTECT.equals(scene)) return "護電池省溫";
         if (SCENE_VIDEO.equals(scene)) return "影音省電";
+        if (SCENE_CAMERA.equals(scene)) return "相機保護";
         return "日常待命";
     }
 

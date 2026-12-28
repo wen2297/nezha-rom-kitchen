@@ -49,6 +49,9 @@ public class BatteryWatchdogReceiver extends BroadcastReceiver {
                     PrivilegedHelper.setProp(NezhaProps.PROP_SCENE_ACTIVE_LOCK, "0");
                 }
 
+                // 1c. Restore original screen_off_timeout if Caffeine remained active across reboot
+                com.nezha.control.tiles.CaffeineTileService.restoreIfNeeded(appCtx);
+
                 // 2. Re-arm event-driven charge limit watchdog only if user enabled a charge limit
                 int lim = PrivilegedHelper.getPropInt(NezhaProps.PROP_CHARGE_LIMIT, 0);
                 if (lim >= 60) {

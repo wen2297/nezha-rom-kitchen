@@ -61,11 +61,11 @@
 | `scripts/patch_vendor_boot.sh` | SM8850 `vendor_boot.img` 第一階段 ramdisk `fstab.*` 精準移除 `avb`/`avb=...`（保留 `vendor_boot_stock.img` 與 `VNDRBOOT` 校驗） |
 | `Check_ROM_Before_Flash.bat` / `scripts/verify_rom_package.py` | **第 3 關刷前深度體檢工具**：驗證 `super.img` 各子分區與餘裕 (`<50 MiB WARN`)、No-KSU GKI + LKM (`init_boot != init_boot_stock`)、header version / KMI / IKCONFIG、`NezhaHooks`、`bootanimation.zip`（`ZIP_STORED` / `1200 2608 60`）、SHA256 與 11 檔白名單 |
 | `flash_rom.bat` / `flash_rom.ps1` / `flash_rom.sh` | **第 4 關防死機安全線刷工具**（11 檔 1 對 1 白名單、`vbmeta*` 原廠 `Flags=0`、三清；模式 `[3]` 救磚支援 `init_boot_stock.img` 及選配還原 `vendor_boot_stock.img` / `boot_stock.img`） |
-| `scripts/patch_framework.py` + `scripts/hooks/*.java` | 無鎖零 Binder 讀取 `persist.sys.nezha.*`，`nezha_hooks.dex` 僅注入 `framework.jar`（含 `NezhaHooks`、`NezhaPropsUtils`、`NezhaKeyboxProvider`、`NezhaHideUtils`、`NezhaSceneHook` 含暫態覆蓋層與相機讓位、`NezhaUiHook`） |
+| `scripts/patch_framework.py` + `scripts/hooks/*.java` | 無鎖零 Binder 讀取 `persist.sys.nezha.*`，`nezha_hooks.dex` 僅注入 `framework.jar`（含 `NezhaHooks`、`NezhaPropsUtils`、`NezhaHideUtils`、`NezhaSceneHook` 含暫態覆蓋層與相機讓位、`NezhaUiHook`） |
 | `tools/nezha_touchctl.c` / `tools/nezha_ringd.c` / `tools/gen_bootanimation.py` | 靜態 ARM64 原生工具（`/system_ext/bin/`，`0755`，`u:object_r:system_file:s0`）與「暗黑星環」`1200x2608@60fps` `ZIP_STORED` 開機動畫產生器 |
-| `scripts/ksu_boot/*.sh` | 一次性開機腳本：`nezha_upgrade_cleaner.sh`（複合指紋清 `package_cache` 與舊開機動畫快取）、`nezha_zram_early.sh`（`post-fs-data`）、`nezha_hw_boot.sh`（BBRv3/CHT CGNAT/ADIOS/cgroup v2 凍結/舊投票交接/NTP/廢棄磁貼冪等清理）、`nezha_firewall_boot.sh`（`NEZHA_FW`）、`nezha_tw_tweaks_boot.sh`（內建於 `/system_ext/etc/nezha/ksu_boot/`，三清開機授權 Root 後自動同步至 `/data/adb/`） |
+| `scripts/ksu_boot/*.sh` | 一次性開機腳本：`nezha_upgrade_cleaner.sh`（複合指紋清 `package_cache` 與舊開機動畫快取）、`nezha_zram_early.sh`（`post-fs-data`）、`nezha_hw_boot.sh`（BBRv3/CHT CGNAT/ADIOS/cgroup v2 凍結/uclamp & AOSP Smooth/舊投票交接/NTP/廢棄磁貼冪等清理）、`nezha_firewall_boot.sh`（`NEZHA_FW`）、`nezha_tw_tweaks_boot.sh`（內建於 `/system_ext/etc/nezha/ksu_boot/`，三清開機授權 Root 後自動同步至 `/data/adb/`） |
 | `config/debloat_tw.list` / `config/keep_tw.list` | 獨立台灣版（TW / TWXM）去重精簡清單與原生保護白名單（**ROM v2.8.2** 硬保護 `continuity.sdkapp` 於 Gate 2，並保護 `ugd`/`hypercomm`/`vsimcore`/`mircs`/`entitlement.o2`） |
-| `app/` → `extras/apks/NezhaControl.apk` | 預編譯簽章 **v2.8.0**（`versionCode=280`）全 App 11 頁統一 OLED 曜石黑星環控制中心（`總覽` / `App 規則` / `工具`，單次 `su` 極速快照刷新、內建開機腳本自部署、`<service>` 嚴格 `8`、暗黑星環 Adaptive Icon + `ic_stat_nezha` 透明白狀態列小圖示，預裝於 `system_ext/app/NezhaControl/`） |
+| `app/` → `extras/apks/NezhaControl.apk` | 預編譯簽章 **v2.8.0**（`versionCode=280`）OLED 曜石黑星環控制中心（4 分頁：`✦ 總覽` / `⚡ 顯示硬體` / `❖ 應用偽裝` / `⚙ 系統救援`，單次 `su` 極速快照刷新、內建開機腳本自部署、`<service>` 嚴格 `19`（含 16 顆 QS TileService、2 顆 FGS 與 `NezhaSceneService`）、暗黑星環 Adaptive Icon + `ic_stat_nezha` 透明白狀態列小圖示，預裝於 `system_ext/app/NezhaControl/`） |
 | `Sync_With_Gemini.bat` / `scripts/export_gemini_context.py` | 一鍵匯出 `out/GEMINI_PROJECT_SYNC.md` 同步快照 |
 
 ---
@@ -77,10 +77,11 @@
 - `persist.sys.nezha.screenshot_mode` (`0`/`1`/`2`/`3`) + `ss_list_cnt` / `ss_list_0..N`：解除 `FLAG_SECURE`
 - `persist.sys.nezha.hide_apps_enable` (`0`/`1`) + `hide_apps_ver`：原生應用隱藏與按呼叫方選擇性隱藏
 - `persist.sys.nezha.scene_auto_enable` (`0`/`1`) + `scene_rules_ver`：事件驅動場景檔位（含暫態覆蓋層防誤降頻）
-- `persist.sys.nezha.face_weak_enable` (`0`/`1`, 預設 `0`)：臉部辨識提權至 Class 2 (`modality=8, 4095 -> 255`，不動指紋)
+- `persist.sys.nezha.smart_scene` (`0`/`1`) / `smart_scene_thermal` (`0`/`1`) / `active_scene` (`normal`/`game`/`game_cool`/`game_protect`/`video`/`camera`)：護電池三維自適應智慧場景與相機保護
 - `persist.sys.nezha.skip_countdown` (`0`/`1`, 預設 `1`)：縮短 `com.miui.securitycenter` 4–15s 警告倒數至 `100ms`
-- `persist.sys.nezha.freeform_unlimited` (`0`/`1`) / `force_high_blur` (`0`/`1`)：小窗上限與高階模糊
+- `persist.sys.nezha.freeform_unlimited` (`0`/`1`) / `force_high_blur` (`0`/`1`) / `fast_auto_brightness` (`0`/`1`)：小窗上限、高階模糊與自動亮度快速調光
+- `persist.sys.nezha.uclamp_smooth` (`0`/`1`, 預設 `1`) / `aosp_smooth` (`0`/`1`, 預設 `0`) / `unlock_fps_throttle` (`0`/`1`, 預設 `1`) / `relax_bg_kill` (`0`/`1`, 預設 `1`)：排程、類原生極致順滑、高刷解鎖與溫和保活
 - `persist.sys.nezha.bypass_charge` / `charge_limit` (`0`/`80`/`85`/`90`)：旁路供電與充電上限
 - `persist.sys.nezha.touch_rate` (`auto`/`300`/`eco`) / `touch_wet` (`0`/`1`) / `touch_edge` (`0..3`)：`nezha_touchctl` 觸控控制
 - `persist.sys.nezha.ring_mode` (`off`/`volume`/`scroll`/`brightness`)：`nezha_ringd` 變焦環映射（關閉零常駐、相機自動讓位）
-- `persist.sys.nezha.net_cc_mode` (`bbr3`/`cubic`) / `net_cgnat_enable` / `net_keepalive_time` (`240`/`300`/`480`) / `io_adios_enable` / `zram_algo` (`lz4`/`lzo-rle`/`zstd`/`stock`)：網路、I/O 與 ZRAM 調校
+- `persist.sys.nezha.net_cc_mode` (`bbr3`/`cubic`) / `net_qdisc` (`cake`/`fq`) / `net_cgnat_enable` / `net_keepalive_time` (`240`/`300`/`480`) / `io_adios_enable` / `zram_algo` (`lz4`/`lzo-rle`/`zstd`/`stock`)：網路、I/O 與 ZRAM 調校
