@@ -1168,7 +1168,7 @@ public class MainActivity extends Activity {
 
         Button bSs = UiTheme.makePillButton(this, "截圖白／黑名單", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bSs.setOnClickListener(v -> startActivity(new Intent(this, AppListActivity.class)));
-        Button bFast = UiTheme.makePillButton(this, "遊戲讀取與 Page Cache 加速", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        Button bFast = UiTheme.makePillButton(this, "記憶體與讀取快取（日常／多工）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         bFast.setOnClickListener(v -> startActivity(new Intent(this, FastLaunchActivity.class)));
         quickCard.addView(makeTwoColRow(bSs, bFast));
         page.addView(quickCard);

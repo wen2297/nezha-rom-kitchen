@@ -40,12 +40,19 @@ public class FastLaunchActivity extends Activity {
     private boolean mSyncingUi = false;
     private boolean mTaskRunning = false;
     private boolean mTunerActive = false;
+    private boolean mAdvancedExpanded = false;
     private String mSearchQuery = "";
+    private int mCurrentCachedProcs = -1;
     private int mCurrentVfsPressure = -1;
     private int mCurrentUfsKb = -1;
 
     private final List<GameBoostHelper.SelectableApp> mAllApps = new ArrayList<>();
     private Set<String> mSelectedPkgs = new LinkedHashSet<>();
+
+    private TextView mPresetStatusTv;
+    private final Button[] mPresetBtns = new Button[3];
+    private Button mAdvancedToggleBtn;
+    private LinearLayout mAdvancedContainer;
 
     private TextView mCachedProcsStatusTv;
     private final Button[] mCachedProcBtns = new Button[3];
@@ -77,7 +84,7 @@ public class FastLaunchActivity extends Activity {
         root.setBackgroundColor(UiKit.COLOR_BG_PAGE);
         root.setFitsSystemWindows(true);
 
-        root.addView(UiKit.makeTopBar(this, "遊戲讀取與 Page Cache 加速", this::finish));
+        root.addView(UiKit.makeTopBar(this, "記憶體與讀取快取", this::finish));
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
@@ -85,7 +92,114 @@ public class FastLaunchActivity extends Activity {
         int p = UiKit.dp(this, 14);
         body.setPadding(p, p, p, p);
 
-        // Card 1: System Hot-Launch Background Cache Limit
+        // Card 1: One-Tap Preset Mode Selection
+        LinearLayout presetCard = UiKit.makeCard(this);
+        presetCard.addView(UiKit.makeSectionHeader(this, "一鍵模式選擇"));
+
+        TextView presetDesc = new TextView(this);
+        presetDesc.setText("調整記憶體與讀取快取，不是拉高 CPU 的耗電效能模式，選好後放著即可");
+        presetDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        presetDesc.setTextSize(12.5f);
+        presetDesc.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        presetCard.addView(presetDesc);
+
+        mPresetStatusTv = new TextView(this);
+        mPresetStatusTv.setText("目前模式：讀取中...");
+        mPresetStatusTv.setTextColor(UiKit.COLOR_CYAN);
+        mPresetStatusTv.setTextSize(13f);
+        mPresetStatusTv.setTypeface(Typeface.DEFAULT_BOLD);
+        mPresetStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        presetCard.addView(mPresetStatusTv);
+
+        final String[] presetLabels = {
+                "🔋 原廠省電",
+                "⚖️ 日常平衡（推薦）",
+                "🎮 重度多工／遊戲載入"
+        };
+        final String[] presetNames = {
+                "原廠省電",
+                "日常平衡（推薦）",
+                "重度多工／遊戲載入"
+        };
+        final int[] presetCached = {32, 48, 64};
+        final int[] presetVfs = {100, 60, 60};
+        final int[] presetUfs = {256, 512, 1024};
+
+        for (int i = 0; i < 3; i++) {
+            final int idx = i;
+            Button btn = UiKit.makePillButton(this, presetLabels[i], UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+            btn.setTextSize(14f);
+            btn.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (i > 0) lp.topMargin = UiKit.dp(this, 8);
+            btn.setLayoutParams(lp);
+            btn.setOnClickListener(v -> applyPresetAsync(
+                    idx, presetNames[idx], presetCached[idx], presetVfs[idx], presetUfs[idx]
+            ));
+            mPresetBtns[i] = btn;
+            presetCard.addView(btn);
+        }
+
+        presetCard.addView(UiKit.makeDivider(this));
+        mSwFastBootApply = UiKit.addSwitchRow(
+                this, presetCard,
+                "開機自動套用所選模式",
+                "僅於開機完成時執行一次並釋放（zero resident service；偵測 NezhaTuner 時自動避讓內核參數）",
+                false
+        );
+        mSwFastBootApply.setOnCheckedChangeListener((b, checked) -> {
+            if (!mSyncingUi) toggleFastBootApplyAsync(checked);
+        });
+        body.addView(presetCard);
+
+        // Card 2: HyperOS Memory Extension Check
+        LinearLayout memExtCard = UiKit.makeCard(this);
+        memExtCard.addView(UiKit.makeSectionHeader(this, "HyperOS「記憶體擴展」檢查提醒"));
+
+        mMemExtStatusTv = new TextView(this);
+        mMemExtStatusTv.setText("正在檢查記憶體擴展狀態...");
+        mMemExtStatusTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mMemExtStatusTv.setTextSize(12.5f);
+        mMemExtStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        memExtCard.addView(mMemExtStatusTv);
+
+        Button memExtBtn = UiKit.makePillButton(this, "前往系統設定檢查「記憶體擴展」", UiKit.COLOR_PILL_OFF, UiKit.COLOR_CYAN);
+        memExtBtn.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        memExtBtn.setOnClickListener(v -> {
+            if (!GameBoostHelper.openMemoryExtensionSettings(this)) {
+                Toast.makeText(this, "無法開啟系統設定，請手動至設定 → 更多設定 → 記憶體擴展關閉", Toast.LENGTH_LONG).show();
+            }
+        });
+        memExtCard.addView(memExtBtn);
+        body.addView(memExtCard);
+
+        // Collapsible Advanced Numeric Knobs (hidden by default)
+        mAdvancedToggleBtn = UiKit.makePillButton(
+                this, "▸ 展開進階數值微調（一般免動）", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_SECONDARY
+        );
+        LinearLayout.LayoutParams advToggleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        advToggleLp.bottomMargin = UiKit.dp(this, 12);
+        mAdvancedToggleBtn.setLayoutParams(advToggleLp);
+        mAdvancedToggleBtn.setOnClickListener(v -> {
+            mAdvancedExpanded = !mAdvancedExpanded;
+            mAdvancedContainer.setVisibility(mAdvancedExpanded ? View.VISIBLE : View.GONE);
+            mAdvancedToggleBtn.setText(mAdvancedExpanded
+                    ? "▾ 收合進階數值微調（一般免動）"
+                    : "▸ 展開進階數值微調（一般免動）");
+        });
+        body.addView(mAdvancedToggleBtn);
+
+        mAdvancedContainer = new LinearLayout(this);
+        mAdvancedContainer.setOrientation(LinearLayout.VERTICAL);
+        mAdvancedContainer.setVisibility(View.GONE);
+
+        // Advanced Card A: System Hot-Launch Background Cache Limit
         LinearLayout cacheCard = UiKit.makeCard(this);
         cacheCard.addView(UiKit.makeSectionHeader(this, "系統熱啟動背景快取上限（max_cached_processes）"));
 
@@ -126,20 +240,9 @@ public class FastLaunchActivity extends Activity {
         resetCacheBtn.setLayoutParams(rcLp);
         resetCacheBtn.setOnClickListener(v -> resetMaxCachedProcsAsync());
         cacheCard.addView(resetCacheBtn);
+        mAdvancedContainer.addView(cacheCard);
 
-        cacheCard.addView(UiKit.makeDivider(this));
-        mSwFastBootApply = UiKit.addSwitchRow(
-                this, cacheCard,
-                "開機單次套用快取與 Page Cache 設定",
-                "僅於開機完成時執行一次並釋放（zero resident service；偵測 NezhaTuner 時自動避讓內核參數）",
-                false
-        );
-        mSwFastBootApply.setOnCheckedChangeListener((b, checked) -> {
-            if (!mSyncingUi) toggleFastBootApplyAsync(checked);
-        });
-        body.addView(cacheCard);
-
-        // Card 2: Page Cache & UFS Read-Ahead Tuning (with nezha_tuner guard)
+        // Advanced Card B: Page Cache & UFS Read-Ahead Tuning (with nezha_tuner guard)
         LinearLayout ioCard = UiKit.makeCard(this);
         ioCard.addView(UiKit.makeSectionHeader(this, "Page Cache 與 UFS 讀取調校（自動避讓 NezhaTuner）"));
 
@@ -212,30 +315,9 @@ public class FastLaunchActivity extends Activity {
             ufsRow.addView(btn);
         }
         ioCard.addView(ufsRow);
-        body.addView(ioCard);
+        mAdvancedContainer.addView(ioCard);
 
-        // Card 3: HyperOS Memory Extension Check
-        LinearLayout memExtCard = UiKit.makeCard(this);
-        memExtCard.addView(UiKit.makeSectionHeader(this, "HyperOS「記憶體擴展」檢查提醒"));
-
-        mMemExtStatusTv = new TextView(this);
-        mMemExtStatusTv.setText("正在檢查記憶體擴展狀態...");
-        mMemExtStatusTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        mMemExtStatusTv.setTextSize(12.5f);
-        mMemExtStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 10));
-        memExtCard.addView(mMemExtStatusTv);
-
-        Button memExtBtn = UiKit.makePillButton(this, "前往系統設定檢查「記憶體擴展」", UiKit.COLOR_PILL_OFF, UiKit.COLOR_CYAN);
-        memExtBtn.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        memExtBtn.setOnClickListener(v -> {
-            if (!GameBoostHelper.openMemoryExtensionSettings(this)) {
-                Toast.makeText(this, "無法開啟系統設定，請手動至設定 → 更多設定 → 記憶體擴展關閉", Toast.LENGTH_LONG).show();
-            }
-        });
-        memExtCard.addView(memExtBtn);
-        body.addView(memExtCard);
+        body.addView(mAdvancedContainer);
 
         // Card 4: Native Game Mode + Per-Game 120Hz Launcher
         LinearLayout boostCard = UiKit.makeCard(this);
@@ -378,6 +460,70 @@ public class FastLaunchActivity extends Activity {
         mAbortBtn.setEnabled(busy);
     }
 
+    private static int detectPresetIndex(int cachedProcs, int vfsPressure, int ufsKb) {
+        if ((cachedProcs == 32 || cachedProcs <= 0) && vfsPressure == 100 && ufsKb == 256) {
+            return 0;
+        }
+        if (cachedProcs == 48 && vfsPressure == 60 && ufsKb == 512) {
+            return 1;
+        }
+        if (cachedProcs == 64 && vfsPressure == 60 && ufsKb == 1024) {
+            return 2;
+        }
+        return -1;
+    }
+
+    private void updatePresetStatusUi() {
+        int idx = detectPresetIndex(mCurrentCachedProcs, mCurrentVfsPressure, mCurrentUfsKb);
+        String modeName;
+        if (idx == 0) {
+            modeName = "原廠省電";
+        } else if (idx == 1) {
+            modeName = "日常平衡（推薦）";
+        } else if (idx == 2) {
+            modeName = "重度多工／遊戲載入";
+        } else {
+            modeName = "自訂數值";
+        }
+        mPresetStatusTv.setText("目前模式：" + modeName);
+        for (int i = 0; i < 3; i++) {
+            boolean sel = (i == idx);
+            mPresetBtns[i].setBackground(UiKit.roundedRect(this, sel ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
+            mPresetBtns[i].setTextColor(sel ? Color.WHITE : UiKit.COLOR_TEXT_PRIMARY);
+        }
+    }
+
+    private void applyPresetAsync(int presetIdx, String label, int cachedProcs, int vfsPressure, int ufsKb) {
+        final boolean force = mSwOverrideTuner.isChecked();
+        mExecutor.execute(() -> {
+            final boolean okCache = GameBoostHelper.applyMaxCachedProcesses(cachedProcs);
+            final OpResult vfsRes = GameBoostHelper.applyVfsCachePressure(vfsPressure, force);
+            final OpResult ufsRes = GameBoostHelper.applyUfsReadAheadKb(ufsKb, force);
+            runUi(() -> {
+                if (okCache) {
+                    mCurrentCachedProcs = cachedProcs;
+                    mCachedProcsStatusTv.setText("目前上限：max_cached_processes = " + cachedProcs);
+                    updateCachedProcButtons(cachedProcs);
+                }
+                if (vfsRes.ok) {
+                    mCurrentVfsPressure = vfsPressure;
+                }
+                if (ufsRes.ok) {
+                    mCurrentUfsKb = ufsKb;
+                }
+                updateVfsAndUfsStatusUi();
+                updatePresetStatusUi();
+                if (okCache && vfsRes.ok && ufsRes.ok) {
+                    Toast.makeText(this, "已切換為「" + label + "」", Toast.LENGTH_SHORT).show();
+                } else {
+                    String detail = !okCache ? "快取上限設定失敗"
+                            : (!vfsRes.ok ? vfsRes.message : ufsRes.message);
+                    Toast.makeText(this, "部分套用未完成：" + detail, Toast.LENGTH_LONG).show();
+                }
+            });
+        });
+    }
+
     private void updateCachedProcButtons(int current) {
         for (int i = 0; i < 3; i++) {
             boolean sel = GameBoostHelper.CACHED_PROC_OPTIONS[i] == current;
@@ -439,6 +585,7 @@ public class FastLaunchActivity extends Activity {
             runUi(() -> {
                 mSyncingUi = true;
                 try {
+                    mCurrentCachedProcs = cachedProcs;
                     mCachedProcsStatusTv.setText(
                             cachedProcs > 0
                                     ? ("目前上限：max_cached_processes = " + cachedProcs)
@@ -451,6 +598,7 @@ public class FastLaunchActivity extends Activity {
                     mCurrentVfsPressure = vfsPressure;
                     mCurrentUfsKb = ufsKb;
                     updateVfsAndUfsStatusUi();
+                    updatePresetStatusUi();
                     if (tuner) {
                         mTunerWarningTv.setVisibility(View.VISIBLE);
                         mOverrideTunerContainer.setVisibility(View.VISIBLE);
@@ -549,8 +697,10 @@ public class FastLaunchActivity extends Activity {
             boolean ok = GameBoostHelper.applyMaxCachedProcesses(val);
             runUi(() -> {
                 if (ok) {
+                    mCurrentCachedProcs = val;
                     mCachedProcsStatusTv.setText("目前上限：max_cached_processes = " + val);
                     updateCachedProcButtons(val);
+                    updatePresetStatusUi();
                 }
                 Toast.makeText(this, ok ? ("已設定熱啟動快取上限為 " + val) : "設定失敗", Toast.LENGTH_SHORT).show();
             });
@@ -562,8 +712,10 @@ public class FastLaunchActivity extends Activity {
             boolean ok = GameBoostHelper.resetMaxCachedProcesses();
             runUi(() -> {
                 if (ok) {
+                    mCurrentCachedProcs = -1;
                     mCachedProcsStatusTv.setText("目前上限：系統預設（已還原）");
                     updateCachedProcButtons(-1);
+                    updatePresetStatusUi();
                 }
                 Toast.makeText(this, ok ? "已還原系統預設快取上限" : "還原失敗", Toast.LENGTH_SHORT).show();
             });
@@ -585,6 +737,7 @@ public class FastLaunchActivity extends Activity {
                 if (res.ok) {
                     mCurrentVfsPressure = pressure;
                     updateVfsAndUfsStatusUi();
+                    updatePresetStatusUi();
                 }
                 Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
             });
@@ -599,6 +752,7 @@ public class FastLaunchActivity extends Activity {
                 if (res.ok) {
                     mCurrentUfsKb = kb;
                     updateVfsAndUfsStatusUi();
+                    updatePresetStatusUi();
                 }
                 Toast.makeText(this, res.message, Toast.LENGTH_LONG).show();
             });
