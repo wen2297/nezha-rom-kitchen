@@ -2,14 +2,17 @@ package com.nezha.control;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.StatusBarManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.Icon;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -463,11 +466,41 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 1: 首頁 (Clean Hero Eclipse Ring + 2x2 Quick Toggles + TW Profile + Rows)
+    // TAB 1: 首頁 (3 One-Tap Global Presets + Hero Ring + Quick Toggles + TW Profile + QS Tiles)
     // =========================================================================
     private LinearLayout buildTab1Overview() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
+
+        // 0. Top One-Tap Global Preset Card
+        LinearLayout presetCard = UiTheme.makeCard(this);
+        presetCard.addView(UiTheme.makeSectionHeader(this, "一鍵情境模式"));
+        TextView presetSub = new TextView(this);
+        presetSub.setText("不用研究複雜參數，依當下需求點一顆就自動配好");
+        presetSub.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        presetSub.setTextSize(12.5f);
+        presetSub.setPadding(0, 0, 0, UiTheme.dp(this, 10));
+        presetCard.addView(presetSub);
+
+        Button btnEco = makeFullBtn("🌿 省電日常", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        btnEco.setTextSize(14f);
+        btnEco.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 12));
+        ((LinearLayout.LayoutParams) btnEco.getLayoutParams()).topMargin = 0;
+        btnEco.setOnClickListener(v -> applyOverviewPreset("eco", "省電日常"));
+        presetCard.addView(btnEco);
+
+        Button btnSmooth = makeFullBtn("✨ 類原生順滑（推薦）", UiTheme.COLOR_ACCENT, Color.WHITE);
+        btnSmooth.setTextSize(14f);
+        btnSmooth.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 12));
+        btnSmooth.setOnClickListener(v -> applyOverviewPreset("smooth", "類原生順滑（推薦）"));
+        presetCard.addView(btnSmooth);
+
+        Button btnGameFull = makeFullBtn("🔥 遊戲滿血", UiTheme.COLOR_AMBER, Color.BLACK);
+        btnGameFull.setTextSize(14f);
+        btnGameFull.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 12));
+        btnGameFull.setOnClickListener(v -> applyOverviewPreset("gaming", "遊戲滿血"));
+        presetCard.addView(btnGameFull);
+        page.addView(presetCard);
 
         // 1. Hero Eclipse Status Ring
         LinearLayout heroWrap = new LinearLayout(this);
@@ -563,15 +596,60 @@ public class MainActivity extends Activity {
         twCard.addView(makeTwoColRow(btnTwKeep, btnTwBank));
         page.addView(twCard);
 
-        // 4. Clean Navigation Rows (no cramped 16-tile wall on Tab 1!)
-        page.addView(UiTheme.makeNavRowCard(
-                this,
-                R.drawable.ic_tile_tiles,
-                UiTheme.COLOR_CYAN,
-                "控制中心快捷磁磚",
-                "管理與一鍵釘選全部 16 顆系統快捷磚",
-                v -> startActivity(new Intent(this, TileManagerActivity.class))
-        ));
+        // 4. Simplified QS Tile Pinning Card (4 Recommended + Collapsible Advanced Tiles)
+        LinearLayout tilesCard = UiTheme.makeCard(this);
+        tilesCard.addView(UiTheme.makeSectionHeader(this, "控制中心快捷磁磚"));
+
+        TextView recHeader = new TextView(this);
+        recHeader.setText("⭐ 推薦必釘（最實用 4 顆）");
+        recHeader.setTextColor(UiTheme.COLOR_CYAN);
+        recHeader.setTextSize(12.5f);
+        recHeader.setTypeface(Typeface.DEFAULT_BOLD);
+        recHeader.setPadding(0, 0, 0, UiTheme.dp(this, 6));
+        tilesCard.addView(recHeader);
+
+        final List<Class<?>> recommendedOrder = Arrays.<Class<?>>asList(
+                com.nezha.control.tiles.SmartSceneTileService.class,
+                com.nezha.control.tiles.PhotosDualModeTileService.class,
+                com.nezha.control.tiles.CaffeineTileService.class,
+                com.nezha.control.tiles.SpeakerProfileTileService.class
+        );
+        java.util.List<Integer> recIndices = new java.util.ArrayList<>();
+        for (Class<?> target : recommendedOrder) {
+            for (int i = 0; i < QS_TILE_CLASSES.length; i++) {
+                if (QS_TILE_CLASSES[i] == target) {
+                    recIndices.add(i);
+                    break;
+                }
+            }
+        }
+        java.util.List<Integer> advIndices = new java.util.ArrayList<>();
+        for (int i = 0; i < QS_TILE_CLASSES.length; i++) {
+            if (!recommendedOrder.contains(QS_TILE_CLASSES[i])) {
+                advIndices.add(i);
+            }
+        }
+        addTwoColTileGrid(tilesCard, recIndices);
+
+        final LinearLayout advTilesContainer = new LinearLayout(this);
+        advTilesContainer.setOrientation(LinearLayout.VERTICAL);
+        advTilesContainer.setVisibility(View.GONE);
+        addTwoColTileGrid(advTilesContainer, advIndices);
+
+        Button btnOpenTileMgr = makeFullBtn("開啟完整磁磚管理頁", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
+        btnOpenTileMgr.setOnClickListener(v -> startActivity(new Intent(this, TileManagerActivity.class)));
+        advTilesContainer.addView(btnOpenTileMgr);
+
+        final Button btnToggleAdvTiles = makeFullBtn("▸ 展開更多進階磁磚", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
+        btnToggleAdvTiles.setOnClickListener(v -> {
+            boolean expanding = advTilesContainer.getVisibility() != View.VISIBLE;
+            advTilesContainer.setVisibility(expanding ? View.VISIBLE : View.GONE);
+            btnToggleAdvTiles.setText(expanding ? "▾ 收合更多進階磁磚" : "▸ 展開更多進階磁磚");
+        });
+        tilesCard.addView(btnToggleAdvTiles);
+        tilesCard.addView(advTilesContainer);
+        page.addView(tilesCard);
+
         page.addView(UiTheme.makeNavRowCard(
                 this,
                 R.drawable.ic_tile_bypass_charge,
@@ -2080,6 +2158,94 @@ public class MainActivity extends Activity {
                 mDiagTv.setText(diag);
             });
         });
+    }
+
+    private void applyOverviewPreset(String presetKey, String presetLabel) {
+        if (!requireRootOrWarn()) return;
+        mExecutor.execute(() -> {
+            if ("eco".equals(presetKey)) {
+                KernelTuningHelper.setAospSmoothMode(false);
+                PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "0");
+                PrivilegedHelper.setProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "0");
+                SpeakerAudioHelper.applyProfile("stock");
+            } else if ("smooth".equals(presetKey)) {
+                PrivilegedHelper.setProp(NezhaProps.PROP_FAST_AUTO_BRIGHTNESS, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_GAMING_NET, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_NET_QDISC, "cake");
+                SuExecutor.execRoot(com.nezha.control.scene.SmartSceneConfig.buildQdiscApplySnippet("cake"));
+                KernelTuningHelper.setAospSmoothMode(false);
+                SpeakerAudioHelper.applyProfile("stock");
+            } else if ("gaming".equals(presetKey)) {
+                PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_GAMING_NET, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_NET_QDISC, "cake");
+                SuExecutor.execRoot(com.nezha.control.scene.SmartSceneConfig.buildQdiscApplySnippet("cake"));
+                SpeakerAudioHelper.applyProfile("gaming");
+            }
+            mMainHandler.post(() -> {
+                if (!isUiAlive()) return;
+                Toast.makeText(this, "已套用「" + presetLabel + "」模式", Toast.LENGTH_SHORT).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private void addTwoColTileGrid(LinearLayout parent, List<Integer> indices) {
+        for (int i = 0; i < indices.size(); i += 2) {
+            final int idxA = indices.get(i);
+            Button btnA = UiTheme.makePillButton(
+                    this, "+ " + QS_TILE_LABELS[idxA], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY
+            );
+            btnA.setOnClickListener(v -> requestPinTile(QS_TILE_CLASSES[idxA], QS_TILE_LABELS[idxA], QS_TILE_ICONS[idxA]));
+
+            if (i + 1 < indices.size()) {
+                final int idxB = indices.get(i + 1);
+                Button btnB = UiTheme.makePillButton(
+                        this, "+ " + QS_TILE_LABELS[idxB], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY
+                );
+                btnB.setOnClickListener(v -> requestPinTile(QS_TILE_CLASSES[idxB], QS_TILE_LABELS[idxB], QS_TILE_ICONS[idxB]));
+                parent.addView(makeTwoColRow(btnA, btnB));
+            } else {
+                View spacer = new View(this);
+                parent.addView(makeTwoColRow(btnA, spacer));
+            }
+        }
+    }
+
+    private void requestPinTile(Class<?> serviceCls, String label, int iconRes) {
+        if (Build.VERSION.SDK_INT < 33) {
+            Toast.makeText(this, "請手動從控制中心編輯新增「" + label + "」", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        try {
+            StatusBarManager sbm = getSystemService(StatusBarManager.class);
+            if (sbm == null) {
+                Toast.makeText(this, "無法存取 StatusBarManager", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            sbm.requestAddTileService(
+                    new ComponentName(this, serviceCls),
+                    label,
+                    Icon.createWithResource(this, iconRes),
+                    getMainExecutor(),
+                    resultCode -> {
+                        if (!isUiAlive()) return;
+                        if (resultCode == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED) {
+                            Toast.makeText(this, "已將「" + label + "」釘選至控制中心", Toast.LENGTH_SHORT).show();
+                        } else if (resultCode == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
+                            Toast.makeText(this, "「" + label + "」已在控制中心中", Toast.LENGTH_SHORT).show();
+                        } else {
+                            Toast.makeText(this, "可手動於控制中心編輯加入「" + label + "」", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+            );
+        } catch (Throwable t) {
+            Toast.makeText(this, "請手動於控制中心編輯加入「" + label + "」", Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void applyQuickMode(String mode) {
