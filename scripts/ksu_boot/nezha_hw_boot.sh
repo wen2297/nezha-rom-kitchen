@@ -319,7 +319,12 @@ if [ "${AOSP_SMOOTH}" = "1" ] || [ "${UCLAMP_SMOOTH}" = "1" ]; then
         write_uclamp_node /dev/cpuctl/foreground/cpu.uclamp.min 5
         write_uclamp_node /dev/cpuctl/background/cpu.uclamp.max 50
         if [ -w /dev/cpuctl/sf/cpu.uclamp.min ]; then
-            write_uclamp_node /dev/cpuctl/sf/cpu.uclamp.min 15
+            echo 15 > /dev/cpuctl/sf/cpu.uclamp.min 2>/dev/null || true
+        elif [ -w /dev/cpuctl/display/cpu.uclamp.min ]; then
+            echo 15 > /dev/cpuctl/display/cpu.uclamp.min 2>/dev/null || true
+        elif command -v uclampset >/dev/null 2>&1; then
+            SF_PID="$(pidof surfaceflinger 2>/dev/null | awk '{print $1}')"
+            [ -n "$SF_PID" ] && uclampset -p "$SF_PID" -m 150 2>/dev/null || true
         fi
         settings put system min_refresh_rate 60.0 >/dev/null 2>&1 || true
         settings put system peak_refresh_rate 120.0 >/dev/null 2>&1 || true

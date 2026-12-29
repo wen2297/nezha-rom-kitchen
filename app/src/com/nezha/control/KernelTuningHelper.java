@@ -22,6 +22,7 @@ public final class KernelTuningHelper {
     public static final String UCLAMP_FG_MIN = "/dev/cpuctl/foreground/cpu.uclamp.min";
     public static final String UCLAMP_BG_MAX = "/dev/cpuctl/background/cpu.uclamp.max";
     public static final String UCLAMP_SF_MIN = "/dev/cpuctl/sf/cpu.uclamp.min";
+    public static final String UCLAMP_DISPLAY_MIN = "/dev/cpuctl/display/cpu.uclamp.min";
 
     public static final String[] CC_MODES = {"bbr3", "cubic"};
     public static final int[] KEEPALIVE_OPTIONS = {240, 300, 480};
@@ -125,6 +126,17 @@ public final class KernelTuningHelper {
         return "[ -f " + bk + " ] && [ -w " + path + " ] && cat " + bk + " > " + path + " 2>/dev/null || true\n";
     }
 
+    private static String writeSfUclampSnippet(int pct, int utilMin) {
+        return "if [ -w " + UCLAMP_SF_MIN + " ]; then\n"
+                + "  echo " + pct + " > " + UCLAMP_SF_MIN + " 2>/dev/null || true\n"
+                + "elif [ -w " + UCLAMP_DISPLAY_MIN + " ]; then\n"
+                + "  echo " + pct + " > " + UCLAMP_DISPLAY_MIN + " 2>/dev/null || true\n"
+                + "elif command -v uclampset >/dev/null 2>&1; then\n"
+                + "  SF_PID=\"$(pidof surfaceflinger 2>/dev/null | awk '{print $1}')\"\n"
+                + "  [ -n \"$SF_PID\" ] && uclampset -p \"$SF_PID\" -m " + utilMin + " 2>/dev/null || true\n"
+                + "fi\n";
+    }
+
     public static OpResult setAospSmoothMode(boolean enable) {
         String cmd;
         if (enable) {
@@ -134,7 +146,7 @@ public final class KernelTuningHelper {
                     + writeUclampSnippet(UCLAMP_TOP_LATENCY, "1")
                     + writeUclampSnippet(UCLAMP_FG_MIN, "5")
                     + writeUclampSnippet(UCLAMP_BG_MAX, "50")
-                    + writeUclampSnippet(UCLAMP_SF_MIN, "15")
+                    + writeSfUclampSnippet(15, 150)
                     + "settings put system min_refresh_rate 60.0 && settings put system peak_refresh_rate 120.0";
         } else {
             cmd = "setprop " + PROP_AOSP_SMOOTH + " 0\n"
@@ -147,7 +159,7 @@ public final class KernelTuningHelper {
                     + "  " + restoreUclampFromBackupSnippet("uclamp_top_app_min", UCLAMP_TOP_MIN)
                     + "  " + restoreUclampFromBackupSnippet("uclamp_fg_min", UCLAMP_FG_MIN)
                     + "fi\n"
-                    + writeUclampSnippet(UCLAMP_SF_MIN, "0")
+                    + writeSfUclampSnippet(0, 0)
                     + "settings delete system min_refresh_rate >/dev/null 2>&1 || true";
         }
         SuExecutor.Result r = SuExecutor.execRoot(cmd);
