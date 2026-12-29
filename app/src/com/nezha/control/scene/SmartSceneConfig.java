@@ -28,7 +28,12 @@ public final class SmartSceneConfig {
     public static final String PREFS_NAME = "nezha_smart_scene";
     public static final String KEY_CUSTOM_GAMES = "custom_game_pkgs";
     public static final String KEY_CUSTOM_VIDEOS = "custom_video_pkgs";
+    public static final String KEY_CUSTOM_SOCIAL = "custom_social_pkgs";
     public static final String KEY_LAST_SCENE = "last_scene";
+    public static final String KEY_VIDEO_ROTATE_UNLOCK = "video_rotate_unlock";
+    public static final String KEY_GAME_BRIGHTNESS_LOCK = "game_brightness_lock";
+    public static final String KEY_GAME_BYPASS_LINK = "game_bypass_link";
+    public static final String PROP_RUNTIME_SCENE = "sys.nezha.active_scene";
 
     private static final String KEY_BASELINE_SAVED = "baseline_saved";
     private static final String KEY_BASE_UCLAMP = "base_uclamp_smooth";
@@ -37,18 +42,24 @@ public final class SmartSceneConfig {
     private static final String KEY_BASE_GNET = "base_gaming_net";
     private static final String KEY_BASE_RELAX = "base_relax_bg_kill";
     private static final String KEY_BASE_QDISC = "base_net_qdisc";
+    private static final String KEY_BASE_MIN_HZ = "base_min_hz";
+    private static final String KEY_BASE_ROTATE = "base_accel_rotate";
+    private static final String KEY_BASE_BRIGHT_MODE = "base_bright_mode";
 
     public static final String SCENE_NORMAL = "normal";
     public static final String SCENE_GAME = "game";
     public static final String SCENE_GAME_COOL = "game_cool";
     public static final String SCENE_GAME_PROTECT = "game_protect";
     public static final String SCENE_VIDEO = "video";
+    public static final String SCENE_SOCIAL = "social";
     public static final String SCENE_CAMERA = "camera";
 
     // Battery-safe 3-tier thermal & battery scaling thresholds (with hysteresis)
     public static final int THERMAL_TIER_FULL = 0;
     public static final int THERMAL_TIER_COOL = 1;
     public static final int THERMAL_TIER_PROTECT = 2;
+    public static final int THERMAL_TIER_VIDEO = 3;
+    public static final int THERMAL_TIER_SOCIAL = 4;
 
     public static final float THERMAL_TIER1_TEMP_C = 40.0f;
     public static final float THERMAL_TIER2_TEMP_C = 42.0f;
@@ -70,7 +81,26 @@ public final class SmartSceneConfig {
                     "com.disney.disneyplus",
                     "tw.com.gamer.android.animad",
                     "tv.danmaku.bili",
-                    "tv.twitch.android.app"
+                    "tv.twitch.android.app",
+                    "com.cht.hamivideo",
+                    "net.fetnet.fetvod",
+                    "com.iqiyi.i18n",
+                    "com.linetv.android",
+                    "com.catchplay.asiaplay",
+                    "com.tv.litv.mobile.android"
+            ))
+    );
+
+    public static final Set<String> DEFAULT_SOCIAL_PKGS = Collections.unmodifiableSet(
+            new HashSet<>(Arrays.asList(
+                    "com.instagram.android",
+                    "com.instagram.barcelona",
+                    "com.facebook.katana",
+                    "com.zhiliaoapp.musically",
+                    "com.ss.android.ugc.trill",
+                    "com.twitter.android",
+                    "com.reddit.frontpage",
+                    "com.sparkslab.dcardreader"
             ))
     );
 
@@ -157,10 +187,20 @@ public final class SmartSceneConfig {
         return THERMAL_TIER_FULL;
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<String, String> sClassifyCache =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static volatile String sCachedImePkg = "";
+    private static volatile long sCachedImeAtMs = 0L;
+    private static volatile String sCachedLauncherPkg = "";
+    private static volatile long sCachedLauncherAtMs = 0L;
+
     public static String getActiveScene() {
-        String s = PrivilegedHelper.getProp(NezhaProps.PROP_ACTIVE_SCENE, SCENE_NORMAL);
+        String rt = PrivilegedHelper.getProp(PROP_RUNTIME_SCENE, "");
+        String s = (rt != null && !rt.isEmpty())
+                ? rt
+                : PrivilegedHelper.getProp(NezhaProps.PROP_ACTIVE_SCENE, SCENE_NORMAL);
         if (SCENE_GAME.equals(s) || SCENE_GAME_COOL.equals(s) || SCENE_GAME_PROTECT.equals(s)
-                || SCENE_VIDEO.equals(s) || SCENE_CAMERA.equals(s)) {
+                || SCENE_VIDEO.equals(s) || SCENE_SOCIAL.equals(s) || SCENE_CAMERA.equals(s)) {
             return s;
         }
         return SCENE_NORMAL;
@@ -179,8 +219,39 @@ public final class SmartSceneConfig {
         if (SCENE_GAME_COOL.equals(scene)) return "溫和降溫";
         if (SCENE_GAME_PROTECT.equals(scene)) return "護電池省溫";
         if (SCENE_VIDEO.equals(scene)) return "影音省電";
+        if (SCENE_SOCIAL.equals(scene)) return "滑社群省電";
         if (SCENE_CAMERA.equals(scene)) return "相機保護";
         return "日常待命";
+    }
+
+    public static boolean isVideoRotateUnlockEnabled(Context ctx) {
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_VIDEO_ROTATE_UNLOCK, true);
+    }
+
+    public static void setVideoRotateUnlockEnabled(Context ctx, boolean enable) {
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_VIDEO_ROTATE_UNLOCK, enable).apply();
+    }
+
+    public static boolean isGameBrightnessLockEnabled(Context ctx) {
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_GAME_BRIGHTNESS_LOCK, true);
+    }
+
+    public static void setGameBrightnessLockEnabled(Context ctx, boolean enable) {
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_GAME_BRIGHTNESS_LOCK, enable).apply();
+    }
+
+    public static boolean isGameBypassLinkEnabled(Context ctx) {
+        return ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_GAME_BYPASS_LINK, false);
+    }
+
+    public static void setGameBypassLinkEnabled(Context ctx, boolean enable) {
+        ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_GAME_BYPASS_LINK, enable).apply();
     }
 
     public static Set<String> getCustomPackages(Context ctx, String key) {
@@ -192,6 +263,7 @@ public final class SmartSceneConfig {
     public static void setCustomPackages(Context ctx, String key, Set<String> pkgs) {
         SharedPreferences sp = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         sp.edit().putStringSet(key, new LinkedHashSet<>(pkgs)).apply();
+        sClassifyCache.clear();
     }
 
     public static boolean shouldIgnorePackage(Context ctx, String pkg) {
@@ -201,14 +273,23 @@ public final class SmartSceneConfig {
         if (lower.contains("inputmethod") || lower.contains("keyboard") || lower.contains("volumeui")) {
             return true;
         }
-        try {
-            String ime = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
-            if (ime != null && ime.startsWith(pkg + "/")) {
-                return true;
+        long now = android.os.SystemClock.elapsedRealtime();
+        String imePkg = sCachedImePkg;
+        if (sCachedImeAtMs == 0L || (now - sCachedImeAtMs) > 30_000L) {
+            try {
+                String ime = Settings.Secure.getString(ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+                if (ime != null && ime.contains("/")) {
+                    imePkg = ime.substring(0, ime.indexOf('/'));
+                } else {
+                    imePkg = "";
+                }
+            } catch (Throwable ignored) {
+                imePkg = "";
             }
-        } catch (Throwable ignored) {
+            sCachedImePkg = imePkg;
+            sCachedImeAtMs = now;
         }
-        return false;
+        return !imePkg.isEmpty() && imePkg.equals(pkg);
     }
 
     public static String classifyPackage(Context ctx, String pkg) {
@@ -216,37 +297,52 @@ public final class SmartSceneConfig {
         if ("com.miui.home".equals(pkg) || isDefaultLauncher(ctx, pkg)) {
             return SCENE_NORMAL;
         }
+        String cached = sClassifyCache.get(pkg);
+        if (cached != null) {
+            return cached;
+        }
+        String result = SCENE_NORMAL;
         if (getCustomPackages(ctx, KEY_CUSTOM_GAMES).contains(pkg)) {
-            return SCENE_GAME;
-        }
-        if (getCustomPackages(ctx, KEY_CUSTOM_VIDEOS).contains(pkg)) {
-            return SCENE_VIDEO;
-        }
-        if (DEFAULT_VIDEO_PKGS.contains(pkg)) {
-            return SCENE_VIDEO;
-        }
-        try {
-            ApplicationInfo ai = ctx.getPackageManager().getApplicationInfo(pkg, 0);
-            if (ai.category == ApplicationInfo.CATEGORY_GAME) {
-                return SCENE_GAME;
+            result = SCENE_GAME;
+        } else if (getCustomPackages(ctx, KEY_CUSTOM_VIDEOS).contains(pkg)) {
+            result = SCENE_VIDEO;
+        } else if (getCustomPackages(ctx, KEY_CUSTOM_SOCIAL).contains(pkg)) {
+            result = SCENE_SOCIAL;
+        } else if (DEFAULT_VIDEO_PKGS.contains(pkg)) {
+            result = SCENE_VIDEO;
+        } else if (DEFAULT_SOCIAL_PKGS.contains(pkg)) {
+            result = SCENE_SOCIAL;
+        } else {
+            try {
+                ApplicationInfo ai = ctx.getPackageManager().getApplicationInfo(pkg, 0);
+                if (ai.category == ApplicationInfo.CATEGORY_GAME) {
+                    result = SCENE_GAME;
+                } else if (ai.category == ApplicationInfo.CATEGORY_VIDEO) {
+                    result = SCENE_VIDEO;
+                }
+            } catch (Throwable ignored) {
             }
-            if (ai.category == ApplicationInfo.CATEGORY_VIDEO) {
-                return SCENE_VIDEO;
-            }
-        } catch (Throwable ignored) {
         }
-        return SCENE_NORMAL;
+        sClassifyCache.put(pkg, result);
+        return result;
     }
 
     private static boolean isDefaultLauncher(Context ctx, String pkg) {
-        try {
-            Intent home = new Intent(Intent.ACTION_MAIN);
-            home.addCategory(Intent.CATEGORY_HOME);
-            ResolveInfo ri = ctx.getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
-            return ri != null && ri.activityInfo != null && pkg.equals(ri.activityInfo.packageName);
-        } catch (Throwable ignored) {
-            return false;
+        long now = android.os.SystemClock.elapsedRealtime();
+        String cached = sCachedLauncherPkg;
+        if (sCachedLauncherAtMs == 0L || (now - sCachedLauncherAtMs) > 60_000L) {
+            try {
+                Intent home = new Intent(Intent.ACTION_MAIN);
+                home.addCategory(Intent.CATEGORY_HOME);
+                ResolveInfo ri = ctx.getPackageManager().resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY);
+                cached = (ri != null && ri.activityInfo != null) ? ri.activityInfo.packageName : "";
+            } catch (Throwable ignored) {
+                cached = "";
+            }
+            sCachedLauncherPkg = cached;
+            sCachedLauncherAtMs = now;
         }
+        return !cached.isEmpty() && cached.equals(pkg);
     }
 
     /**
@@ -297,11 +393,11 @@ public final class SmartSceneConfig {
         if (!enable) {
             restoreBaselineIfSaved(ctx);
             sLastAppliedScene = SCENE_NORMAL;
-            PrivilegedHelper.setProp(NezhaProps.PROP_ACTIVE_SCENE, SCENE_NORMAL);
+            SuExecutor.execRoot("setprop " + PROP_RUNTIME_SCENE + " " + SCENE_NORMAL + " && setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_NORMAL);
             ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                     .edit().putString(KEY_LAST_SCENE, SCENE_NORMAL).apply();
         } else {
-            PrivilegedHelper.setProp(NezhaProps.PROP_ACTIVE_SCENE, SCENE_NORMAL);
+            SuExecutor.execRoot("setprop " + PROP_RUNTIME_SCENE + " " + SCENE_NORMAL + " && setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_NORMAL);
         }
         return true;
     }
@@ -323,16 +419,29 @@ public final class SmartSceneConfig {
         return "if [ -x " + HELPER_BIN + " ]; then\n"
                 + "  " + HELPER_BIN + " qdisc " + safeMode + " >/dev/null 2>&1 || true\n"
                 + "else\n"
-                + "  setprop " + NezhaProps.PROP_NET_QDISC + " " + safeMode + "\n"
                 + "  IF=\"$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i==\"dev\"){print $(i+1); exit}}')\"\n"
                 + "  if [ -n \"$IF\" ] && command -v tc >/dev/null 2>&1; then " + fallbackBlock + "; fi\n"
                 + "fi\n";
     }
 
     /**
-     * Builds a safe shell snippet to apply adaptive uclamp tier (0=full, 1=cool, 2=protect/restore).
+     * Builds a safe shell snippet to apply adaptive uclamp tier:
+     *   0 = full game (10/1/5/50), 1 = cool game (5/1/3/50), 2 = protect/restore stock,
+     *   3 = video power-save (0/0/0/30), 4 = social scroll (6/0/3/35).
      */
     public static String buildUclampTierSnippet(int tier) {
+        if (tier == THERMAL_TIER_VIDEO) {
+            return "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '0\\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && printf '0\\n' > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '0\\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/background/cpu.uclamp.max ] && printf '30\\n' > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true\n";
+        }
+        if (tier == THERMAL_TIER_SOCIAL) {
+            return "[ -w /dev/cpuctl/top-app/cpu.uclamp.min ] && printf '6\\n' > /dev/cpuctl/top-app/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive ] && printf '0\\n' > /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/foreground/cpu.uclamp.min ] && printf '3\\n' > /dev/cpuctl/foreground/cpu.uclamp.min 2>/dev/null || true\n"
+                    + "[ -w /dev/cpuctl/background/cpu.uclamp.max ] && printf '35\\n' > /dev/cpuctl/background/cpu.uclamp.max 2>/dev/null || true\n";
+        }
         int safeTier = (tier == 1 || tier == 2) ? tier : 0;
         String fallback;
         if (safeTier == 0) {
@@ -360,7 +469,8 @@ public final class SmartSceneConfig {
 
     /**
      * Debounced, baseline-preserving scene transition executed strictly on a background thread.
-     * Supports 3-tier game scaling: game (tier 0), game_cool (tier 1), game_protect (tier 2).
+     * Supports 5 scenes: normal, video, social, game (tier 0/1/2), camera (managed in service).
+     * Writes volatile RAM prop sys.nezha.active_scene on every transition to reduce flash churn.
      */
     public static synchronized void applySceneTransition(Context ctx, String newScene) {
         if (newScene == null) return;
@@ -372,52 +482,77 @@ public final class SmartSceneConfig {
 
         if (SCENE_NORMAL.equals(newScene)) {
             restoreBaselineIfSaved(ctx);
-            PrivilegedHelper.setProp(NezhaProps.PROP_ACTIVE_SCENE, SCENE_NORMAL);
+            SuExecutor.execRoot("setprop " + PROP_RUNTIME_SCENE + " " + SCENE_NORMAL);
         } else {
             if (!sp.getBoolean(KEY_BASELINE_SAVED, false)) {
                 saveBaseline(ctx);
             }
+            String baseMinHz = sp.getString(KEY_BASE_MIN_HZ, "");
+            String baseRotate = sp.getString(KEY_BASE_ROTATE, "0");
+            String baseBrightMode = sp.getString(KEY_BASE_BRIGHT_MODE, "1");
+            String restoreHz = (!baseMinHz.isEmpty() && !"null".equals(baseMinHz))
+                    ? ("settings put system min_refresh_rate " + SuExecutor.shellQuote(baseMinHz) + "\n")
+                    : "";
+            StringBuilder cmd = new StringBuilder();
             if (SCENE_GAME.equals(newScene)) {
-                String cmd = "setprop " + NezhaProps.PROP_UCLAMP_SMOOTH + " 1\n"
-                        + "setprop " + NezhaProps.PROP_UNLOCK_FPS_THROTTLE + " 1\n"
-                        + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SpeakerAudioHelper.PROFILE_GAMING + "\n"
-                        + "setprop " + NezhaProps.PROP_GAMING_NET + " 1\n"
-                        + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " 1\n"
-                        + buildQdiscApplySnippet("cake")
-                        + buildUclampTierSnippet(THERMAL_TIER_FULL)
-                        + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_GAME + "\n";
-                SuExecutor.execRoot(cmd);
+                cmd.append("setprop ").append(NezhaProps.PROP_UNLOCK_FPS_THROTTLE).append(" 1\n")
+                        .append("setprop ").append(NezhaProps.PROP_SPEAKER_PROFILE).append(" ").append(SpeakerAudioHelper.PROFILE_GAMING).append("\n")
+                        .append("setprop ").append(NezhaProps.PROP_RELAX_BG_KILL).append(" 1\n")
+                        .append(buildQdiscApplySnippet("cake"))
+                        .append(buildUclampTierSnippet(THERMAL_TIER_FULL));
+                if (isGameBrightnessLockEnabled(ctx)) {
+                    cmd.append("settings put system screen_brightness_mode 0\n");
+                }
+                cmd.append("setprop ").append(PROP_RUNTIME_SCENE).append(" ").append(SCENE_GAME).append("\n");
             } else if (SCENE_GAME_COOL.equals(newScene)) {
                 // Tier 1 (40°C): keep high refresh & background keep-alive, step down uclamp & switch CAKE -> fq_codel
-                String cmd = "setprop " + NezhaProps.PROP_UCLAMP_SMOOTH + " 1\n"
-                        + "setprop " + NezhaProps.PROP_UNLOCK_FPS_THROTTLE + " 1\n"
-                        + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SpeakerAudioHelper.PROFILE_GAMING + "\n"
-                        + "setprop " + NezhaProps.PROP_GAMING_NET + " 1\n"
-                        + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " 1\n"
-                        + buildQdiscApplySnippet("fq_codel")
-                        + buildUclampTierSnippet(THERMAL_TIER_COOL)
-                        + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_GAME_COOL + "\n";
-                SuExecutor.execRoot(cmd);
+                cmd.append("setprop ").append(NezhaProps.PROP_UNLOCK_FPS_THROTTLE).append(" 1\n")
+                        .append("setprop ").append(NezhaProps.PROP_SPEAKER_PROFILE).append(" ").append(SpeakerAudioHelper.PROFILE_GAMING).append("\n")
+                        .append("setprop ").append(NezhaProps.PROP_RELAX_BG_KILL).append(" 1\n")
+                        .append(buildQdiscApplySnippet("fq_codel"))
+                        .append(buildUclampTierSnippet(THERMAL_TIER_COOL))
+                        .append("setprop ").append(PROP_RUNTIME_SCENE).append(" ").append(SCENE_GAME_COOL).append("\n");
             } else if (SCENE_GAME_PROTECT.equals(newScene)) {
                 // Tier 2 (42°C or battery <= 20%): battery-safe cooling mode
-                String cmd = "setprop " + NezhaProps.PROP_UCLAMP_SMOOTH + " 0\n"
-                        + "setprop " + NezhaProps.PROP_UNLOCK_FPS_THROTTLE + " 0\n"
-                        + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SpeakerAudioHelper.PROFILE_GAMING + "\n"
-                        + buildQdiscApplySnippet("fq_codel")
-                        + buildUclampTierSnippet(THERMAL_TIER_PROTECT)
-                        + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_GAME_PROTECT + "\n";
-                SuExecutor.execRoot(cmd);
+                cmd.append("setprop ").append(NezhaProps.PROP_UNLOCK_FPS_THROTTLE).append(" 0\n")
+                        .append("setprop ").append(NezhaProps.PROP_SPEAKER_PROFILE).append(" ").append(SpeakerAudioHelper.PROFILE_GAMING).append("\n")
+                        .append(buildQdiscApplySnippet("fq_codel"))
+                        .append(buildUclampTierSnippet(THERMAL_TIER_PROTECT))
+                        .append("setprop ").append(PROP_RUNTIME_SCENE).append(" ").append(SCENE_GAME_PROTECT).append("\n");
             } else if (SCENE_VIDEO.equals(newScene)) {
-                String baseQdisc = sp.getString(KEY_BASE_QDISC, "cake");
-                String baseFps = sp.getString(KEY_BASE_FPS, "1");
+                // Power-save video mode: pause min_refresh_rate floor so LTPO drops cleanly to 24/30/60Hz
+                cmd.append("setprop ").append(NezhaProps.PROP_UNLOCK_FPS_THROTTLE).append(" 0\n")
+                        .append("setprop ").append(NezhaProps.PROP_SPEAKER_PROFILE).append(" ").append(SpeakerAudioHelper.PROFILE_CINEMA).append("\n")
+                        .append("settings delete system min_refresh_rate >/dev/null 2>&1 || true\n")
+                        .append(buildQdiscApplySnippet("fq"))
+                        .append(buildUclampTierSnippet(THERMAL_TIER_VIDEO));
+                if (isVideoRotateUnlockEnabled(ctx)) {
+                    cmd.append("settings put system accelerometer_rotation 1\n");
+                }
+                if (isGameScene(prev) && isGameBrightnessLockEnabled(ctx)) {
+                    cmd.append("settings put system screen_brightness_mode ").append(SuExecutor.shellQuote(baseBrightMode)).append("\n");
+                }
+                cmd.append("setprop ").append(PROP_RUNTIME_SCENE).append(" ").append(SCENE_VIDEO).append("\n");
+            } else if (SCENE_SOCIAL.equals(newScene)) {
+                // Balanced social scrolling: light uclamp floor (6/3/35), adaptive LTPO, fq qdisc
+                String baseSpk = sp.getString(KEY_BASE_SPEAKER, SpeakerAudioHelper.PROFILE_STOCK);
                 String baseRelax = sp.getString(KEY_BASE_RELAX, "1");
-                String cmd = "setprop " + NezhaProps.PROP_UCLAMP_SMOOTH + " 0\n"
-                        + "setprop " + NezhaProps.PROP_UNLOCK_FPS_THROTTLE + " " + SuExecutor.shellQuote(baseFps) + "\n"
-                        + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " " + SuExecutor.shellQuote(baseRelax) + "\n"
-                        + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SpeakerAudioHelper.PROFILE_CINEMA + "\n"
-                        + (isGameScene(prev) ? buildQdiscApplySnippet(baseQdisc) + buildUclampTierSnippet(THERMAL_TIER_PROTECT) : "")
-                        + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + SCENE_VIDEO + "\n";
-                SuExecutor.execRoot(cmd);
+                cmd.append("setprop ").append(NezhaProps.PROP_UNLOCK_FPS_THROTTLE).append(" 0\n")
+                        .append("setprop ").append(NezhaProps.PROP_RELAX_BG_KILL).append(" ").append(SuExecutor.shellQuote(baseRelax)).append("\n")
+                        .append("setprop ").append(NezhaProps.PROP_SPEAKER_PROFILE).append(" ").append(SuExecutor.shellQuote(baseSpk)).append("\n")
+                        .append(restoreHz)
+                        .append(buildQdiscApplySnippet("fq"))
+                        .append(buildUclampTierSnippet(THERMAL_TIER_SOCIAL));
+                if (SCENE_VIDEO.equals(prev) && isVideoRotateUnlockEnabled(ctx)) {
+                    cmd.append("settings put system accelerometer_rotation ").append(SuExecutor.shellQuote(baseRotate)).append("\n");
+                }
+                if (isGameScene(prev) && isGameBrightnessLockEnabled(ctx)) {
+                    cmd.append("settings put system screen_brightness_mode ").append(SuExecutor.shellQuote(baseBrightMode)).append("\n");
+                }
+                cmd.append("setprop ").append(PROP_RUNTIME_SCENE).append(" ").append(SCENE_SOCIAL).append("\n");
+            }
+            if (cmd.length() > 0) {
+                SuExecutor.execRoot(cmd.toString());
             }
         }
 
@@ -431,6 +566,9 @@ public final class SmartSceneConfig {
         if (!"fq".equals(qdisc) && !"fq_codel".equals(qdisc)) {
             qdisc = "cake";
         }
+        String minHz = PrivilegedHelper.getSetting(ctx, "system", "min_refresh_rate", "");
+        String rot = PrivilegedHelper.getSetting(ctx, "system", "accelerometer_rotation", "0");
+        String bMode = PrivilegedHelper.getSetting(ctx, "system", "screen_brightness_mode", "1");
         sp.edit()
                 .putBoolean(KEY_BASELINE_SAVED, true)
                 .putString(KEY_BASE_UCLAMP, PrivilegedHelper.getProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1"))
@@ -439,6 +577,9 @@ public final class SmartSceneConfig {
                 .putString(KEY_BASE_GNET, PrivilegedHelper.getProp(NezhaProps.PROP_GAMING_NET, "1"))
                 .putString(KEY_BASE_RELAX, PrivilegedHelper.getProp(NezhaProps.PROP_RELAX_BG_KILL, "1"))
                 .putString(KEY_BASE_QDISC, qdisc)
+                .putString(KEY_BASE_MIN_HZ, minHz)
+                .putString(KEY_BASE_ROTATE, "1".equals(rot) ? "1" : "0")
+                .putString(KEY_BASE_BRIGHT_MODE, "0".equals(bMode) ? "0" : "1")
                 .apply();
     }
 
@@ -453,20 +594,33 @@ public final class SmartSceneConfig {
         String gnet = sp.getString(KEY_BASE_GNET, "1");
         String relax = sp.getString(KEY_BASE_RELAX, "1");
         String qdisc = sp.getString(KEY_BASE_QDISC, "cake");
+        String minHz = sp.getString(KEY_BASE_MIN_HZ, "");
+        String rot = sp.getString(KEY_BASE_ROTATE, "0");
+        String bMode = sp.getString(KEY_BASE_BRIGHT_MODE, "1");
         if (!SpeakerAudioHelper.isValidProfile(spk)) {
             spk = SpeakerAudioHelper.PROFILE_STOCK;
         }
         if (!"fq".equals(qdisc) && !"fq_codel".equals(qdisc)) {
             qdisc = "cake";
         }
-        String cmd = "setprop " + NezhaProps.PROP_UCLAMP_SMOOTH + " " + SuExecutor.shellQuote(uclamp) + "\n"
-                + "setprop " + NezhaProps.PROP_UNLOCK_FPS_THROTTLE + " " + SuExecutor.shellQuote(fps) + "\n"
-                + "setprop " + NezhaProps.PROP_SPEAKER_PROFILE + " " + SuExecutor.shellQuote(spk) + "\n"
-                + "setprop " + NezhaProps.PROP_GAMING_NET + " " + SuExecutor.shellQuote(gnet) + "\n"
-                + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " " + SuExecutor.shellQuote(relax) + "\n"
-                + buildQdiscApplySnippet(qdisc)
-                + buildUclampTierSnippet("1".equals(uclamp) ? THERMAL_TIER_FULL : THERMAL_TIER_PROTECT);
-        SuExecutor.execRoot(cmd);
+        StringBuilder cmd = new StringBuilder();
+        cmd.append("setprop ").append(NezhaProps.PROP_UCLAMP_SMOOTH).append(" ").append(SuExecutor.shellQuote(uclamp)).append("\n")
+                .append("setprop ").append(NezhaProps.PROP_UNLOCK_FPS_THROTTLE).append(" ").append(SuExecutor.shellQuote(fps)).append("\n")
+                .append("setprop ").append(NezhaProps.PROP_SPEAKER_PROFILE).append(" ").append(SuExecutor.shellQuote(spk)).append("\n")
+                .append("setprop ").append(NezhaProps.PROP_GAMING_NET).append(" ").append(SuExecutor.shellQuote(gnet)).append("\n")
+                .append("setprop ").append(NezhaProps.PROP_RELAX_BG_KILL).append(" ").append(SuExecutor.shellQuote(relax)).append("\n");
+        if (isVideoRotateUnlockEnabled(ctx)) {
+            cmd.append("settings put system accelerometer_rotation ").append(SuExecutor.shellQuote(rot)).append("\n");
+        }
+        if (isGameBrightnessLockEnabled(ctx)) {
+            cmd.append("settings put system screen_brightness_mode ").append(SuExecutor.shellQuote(bMode)).append("\n");
+        }
+        if (!minHz.isEmpty() && !"null".equals(minHz)) {
+            cmd.append("settings put system min_refresh_rate ").append(SuExecutor.shellQuote(minHz)).append("\n");
+        }
+        cmd.append(buildQdiscApplySnippet(qdisc))
+                .append(buildUclampTierSnippet("1".equals(uclamp) ? THERMAL_TIER_FULL : THERMAL_TIER_PROTECT));
+        SuExecutor.execRoot(cmd.toString());
         sp.edit().putBoolean(KEY_BASELINE_SAVED, false).apply();
     }
 }

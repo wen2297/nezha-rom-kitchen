@@ -358,4 +358,129 @@ public final class UiTheme {
             }
         }
     }
+
+    public static LinearLayout makeNavRowCard(
+            Context ctx,
+            int iconRes,
+            int iconTint,
+            String title,
+            String subtitle,
+            View.OnClickListener onClick
+    ) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setBackground(roundedRect(ctx, COLOR_BG_CARD, 16, COLOR_BORDER));
+        int p = dp(ctx, 14);
+        row.setPadding(p, p, p, p);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        lp.bottomMargin = dp(ctx, 10);
+        row.setLayoutParams(lp);
+
+        android.widget.ImageView iv = new android.widget.ImageView(ctx);
+        iv.setImageResource(iconRes);
+        iv.setColorFilter(iconTint);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(dp(ctx, 22), dp(ctx, 22));
+        ilp.rightMargin = dp(ctx, 12);
+        iv.setLayoutParams(ilp);
+        row.addView(iv);
+
+        LinearLayout col = new LinearLayout(ctx);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        TextView t = new TextView(ctx);
+        t.setText(title);
+        t.setTextColor(COLOR_TEXT_PRIMARY);
+        t.setTextSize(14f);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        col.addView(t);
+        if (subtitle != null && !subtitle.isEmpty()) {
+            TextView s = new TextView(ctx);
+            s.setText(subtitle);
+            s.setTextColor(COLOR_TEXT_SECONDARY);
+            s.setTextSize(11.5f);
+            s.setPadding(0, dp(ctx, 2), 0, 0);
+            col.addView(s);
+        }
+        row.addView(col);
+
+        TextView chev = new TextView(ctx);
+        chev.setText("›");
+        chev.setTextColor(COLOR_TEXT_SECONDARY);
+        chev.setTextSize(20f);
+        chev.setPadding(dp(ctx, 6), 0, dp(ctx, 2), 0);
+        row.addView(chev);
+
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(onClick);
+        return row;
+    }
+
+    public static final class QuickToggleTile {
+        public final LinearLayout view;
+        private final Context mCtx;
+        private final android.widget.ImageView mIcon;
+        private final View mDot;
+        private final TextView mSub;
+        private final int mActiveColor;
+
+        public QuickToggleTile(Context ctx, int iconRes, String title, String offSub, int activeColor, View.OnClickListener onClick) {
+            mCtx = ctx;
+            mActiveColor = activeColor;
+            view = new LinearLayout(ctx);
+            view.setOrientation(LinearLayout.VERTICAL);
+            view.setBackground(roundedRect(ctx, COLOR_BG_CARD, 18, COLOR_BORDER));
+            int p = dp(ctx, 14);
+            view.setPadding(p, p, p, p);
+
+            LinearLayout top = new LinearLayout(ctx);
+            top.setOrientation(LinearLayout.HORIZONTAL);
+            top.setGravity(Gravity.CENTER_VERTICAL);
+            mIcon = new android.widget.ImageView(ctx);
+            mIcon.setImageResource(iconRes);
+            mIcon.setColorFilter(COLOR_TEXT_SECONDARY);
+            mIcon.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 22), dp(ctx, 22)));
+            top.addView(mIcon);
+
+            View spacer = new View(ctx);
+            spacer.setLayoutParams(new LinearLayout.LayoutParams(0, 1, 1f));
+            top.addView(spacer);
+
+            mDot = new View(ctx);
+            mDot.setBackground(roundedRect(ctx, COLOR_BORDER, 999, 0));
+            mDot.setLayoutParams(new LinearLayout.LayoutParams(dp(ctx, 8), dp(ctx, 8)));
+            top.addView(mDot);
+            view.addView(top);
+
+            TextView tvTitle = new TextView(ctx);
+            tvTitle.setText(title);
+            tvTitle.setTextColor(COLOR_TEXT_PRIMARY);
+            tvTitle.setTextSize(14f);
+            tvTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            tvTitle.setPadding(0, dp(ctx, 12), 0, dp(ctx, 2));
+            view.addView(tvTitle);
+
+            mSub = new TextView(ctx);
+            mSub.setText(offSub);
+            mSub.setTextColor(COLOR_TEXT_SECONDARY);
+            mSub.setTextSize(11.5f);
+            view.addView(mSub);
+
+            view.setClickable(true);
+            view.setFocusable(true);
+            view.setOnClickListener(onClick);
+        }
+
+        public void setActive(boolean active, String subtitle) {
+            int tint = active ? mActiveColor : COLOR_TEXT_SECONDARY;
+            view.setBackground(roundedRect(mCtx, active ? COLOR_BG_ELEVATED : COLOR_BG_CARD, 18, active ? mActiveColor : COLOR_BORDER));
+            mIcon.setColorFilter(tint);
+            mDot.setBackground(roundedRect(mCtx, active ? mActiveColor : Color.TRANSPARENT, 999, 0));
+            mSub.setText(subtitle);
+            mSub.setTextColor(active ? tint : COLOR_TEXT_SECONDARY);
+        }
+    }
 }

@@ -32,6 +32,7 @@ public class NezhaSceneService extends AccessibilityService {
     private volatile String mLastPkg = "";
     private volatile boolean mInGameScene = false;
     private volatile boolean mInCameraScene = false;
+    private volatile boolean mGameBypassApplied = false;
     private volatile String mSavedCamUclamp = "";
     private volatile String mSavedCamRelaxKill = "1";
     private volatile String mSavedCamPrevScene = SmartSceneConfig.SCENE_NORMAL;
@@ -73,13 +74,12 @@ public class NezhaSceneService extends AccessibilityService {
         mExecutor.execute(() -> {
             if (CAMERA_PKG.equals(pkg)) {
                 exitGameBatteryListener();
+                releaseGameBypassIfNeeded();
                 enterCameraScene();
                 return;
             }
             String scene = SmartSceneConfig.classifyPackage(getApplicationContext(), pkg);
             if (mInCameraScene) {
-                // If returning to normal, exitCameraScene restores the saved baseline directly;
-                // otherwise restore hardware/prop baseline and let applySceneTransition switch cleanly.
                 exitCameraScene();
             }
             if (SmartSceneConfig.SCENE_GAME.equals(scene)) {
@@ -91,8 +91,10 @@ public class NezhaSceneService extends AccessibilityService {
                         getApplicationContext(),
                         SmartSceneConfig.sceneForGameTier(targetTier)
                 );
+                maybeEngageGameBypass(sticky);
             } else {
                 exitGameBatteryListener();
+                releaseGameBypassIfNeeded();
                 SmartSceneConfig.applySceneTransition(getApplicationContext(), scene);
             }
         });
@@ -104,22 +106,32 @@ public class NezhaSceneService extends AccessibilityService {
         }
         mInCameraScene = true;
         int batteryPct = readBatteryPct();
-        SuExecutor.Result bk = SuExecutor.execRoot(
-                "cat " + com.nezha.control.KernelTuningHelper.UCLAMP_TOP_MIN + " 2>/dev/null || echo 0"
-        );
-        mSavedCamUclamp = (bk.ok && bk.stdout != null && !bk.stdout.trim().isEmpty())
-                ? bk.stdout.trim() : "0";
         mSavedCamRelaxKill = PrivilegedHelper.getProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
-        mSavedCamPrevScene = PrivilegedHelper.getProp(NezhaProps.PROP_ACTIVE_SCENE, SmartSceneConfig.SCENE_NORMAL);
+        mSavedCamPrevScene = SmartSceneConfig.getActiveScene();
 
         StringBuilder cmd = new StringBuilder();
+        cmd.append("echo \"PREV_UCLAMP=$(cat ").append(com.nezha.control.KernelTuningHelper.UCLAMP_TOP_MIN)
+                .append(" 2>/dev/null || echo 0)\"\n");
         if (batteryPct < 0 || batteryPct > 20) {
             cmd.append(com.nezha.control.KernelTuningHelper.writeUclampSnippet(
                     com.nezha.control.KernelTuningHelper.UCLAMP_TOP_MIN, "18"));
         }
         cmd.append("setprop ").append(NezhaProps.PROP_RELAX_BG_KILL).append(" 1\n");
-        cmd.append("setprop ").append(NezhaProps.PROP_ACTIVE_SCENE).append(" ").append(SmartSceneConfig.SCENE_CAMERA);
-        SuExecutor.execRoot(cmd.toString());
+        cmd.append("setprop ").append(SmartSceneConfig.PROP_RUNTIME_SCENE).append(" ").append(SmartSceneConfig.SCENE_CAMERA);
+        SuExecutor.Result r = SuExecutor.execRoot(cmd.toString());
+        String saved = "0";
+        if (r.ok && r.stdout != null) {
+            for (String ln : r.stdout.split("\\r?\\n")) {
+                if (ln.startsWith("PREV_UCLAMP=")) {
+                    String v = ln.substring(12).trim();
+                    if (v.matches("[0-9]{1,3}")) {
+                        saved = v;
+                    }
+                    break;
+                }
+            }
+        }
+        mSavedCamUclamp = saved;
         SmartSceneConfig.markActiveScene(getApplicationContext(), SmartSceneConfig.SCENE_CAMERA);
     }
 
@@ -135,9 +147,39 @@ public class NezhaSceneService extends AccessibilityService {
         String cmd = com.nezha.control.KernelTuningHelper.writeUclampSnippet(
                 com.nezha.control.KernelTuningHelper.UCLAMP_TOP_MIN, uclamp)
                 + "setprop " + NezhaProps.PROP_RELAX_BG_KILL + " " + relax + "\n"
-                + "setprop " + NezhaProps.PROP_ACTIVE_SCENE + " " + prevScene;
+                + "setprop " + SmartSceneConfig.PROP_RUNTIME_SCENE + " " + prevScene;
         SuExecutor.execRoot(cmd);
         SmartSceneConfig.markActiveScene(getApplicationContext(), prevScene);
+    }
+
+    private void maybeEngageGameBypass(Intent sticky) {
+        if (!SmartSceneConfig.isGameBypassLinkEnabled(getApplicationContext())) {
+            return;
+        }
+        Intent bat = (sticky != null)
+                ? sticky
+                : registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (bat == null || bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) == 0) {
+            return;
+        }
+        if (mGameBypassApplied) {
+            return;
+        }
+        if (com.nezha.control.BatteryChargeHelper.probeChargeNode()
+                != com.nezha.control.BatteryChargeHelper.ChargeNodeKind.NONE) {
+            com.nezha.control.BatteryChargeHelper.setBypassCharging(true);
+            com.nezha.control.BatteryWatchdogService.syncServiceState(getApplicationContext());
+            mGameBypassApplied = true;
+        }
+    }
+
+    private void releaseGameBypassIfNeeded() {
+        if (!mGameBypassApplied) {
+            return;
+        }
+        mGameBypassApplied = false;
+        com.nezha.control.BatteryChargeHelper.setBypassCharging(false);
+        com.nezha.control.BatteryWatchdogService.syncServiceState(getApplicationContext());
     }
 
     private int readBatteryPct() {
@@ -230,6 +272,7 @@ public class NezhaSceneService extends AccessibilityService {
     @Override
     public void onDestroy() {
         exitGameBatteryListener();
+        releaseGameBypassIfNeeded();
         if (mInCameraScene) {
             exitCameraScene();
         }

@@ -2096,8 +2096,8 @@ def test_build_tweaks_art_usap_props_and_no_slow_first_boot():
         "pm.dexopt.bg-dexopt": "speed-profile",
         "pm.dexopt.shared": "speed",
         "dalvik.vm.dex2oat-threads": "6",
-        "dalvik.vm.background-dex2oat-threads": "4",
-        "pm.dexopt.bg-dexopt.concurrency": "2",
+        "dalvik.vm.background-dex2oat-threads": "3",
+        "pm.dexopt.bg-dexopt.concurrency": "1",
         "dalvik.vm.usap_pool_enabled": "true",
         "dalvik.vm.usap_pool_size_max": "3",
         "dalvik.vm.usap_pool_size_min": "1",
@@ -4539,7 +4539,7 @@ def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
     assert "PrivateDnsTileService" in manifest_txt
     assert "TileBypassChargeService" in manifest_txt
     assert len(re.findall(r"<service\b", manifest_txt)) == 19
-    assert len(re.findall(r"<activity\b", manifest_txt)) == 10
+    assert len(re.findall(r"<activity\b", manifest_txt)) == 12
 
     # Verify 6 transparent-background pure-white 24dp vector tile icons exist and are bound
     expected_icons = {
@@ -4872,7 +4872,7 @@ def test_tw_deep_debloat_freezer_and_bootanimation(tmp_path: Path):
         "settings put global cached_apps_freezer enabled",
         "device_config put activity_manager use_compaction true",
         "device_config put activity_manager freeze_debounce_timeout 5000",
-        "device_config put activity_manager max_cached_processes 32",
+        'device_config put activity_manager max_cached_processes "${MAX_CACHED}"',
     ):
         assert cmd in hw_txt, f"nezha_hw_boot.sh missing {cmd}"
 
@@ -5341,10 +5341,10 @@ def test_ten_core_qs_tiles_manifest_pending_intent_and_props():
     expected_tiles = {
         "PhotosDualModeTileService": ("相簿雙模式", "true", "ic_tile_photos"),
         "FastAutoBrightnessTileService": ("快速自動亮度", "true", "ic_tile_brightness"),
-        "SmoothGamingTileService": ("絲滑遊戲調度", "true", "ic_tile_perf_overlay"),
+        "SmoothGamingTileService": ("絲滑遊戲調度", "true", "ic_tile_smooth_gaming"),
         "SpeakerProfileTileService": ("喇叭音效", "true", "ic_tile_speaker"),
-        "RefreshRateTileService": ("高刷新率解鎖", "true", "ic_tile_refresh"),
-        "SmartPowerTileService": ("後台溫和保活", "true", "ic_tile_shield"),
+        "RefreshRateTileService": ("高刷新率解鎖", "true", "ic_tile_refresh_lock"),
+        "SmartPowerTileService": ("後台溫和保活", "true", "ic_tile_smart_power"),
         "NetworkGamingTileService": ("4G 遊戲網路", "true", "ic_tile_network"),
         "SmartSceneTileService": ("智慧場景", "true", "ic_tile_scene"),
         "ArtOptTileService": ("ART 效能整理", "false", "ic_tile_art"),
@@ -5749,6 +5749,122 @@ def test_end_to_end_consistency_audit_invariants(tmp_path: Path):
         assert kept in rule_ids, f"HOOK_RULES missing preserved rule: {kept}"
     assert "framework.keybox_keystore" not in rule_ids
     assert "services.biometric_face_weak" not in rule_ids
+
+
+def test_batches_123_social_scene_smart_charge_clean_share_and_v3_ui(tmp_path: Path):
+    import re
+    import subprocess
+
+    # 1. Batch 1: TW_KEEPALIVE_PKGS excludes Instagram/Threads; bg-dexopt tuned cooler; hw_boot dual-stack & max_cached=48
+    tw_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "TwProfileHelper.java").read_text(encoding="utf-8")
+    assert '"com.instagram.android"' not in tw_txt
+    assert '"com.instagram.barcelona"' not in tw_txt
+    assert '"jp.naver.line.android"' in tw_txt
+
+    hw_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_hw_boot.sh").read_text(encoding="utf-8")
+    assert "ip -6 route get 2606:4700:4700::1111" in hw_txt
+    assert 'MAX_CACHED="48"' in hw_txt
+    assert "VFS_TARGET=" in hw_txt
+    assert 'elif [ "${NET_QDISC}" = "cake" ] && [ "${GAMING_NET}" = "1" ]; then' in hw_txt
+
+    tw_boot_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_tw_tweaks_boot.sh").read_text(encoding="utf-8")
+    assert "# Fast-path:" in tw_boot_txt
+
+    sc_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "scene" / "SmartSceneConfig.java").read_text(encoding="utf-8")
+    for tok in (
+        'SCENE_SOCIAL = "social"',
+        "DEFAULT_SOCIAL_PKGS",
+        "THERMAL_TIER_VIDEO = 3",
+        "THERMAL_TIER_SOCIAL = 4",
+        'PROP_RUNTIME_SCENE = "sys.nezha.active_scene"',
+        "sClassifyCache",
+        "com.cht.hamivideo",
+        "com.sparkslab.dcardreader",
+    ):
+        assert tok in sc_txt, f"SmartSceneConfig missing {tok}"
+
+    # 2. Batch 2: v3.0 UI, EclipseStatusRingView, TileManagerActivity, unique icons & nav icons
+    for res_name in (
+        "ic_tile_smooth_gaming.xml",
+        "ic_tile_refresh_lock.xml",
+        "ic_tile_smart_power.xml",
+        "ic_tile_tiles.xml",
+        "ic_tile_link_clean.xml",
+        "ic_nav_home.xml",
+        "ic_nav_tune.xml",
+        "ic_nav_apps.xml",
+        "ic_nav_system.xml",
+    ):
+        assert (REPO_ROOT / "app" / "res" / "drawable" / res_name).is_file(), f"Missing {res_name}"
+
+    assert (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "EclipseStatusRingView.java").is_file()
+    assert (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "TileManagerActivity.java").is_file()
+    assert (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "QuickModeHelper.java").is_file()
+
+    # 3. Batch 3: JVM verification for SmartChargeScheduleHelper & CleanShareActivity URL stripper
+    sch_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "SmartChargeScheduleHelper.java").read_text(encoding="utf-8")
+    m_alarm = re.search(
+        r"public static int computeEffectiveAlarmLimit\(.*?\n    \}",
+        sch_txt,
+        re.DOTALL,
+    )
+    assert m_alarm is not None
+
+    cs_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "CleanShareActivity.java").read_text(encoding="utf-8")
+    m_strip = re.search(
+        r"public static String cleanTextUrls\(.*?\n    \}",
+        cs_txt,
+        re.DOTALL,
+    )
+    m_param = re.search(
+        r"public static String stripTrackingParams\(.*?\n    \}",
+        cs_txt,
+        re.DOTALL,
+    )
+    assert m_strip is not None and m_param is not None
+
+    harness = tmp_path / "TestBatch3.java"
+    harness.write_text(
+        """
+import java.net.URI;
+import java.util.*;
+import java.util.regex.*;
+
+public class TestBatch3 {
+    static final int OVERNIGHT_CAP_PCT = 80;
+    static final long TOP_UP_WINDOW_MS = 60L * 60L * 1000L;
+    static final Pattern URL_PATTERN = Pattern.compile("https?://[^\\\\s<>\\\"'）)】」』]+");
+    static final Set<String> TRACKING_EXACT_KEYS = new HashSet<>(Arrays.asList(
+            "fbclid", "gclid", "igsh", "igshid", "si", "ref", "spm", "s", "t"
+    ));
+
+""" + m_alarm.group(0) + "\n" + m_strip.group(0) + "\n" + m_param.group(0) + """
+
+    public static void main(String[] args) {
+        long now = 1_000_000_000L;
+        if (computeEffectiveAlarmLimit(false, now, now + 5 * 3600_000L) != 0) throw new AssertionError("disabled");
+        if (computeEffectiveAlarmLimit(true, now, now + 5 * 3600_000L) != 80) throw new AssertionError("overnight 80");
+        if (computeEffectiveAlarmLimit(true, now, now + 30 * 60_000L) != 0) throw new AssertionError("top-up 100");
+        if (computeEffectiveAlarmLimit(true, now, -1L) != 0) throw new AssertionError("no alarm");
+
+        String cleaned1 = cleanTextUrls("看看這個 https://www.instagram.com/p/abc/?igsh=xyz&utm_source=ig_web_copy_link 讚");
+        if (!cleaned1.equals("看看這個 https://www.instagram.com/p/abc/ 讚")) throw new AssertionError("ig: " + cleaned1);
+        String cleaned2 = cleanTextUrls("https://youtu.be/dQw4w9WgXcQ?si=secret&t=42&v=keep");
+        if (!cleaned2.equals("https://youtu.be/dQw4w9WgXcQ?v=keep")) throw new AssertionError("yt: " + cleaned2);
+        String cleaned3 = cleanTextUrls("https://example.com/a?fbclid=123#sec");
+        if (!cleaned3.equals("https://example.com/a#sec")) throw new AssertionError("frag: " + cleaned3);
+        System.out.println("BATCH3_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    cls_dir = tmp_path / "cls"
+    cls_dir.mkdir()
+    subprocess.check_call(["javac", "-d", str(cls_dir), str(harness)])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestBatch3"], text=True)
+    assert "BATCH3_OK" in out
+
 
 
 

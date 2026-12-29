@@ -31,9 +31,7 @@ public final class TwProfileHelper {
             "com.thsrc.texpress",
             "tw.gov.tra.twtraffic",
             "tw.gov.tra.twrailway",
-            "com.cht.mycht",
-            "com.instagram.android",
-            "com.instagram.barcelona"
+            "com.cht.mycht"
     ));
 
     public static final List<String> TW_FINANCE_PKGS = Collections.unmodifiableList(Arrays.asList(

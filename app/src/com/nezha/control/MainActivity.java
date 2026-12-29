@@ -47,11 +47,51 @@ import java.util.concurrent.Executors;
  */
 public class MainActivity extends Activity {
 
-    private static final String[] TAB_LABELS = { "✦ 總覽", "⚡ 顯示硬體", "❖ 應用偽裝", "⚙ 系統救援" };
+    private static final String[] TAB_LABELS = { "首頁", "調度", "應用", "系統" };
+    private static final int[] TAB_ICONS = {
+            R.drawable.ic_nav_home,
+            R.drawable.ic_nav_tune,
+            R.drawable.ic_nav_apps,
+            R.drawable.ic_nav_system
+    };
     private static final String[] CHARGE_LIMIT_LABELS = { "關閉", "80%", "85%", "90%" };
     private static final int[] CHARGE_LIMIT_VALUES = { 0, 80, 85, 90 };
     private static final String[] QDISC_LABELS = { "CAKE（4G 防爆 Ping）", "FQ（吞吐優先）" };
     private static final String[] QDISC_VALUES = { "cake", "fq" };
+
+    // Single Source of Truth shared with TileManagerActivity
+    public static final Class<?>[] QS_TILE_CLASSES = {
+            com.nezha.control.tiles.PhotosDualModeTileService.class,
+            com.nezha.control.tiles.FastAutoBrightnessTileService.class,
+            com.nezha.control.tiles.SmoothGamingTileService.class,
+            com.nezha.control.tiles.SpeakerProfileTileService.class,
+            com.nezha.control.tiles.RefreshRateTileService.class,
+            com.nezha.control.tiles.SmartPowerTileService.class,
+            com.nezha.control.tiles.NetworkGamingTileService.class,
+            com.nezha.control.tiles.ArtOptTileService.class,
+            com.nezha.control.tiles.SmartSceneTileService.class,
+            RefreshModeTileService.class,
+            PrivateDnsTileService.class,
+            ScreenshotBypassTileService.class,
+            TileScreenshotService.class,
+            TileBypassChargeService.class,
+            TilePerfOverlayService.class,
+            com.nezha.control.tiles.CaffeineTileService.class
+    };
+    public static final String[] QS_TILE_LABELS = {
+            "相簿雙模式", "快速自動亮度", "絲滑遊戲調度", "喇叭音效", "高刷新率解鎖",
+            "後台溫和保活", "4G 遊戲網路", "ART 效能整理", "智慧場景", "LTPO / 120Hz",
+            "私人 DNS", "臨時截圖", "截圖解除", "旁路供電", "效能疊層",
+            "咖啡因常亮"
+    };
+    public static final int[] QS_TILE_ICONS = {
+            R.drawable.ic_tile_photos, R.drawable.ic_tile_brightness, R.drawable.ic_tile_smooth_gaming,
+            R.drawable.ic_tile_speaker, R.drawable.ic_tile_refresh_lock, R.drawable.ic_tile_smart_power,
+            R.drawable.ic_tile_network, R.drawable.ic_tile_art, R.drawable.ic_tile_scene,
+            R.drawable.ic_tile_refresh, R.drawable.ic_tile_private_dns, R.drawable.ic_tile_screenshot_bypass,
+            R.drawable.ic_tile_screenshot, R.drawable.ic_tile_bypass_charge, R.drawable.ic_tile_perf_overlay,
+            R.drawable.ic_tile_caffeine
+    };
 
     private static final String PROP_SKIP_COUNTDOWN = NezhaProps.PROP_SKIP_COUNTDOWN;
     private static final String PROP_RO_CTRL_VERSION_CODE = NezhaProps.PROP_RO_CTRL_VERSION_CODE;
@@ -63,7 +103,9 @@ public class MainActivity extends Activity {
     private boolean mSyncingUi = false;
     private boolean mRootGranted = false;
 
-    private final Button[] mTabButtons = new Button[4];
+    private final LinearLayout[] mTabButtons = new LinearLayout[4];
+    private final android.widget.ImageView[] mTabIcons = new android.widget.ImageView[4];
+    private final TextView[] mTabLabelTvs = new TextView[4];
     private final ScrollView[] mTabPages = new ScrollView[4];
 
     // Header & banners
@@ -73,23 +115,30 @@ public class MainActivity extends Activity {
     private LinearLayout mPkgCacheBanner;
     private TextView mPkgCacheMsgTv;
 
-    // Tab 1: Overview (Dashboard, TW Profile, Battery, Smoothness & Scene)
-    private TextView mStatPowerValTv;
-    private TextView mStatPowerSubTv;
-    private TextView mStatSysValTv;
-    private TextView mStatSysSubTv;
+    // Tab 1: Home (Hero Eclipse Ring + 2x2 Quick Toggles + TW Profile + Navigation Rows)
+    private EclipseStatusRingView mHeroRing;
+    private TextView mHeroMetricsTv;
+    private UiTheme.QuickToggleTile mQtSmartScene;
+    private UiTheme.QuickToggleTile mQtAospSmooth;
+    private UiTheme.QuickToggleTile mQtBypass;
+    private UiTheme.QuickToggleTile mQtGamingNet;
+
+    // Tab 2: Tuning (Scene, Smart Charge, Smoothness, Display, Hardware, Audio & Anim)
     private Switch mSwBypassCharge;
     private UiTheme.SegmentedGroup mSegChargeLimit;
+    private Switch mSwAlarmCharge;
+    private Switch mSwTempAlert;
     private Switch mSwUclampSmooth;
     private Switch mSwUnlockFpsThrottle;
     private Switch mSwRelaxBgKill;
     private Switch mSwSceneAuto;
     private Switch mSwSmartScene;
     private Switch mSwSmartSceneThermal;
+    private Switch mSwVideoRotate;
+    private Switch mSwGameBrightLock;
+    private Switch mSwGameBypassLink;
     private TextView mSmartSceneStatusTv;
     private Switch mSwJoyose;
-
-    // Tab 2: Display, Hardware & Biometrics
     private UiTheme.SegmentedGroup mSegHz;
     private TextView mDispStatusTv;
     private Switch mSwForceHighBlur;
@@ -349,7 +398,7 @@ public class MainActivity extends Activity {
     private LinearLayout buildBottomTabBar() {
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setBackgroundColor(UiTheme.COLOR_BG_CARD);
+        outer.setBackgroundColor(UiTheme.COLOR_BG_SUNKEN);
 
         View topLine = new View(this);
         topLine.setBackgroundColor(UiTheme.COLOR_BORDER);
@@ -360,34 +409,35 @@ public class MainActivity extends Activity {
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_SUNKEN, 14, UiTheme.COLOR_BORDER));
-        int pad = UiTheme.dp(this, 4);
-        bar.setPadding(pad, pad, pad, pad);
-        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        int m = UiTheme.dp(this, 8);
-        barLp.setMargins(m, UiTheme.dp(this, 8), m, UiTheme.dp(this, 10));
-        bar.setLayoutParams(barLp);
+        bar.setPadding(UiTheme.dp(this, 8), UiTheme.dp(this, 8), UiTheme.dp(this, 8), UiTheme.dp(this, 10));
 
         for (int i = 0; i < 4; i++) {
             final int idx = i;
-            Button btn = new Button(this);
-            btn.setAllCaps(false);
-            btn.setText(TAB_LABELS[i]);
-            btn.setSingleLine(true);
-            btn.setTextSize(11f);
-            btn.setTypeface(Typeface.DEFAULT_BOLD);
-            btn.setPadding(UiTheme.dp(this, 2), UiTheme.dp(this, 6), UiTheme.dp(this, 2), UiTheme.dp(this, 6));
-            btn.setMinHeight(UiTheme.dp(this, 38));
-            btn.setMinimumHeight(UiTheme.dp(this, 38));
-            btn.setStateListAnimator(null);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiTheme.dp(this, 3);
-            btn.setLayoutParams(lp);
-            btn.setOnClickListener(v -> selectTab(idx));
-            mTabButtons[i] = btn;
-            bar.addView(btn);
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setGravity(Gravity.CENTER);
+            item.setPadding(UiTheme.dp(this, 4), UiTheme.dp(this, 6), UiTheme.dp(this, 4), UiTheme.dp(this, 6));
+            item.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            android.widget.ImageView iv = new android.widget.ImageView(this);
+            iv.setImageResource(TAB_ICONS[i]);
+            iv.setLayoutParams(new LinearLayout.LayoutParams(UiTheme.dp(this, 22), UiTheme.dp(this, 22)));
+            item.addView(iv);
+
+            TextView tv = new TextView(this);
+            tv.setText(TAB_LABELS[i]);
+            tv.setTextSize(11f);
+            tv.setTypeface(Typeface.DEFAULT_BOLD);
+            tv.setPadding(0, UiTheme.dp(this, 3), 0, 0);
+            item.addView(tv);
+
+            item.setClickable(true);
+            item.setFocusable(true);
+            item.setOnClickListener(v -> selectTab(idx));
+            mTabButtons[i] = item;
+            mTabIcons[i] = iv;
+            mTabLabelTvs[i] = tv;
+            bar.addView(item);
         }
         outer.addView(bar);
         return outer;
@@ -397,10 +447,12 @@ public class MainActivity extends Activity {
         for (int i = 0; i < 4; i++) {
             boolean active = (i == index);
             mTabPages[i].setVisibility(active ? View.VISIBLE : View.GONE);
+            int tint = active ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_TEXT_SECONDARY;
+            mTabIcons[i].setColorFilter(tint);
+            mTabLabelTvs[i].setTextColor(tint);
             mTabButtons[i].setBackground(UiTheme.roundedRect(
-                    this, active ? UiTheme.COLOR_ACCENT : Color.TRANSPARENT, 10, 0
+                    this, active ? UiTheme.COLOR_BG_ELEVATED : Color.TRANSPARENT, 12, 0
             ));
-            mTabButtons[i].setTextColor(active ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
         }
     }
 
@@ -411,85 +463,93 @@ public class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // TAB 1: ✦ 總覽 (Live Dashboard + TW Profile + Battery + Smoothness & Scene)
+    // TAB 1: 首頁 (Clean Hero Eclipse Ring + 2x2 Quick Toggles + TW Profile + Rows)
     // =========================================================================
     private LinearLayout buildTab1Overview() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
 
-        // 1. 2-Column Live Status Dashboard Strip
-        LinearLayout dashRow = new LinearLayout(this);
-        dashRow.setOrientation(LinearLayout.HORIZONTAL);
-        LinearLayout.LayoutParams dashLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        // 1. Hero Eclipse Status Ring
+        LinearLayout heroWrap = new LinearLayout(this);
+        heroWrap.setOrientation(LinearLayout.VERTICAL);
+        heroWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        heroWrap.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 16));
+        mHeroRing = new EclipseStatusRingView(this);
+        heroWrap.addView(mHeroRing);
+
+        mHeroMetricsTv = new TextView(this);
+        mHeroMetricsTv.setText("--°C  |  LTPO  |  --%");
+        mHeroMetricsTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        mHeroMetricsTv.setTextSize(13f);
+        mHeroMetricsTv.setGravity(Gravity.CENTER);
+        mHeroMetricsTv.setPadding(0, UiTheme.dp(this, 6), 0, 0);
+        heroWrap.addView(mHeroMetricsTv);
+        page.addView(heroWrap);
+
+        // 2. Airy 2x2 Quick Toggle Grid
+        mQtSmartScene = new UiTheme.QuickToggleTile(
+                this, R.drawable.ic_tile_scene, "智慧場景", "已關閉", UiTheme.COLOR_ACCENT,
+                v -> {
+                    if (!requireRootOrWarn()) return;
+                    final boolean next = !com.nezha.control.scene.SmartSceneConfig.isEngineEnabled();
+                    mExecutor.execute(() -> {
+                        com.nezha.control.scene.SmartSceneConfig.setEngineEnabled(getApplicationContext(), next);
+                        mMainHandler.post(this::refreshAllStatesAsync);
+                    });
+                }
         );
-        dashLp.bottomMargin = UiTheme.dp(this, 12);
-        dashRow.setLayoutParams(dashLp);
+        mQtAospSmooth = new UiTheme.QuickToggleTile(
+                this, R.drawable.ic_tile_refresh_lock, "類原生順滑", "原廠模糊", UiTheme.COLOR_CYAN,
+                v -> {
+                    if (!requireRootOrWarn()) return;
+                    final boolean next = !KernelTuningHelper.isAospSmoothEnabled();
+                    mExecutor.execute(() -> {
+                        OpResult r = KernelTuningHelper.setAospSmoothMode(next);
+                        mMainHandler.post(() -> {
+                            if (!isUiAlive()) return;
+                            Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                            refreshAllStatesAsync();
+                        });
+                    });
+                }
+        );
+        LinearLayout qRow1 = makeTwoColRow(mQtSmartScene.view, mQtAospSmooth.view);
+        ((LinearLayout.LayoutParams) qRow1.getLayoutParams()).topMargin = 0;
+        ((LinearLayout.LayoutParams) qRow1.getLayoutParams()).bottomMargin = UiTheme.dp(this, 2);
+        page.addView(qRow1);
 
-        LinearLayout leftTile = new LinearLayout(this);
-        leftTile.setOrientation(LinearLayout.VERTICAL);
-        leftTile.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_CARD, 16, UiTheme.COLOR_BORDER));
-        int tp = UiTheme.dp(this, 13);
-        leftTile.setPadding(tp, tp, tp, tp);
-        leftTile.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView lTitle = new TextView(this);
-        lTitle.setText("⚡ 電池與供電狀態");
-        lTitle.setTextColor(UiTheme.COLOR_CYAN);
-        lTitle.setTextSize(11.5f);
-        lTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        leftTile.addView(lTitle);
-        mStatPowerValTv = new TextView(this);
-        mStatPowerValTv.setText("--% · --°C");
-        mStatPowerValTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
-        mStatPowerValTv.setTextSize(16f);
-        mStatPowerValTv.setTypeface(Typeface.DEFAULT_BOLD);
-        mStatPowerValTv.setPadding(0, UiTheme.dp(this, 4), 0, UiTheme.dp(this, 2));
-        leftTile.addView(mStatPowerValTv);
-        mStatPowerSubTv = new TextView(this);
-        mStatPowerSubTv.setText("旁路關閉 · 無上限");
-        mStatPowerSubTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        mStatPowerSubTv.setTextSize(11f);
-        leftTile.addView(mStatPowerSubTv);
+        mQtBypass = new UiTheme.QuickToggleTile(
+                this, R.drawable.ic_tile_bypass_charge, "旁路供電", "正常充電", UiTheme.COLOR_AMBER,
+                v -> {
+                    if (!requireRootOrWarn()) return;
+                    final boolean next = !"1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_BYPASS_CHARGE, "0"));
+                    mExecutor.execute(() -> {
+                        BatteryChargeHelper.setBypassCharging(next);
+                        BatteryWatchdogService.syncServiceState(this);
+                        mMainHandler.post(this::refreshAllStatesAsync);
+                    });
+                }
+        );
+        mQtGamingNet = new UiTheme.QuickToggleTile(
+                this, R.drawable.ic_tile_network, "4G 遊戲網路", "省電佇列", UiTheme.COLOR_GREEN,
+                v -> {
+                    if (!requireRootOrWarn()) return;
+                    final boolean next = !PrivilegedHelper.getPropBool(NezhaProps.PROP_GAMING_NET, true);
+                    mExecutor.execute(() -> {
+                        PrivilegedHelper.setProp(NezhaProps.PROP_GAMING_NET, next ? "1" : "0");
+                        PrivilegedHelper.setProp(NezhaProps.PROP_NET_QDISC, next ? "cake" : "fq");
+                        SuExecutor.execRoot(com.nezha.control.scene.SmartSceneConfig.buildQdiscApplySnippet(next ? "cake" : "fq"));
+                        mMainHandler.post(this::refreshAllStatesAsync);
+                    });
+                }
+        );
+        LinearLayout qRow2 = makeTwoColRow(mQtBypass.view, mQtGamingNet.view);
+        ((LinearLayout.LayoutParams) qRow2.getLayoutParams()).bottomMargin = UiTheme.dp(this, 14);
+        page.addView(qRow2);
 
-        LinearLayout rightTile = new LinearLayout(this);
-        rightTile.setOrientation(LinearLayout.VERTICAL);
-        rightTile.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_CARD, 16, UiTheme.COLOR_BORDER));
-        rightTile.setPadding(tp, tp, tp, tp);
-        LinearLayout.LayoutParams rTileLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        rTileLp.leftMargin = UiTheme.dp(this, 10);
-        rightTile.setLayoutParams(rTileLp);
-        TextView rTitle = new TextView(this);
-        rTitle.setText("✦ 螢幕與核心狀態");
-        rTitle.setTextColor(UiTheme.COLOR_ACCENT);
-        rTitle.setTextSize(11.5f);
-        rTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        rightTile.addView(rTitle);
-        mStatSysValTv = new TextView(this);
-        mStatSysValTv.setText("LTPO 自適應");
-        mStatSysValTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
-        mStatSysValTv.setTextSize(16f);
-        mStatSysValTv.setTypeface(Typeface.DEFAULT_BOLD);
-        mStatSysValTv.setPadding(0, UiTheme.dp(this, 4), 0, UiTheme.dp(this, 2));
-        rightTile.addView(mStatSysValTv);
-        mStatSysSubTv = new TextView(this);
-        mStatSysSubTv.setText("開機腳本檢查中...");
-        mStatSysSubTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        mStatSysSubTv.setTextSize(11f);
-        rightTile.addView(mStatSysSubTv);
-
-        dashRow.addView(leftTile);
-        dashRow.addView(rightTile);
-        page.addView(dashRow);
-
-        // 2. Taiwan Profile Card
+        // 3. Compact Taiwan One-Tap Profile Card
         LinearLayout twCard = UiTheme.makeCard(this);
-        twCard.addView(UiTheme.makeSectionHeader(this, "台灣版一鍵優化（TW Profile）"));
-        TextView twSub = new TextView(this);
-        twSub.setText("自動掃描已安裝之台灣常用 App；嚴守零 Doze 白名單以維持極致待機續航。");
-        twSub.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        twSub.setTextSize(12f);
-        twCard.addView(twSub);
-
+        twCard.addView(UiTheme.makeSectionHeader(this, "台灣常用最佳化（TW Profile）"));
         Button btnTwKeep = UiTheme.makePillButton(this, "通訊／外送保活", UiTheme.COLOR_ACCENT, Color.WHITE);
         btnTwKeep.setOnClickListener(v -> {
             if (!requireRootOrWarn()) return;
@@ -503,81 +563,35 @@ public class MainActivity extends Activity {
         twCard.addView(makeTwoColRow(btnTwKeep, btnTwBank));
         page.addView(twCard);
 
-        // 3. Battery & Power Controls
-        LinearLayout battCard = UiTheme.makeCard(this);
-        battCard.addView(UiTheme.makeSectionHeader(this, "電池與供電控制"));
-        mSwBypassCharge = UiTheme.makeSwitchRow(this, battCard, "旁路供電保護", "插電遊玩直供系統，減少電池發熱與循環老化", false);
-        mSwBypassCharge.setOnCheckedChangeListener((b, checked) -> {
-            if (mSyncingUi || !requireRootOrWarn()) return;
-            mExecutor.execute(() -> {
-                BatteryChargeHelper.setBypassCharging(checked);
-                BatteryWatchdogService.syncServiceState(this);
-                mMainHandler.post(this::refreshAllStatesAsync);
-            });
-        });
+        // 4. Clean Navigation Rows (no cramped 16-tile wall on Tab 1!)
+        page.addView(UiTheme.makeNavRowCard(
+                this,
+                R.drawable.ic_tile_tiles,
+                UiTheme.COLOR_CYAN,
+                "控制中心快捷磁磚",
+                "管理與一鍵釘選全部 16 顆系統快捷磚",
+                v -> startActivity(new Intent(this, TileManagerActivity.class))
+        ));
+        page.addView(UiTheme.makeNavRowCard(
+                this,
+                R.drawable.ic_tile_bypass_charge,
+                UiTheme.COLOR_GREEN,
+                "詳細耗電診斷",
+                "電池健康、耗電率 (%/hr)、深睡率與喚醒元兇",
+                v -> startActivity(new Intent(this, BatteryStatsActivity.class))
+        ));
 
-        TextView limLabel = new TextView(this);
-        limLabel.setText("充電上限（2% 遲滯回差自動復充）");
-        limLabel.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        limLabel.setTextSize(11.5f);
-        limLabel.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
-        battCard.addView(limLabel);
+        return page;
+    }
 
-        mSegChargeLimit = new UiTheme.SegmentedGroup(this, CHARGE_LIMIT_LABELS, UiTheme.COLOR_ACCENT, idx -> {
-            if (!requireRootOrWarn()) return;
-            final int val = CHARGE_LIMIT_VALUES[idx];
-            mSegChargeLimit.selectIndex(idx);
-            mExecutor.execute(() -> {
-                BatteryChargeHelper.setChargeLimit(val);
-                BatteryWatchdogService.syncServiceState(this);
-                mMainHandler.post(this::refreshAllStatesAsync);
-            });
-        });
-        battCard.addView(mSegChargeLimit.container);
-        page.addView(battCard);
+    // =========================================================================
+    // TAB 2: 調度 (Smart Scene, Smart Charge, Smoothness, Display, Ring, Touch, Audio)
+    // =========================================================================
+    private LinearLayout buildTab2DisplayHardware() {
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
 
-        // 4. Native Smoothness & Background Retention Card
-        LinearLayout smoothCard = UiTheme.makeCard(this);
-        smoothCard.addView(UiTheme.makeSectionHeader(this, "類原生流暢度與背景優化"));
-
-        mSwUclampSmooth = addAsyncPropSwitch(
-                smoothCard,
-                "uclamp 前台低延遲排程",
-                "top-app 低延遲排程；變更後需重開機或同步開機腳本生效",
-                NezhaProps.PROP_UCLAMP_SMOOTH,
-                true,
-                "已更新 uclamp 排程開關（重開機或同步開機腳本生效）"
-        );
-        mSwUnlockFpsThrottle = addAsyncPropSwitch(
-                smoothCard,
-                "解除非遊戲 60Hz 靜默降幀（保留 1Hz LTPO）",
-                "攔截靜默 60/90Hz 壓制，保留 LTPO 1Hz 與高溫保護；需重開機生效",
-                NezhaProps.PROP_UNLOCK_FPS_THROTTLE,
-                true,
-                "已更新解除靜默降幀開關（重開機後生效）"
-        );
-        mSwRelaxBgKill = addAsyncPropSwitch(
-                smoothCard,
-                "放寬 MIUI 殺後台（交還 cgroup v2 Freezer）",
-                "停用 SmartPower 閒置殺行程，不動手動清後台與 LMKD；需重開機生效",
-                NezhaProps.PROP_RELAX_BG_KILL,
-                true,
-                "已更新放寬殺後台開關（重開機後生效）"
-        );
-        smoothCard.addView(UiTheme.makeDivider(this));
-        mSwSceneAuto = UiTheme.makeSwitchRow(
-                this, smoothCard,
-                "遊戲／相機自動場景檔位",
-                "離開自動還原 LTPO 1Hz 與 standard（事件驅動零輪詢）",
-                false
-        );
-        mSwSceneAuto.setOnCheckedChangeListener((b, checked) -> {
-            if (mSyncingUi || !requireRootOrWarn()) return;
-            mExecutor.execute(() -> SceneRulesHelper.setSceneAutoEnabled(checked));
-        });
-        page.addView(smoothCard);
-
-        // 4b. Event-driven Smart Scene Engine + Reversible Joyose Toggle
+        // 1. Event-driven 5-Scene Smart Engine + Reversible Joyose + Batch 3 Hooks
         LinearLayout smartCard = UiTheme.makeCard(this);
         smartCard.addView(UiTheme.makeSectionHeader(this, "🤖 智慧場景自動切換"));
 
@@ -591,7 +605,7 @@ public class MainActivity extends Activity {
         mSwSmartScene = UiTheme.makeSwitchRow(
                 this, smartCard,
                 "啟用智慧場景引擎 (NezhaSceneService)",
-                "偵測前景 App 切換遊戲／影音／日常，退出自動還原基準設定",
+                "偵測遊戲／影音／滑社群／相機／日常，退出自動還原基準設定",
                 false
         );
         mSwSmartScene.setOnCheckedChangeListener((b, checked) -> {
@@ -634,6 +648,39 @@ public class MainActivity extends Activity {
             });
         });
 
+        mSwVideoRotate = UiTheme.makeSwitchRow(
+                this, smartCard,
+                "影音自動解鎖螢幕旋轉",
+                "進入 YouTube / Netflix / 動畫瘋等 App 自動開啟旋轉，離開還原",
+                true
+        );
+        mSwVideoRotate.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi) return;
+            com.nezha.control.scene.SmartSceneConfig.setVideoRotateUnlockEnabled(this, checked);
+        });
+
+        mSwGameBrightLock = UiTheme.makeSwitchRow(
+                this, smartCard,
+                "遊戲鎖定自動亮度",
+                "避免橫屏遊玩遮擋光感造成螢幕忽暗，離開自動恢復",
+                true
+        );
+        mSwGameBrightLock.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi) return;
+            com.nezha.control.scene.SmartSceneConfig.setGameBrightnessLockEnabled(this, checked);
+        });
+
+        mSwGameBypassLink = UiTheme.makeSwitchRow(
+                this, smartCard,
+                "遊戲插電自動旁路供電",
+                "進入遊戲且偵測已插電時自動直供系統，離開或拔線秒還原",
+                false
+        );
+        mSwGameBypassLink.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi) return;
+            com.nezha.control.scene.SmartSceneConfig.setGameBypassLinkEnabled(this, checked);
+        });
+
         Button btnGameList = UiTheme.makePillButton(this, "遊戲自訂名單", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         btnGameList.setOnClickListener(v -> showCustomSceneListDialog(
                 "遊戲自訂名單",
@@ -646,8 +693,14 @@ public class MainActivity extends Activity {
         ));
         smartCard.addView(makeTwoColRow(btnGameList, btnVideoList));
 
-        smartCard.addView(UiTheme.makeDivider(this));
+        Button btnSocialList = makeFullBtn("滑社群自訂名單（IG / Threads / Dcard / FB）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        btnSocialList.setOnClickListener(v -> showCustomSceneListDialog(
+                "滑社群自訂名單",
+                com.nezha.control.scene.SmartSceneConfig.KEY_CUSTOM_SOCIAL
+        ));
+        smartCard.addView(btnSocialList);
 
+        smartCard.addView(UiTheme.makeDivider(this));
         mSwJoyose = UiTheme.makeSwitchRow(
                 this, smartCard,
                 "Joyose 雲控狀態",
@@ -666,98 +719,103 @@ public class MainActivity extends Activity {
         });
         page.addView(smartCard);
 
-        // 4c. On-Demand Detailed Battery Diagnostics Entry Card
-        LinearLayout battDiagCard = UiTheme.makeCard(this);
-        battDiagCard.addView(UiTheme.makeSectionHeader(this, "🔋 詳細耗電診斷"));
-        TextView battDiagDesc = new TextView(this);
-        battDiagDesc.setText("隨開隨讀原生電池健康、續航耗電率 (%/hr)、Deep Sleep、耗電 App 排行與背景喚醒元兇（零背景取樣）。");
-        battDiagDesc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        battDiagDesc.setTextSize(12f);
-        battDiagCard.addView(battDiagDesc);
-        Button openBattStatsBtn = makeFullBtn("開啟詳細耗電診斷頁 →", UiTheme.COLOR_ACCENT, Color.WHITE);
-        openBattStatsBtn.setOnClickListener(v -> startActivity(new Intent(this, BatteryStatsActivity.class)));
-        battDiagCard.addView(openBattStatsBtn);
-        page.addView(battDiagCard);
+        // 2. Battery & Smart Charging Schedule Card
+        LinearLayout battCard = UiTheme.makeCard(this);
+        battCard.addView(UiTheme.makeSectionHeader(this, "電池與智慧充電排程"));
+        mSwBypassCharge = UiTheme.makeSwitchRow(this, battCard, "旁路供電保護", "插電遊玩直供系統，減少電池發熱與循環老化", false);
+        mSwBypassCharge.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                BatteryChargeHelper.setBypassCharging(checked);
+                BatteryWatchdogService.syncServiceState(this);
+                mMainHandler.post(this::refreshAllStatesAsync);
+            });
+        });
 
-        // 5. Quick Settings Tiles One-Tap Pinning Card (all 16 TileServices: 10 core + 6 built-in)
-        LinearLayout tilesCard = UiTheme.makeCard(this);
-        tilesCard.addView(UiTheme.makeSectionHeader(this, "🧩 控制中心快捷磁磚（一鍵釘選）"));
-        TextView tilesDesc = new TextView(this);
-        tilesDesc.setText("點擊任一項目即可透過系統原生對話框釘選至下拉控制中心（零常駐背景耗電）。");
-        tilesDesc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
-        tilesDesc.setTextSize(11.5f);
-        tilesDesc.setPadding(0, 0, 0, UiTheme.dp(this, 4));
-        tilesCard.addView(tilesDesc);
+        TextView limLabel = new TextView(this);
+        limLabel.setText("充電上限（2% 遲滯回差自動復充）");
+        limLabel.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        limLabel.setTextSize(11.5f);
+        limLabel.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
+        battCard.addView(limLabel);
 
-        final Class<?>[] tileClasses = {
-                com.nezha.control.tiles.PhotosDualModeTileService.class,
-                com.nezha.control.tiles.FastAutoBrightnessTileService.class,
-                com.nezha.control.tiles.SmoothGamingTileService.class,
-                com.nezha.control.tiles.SpeakerProfileTileService.class,
-                com.nezha.control.tiles.RefreshRateTileService.class,
-                com.nezha.control.tiles.SmartPowerTileService.class,
-                com.nezha.control.tiles.NetworkGamingTileService.class,
-                com.nezha.control.tiles.ArtOptTileService.class,
-                com.nezha.control.tiles.SmartSceneTileService.class,
-                RefreshModeTileService.class,
-                PrivateDnsTileService.class,
-                ScreenshotBypassTileService.class,
-                TileScreenshotService.class,
-                TileBypassChargeService.class,
-                TilePerfOverlayService.class,
-                com.nezha.control.tiles.CaffeineTileService.class
-        };
-        final String[] tileLabels = {
-                "相簿雙模式", "快速自動亮度", "絲滑遊戲調度", "喇叭音效", "高刷新率解鎖",
-                "後台溫和保活", "4G 遊戲網路", "ART 效能整理", "智慧場景", "LTPO / 120Hz",
-                "私人 DNS", "臨時截圖", "截圖解除", "旁路供電", "效能疊層",
-                "咖啡因常亮"
-        };
-        final int[] tileIcons = {
-                R.drawable.ic_tile_photos, R.drawable.ic_tile_brightness, R.drawable.ic_tile_perf_overlay,
-                R.drawable.ic_tile_speaker, R.drawable.ic_tile_refresh, R.drawable.ic_tile_shield,
-                R.drawable.ic_tile_network, R.drawable.ic_tile_art, R.drawable.ic_tile_scene,
-                R.drawable.ic_tile_refresh, R.drawable.ic_tile_private_dns, R.drawable.ic_tile_screenshot_bypass,
-                R.drawable.ic_tile_screenshot, R.drawable.ic_tile_bypass_charge, R.drawable.ic_tile_perf_overlay,
-                R.drawable.ic_tile_caffeine
-        };
-        for (int i = 0; i < tileClasses.length; i += 2) {
-            final int i1 = i;
-            if (i + 1 < tileClasses.length) {
-                Button left = UiTheme.makePillButton(this, "+ " + tileLabels[i1], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
-                left.setTextSize(11.5f);
-                left.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
-                        this, tileClasses[i1], tileLabels[i1], tileIcons[i1]
-                ));
-                final int i2 = i + 1;
-                Button right = UiTheme.makePillButton(this, "+ " + tileLabels[i2], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
-                right.setTextSize(11.5f);
-                right.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
-                        this, tileClasses[i2], tileLabels[i2], tileIcons[i2]
-                ));
-                tilesCard.addView(makeTwoColRow(left, right));
-            } else {
-                Button single = makeFullBtn("+ " + tileLabels[i1], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_CYAN);
-                single.setTextSize(12f);
-                single.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
-                        this, tileClasses[i1], tileLabels[i1], tileIcons[i1]
-                ));
-                tilesCard.addView(single);
-            }
-        }
-        page.addView(tilesCard);
+        mSegChargeLimit = new UiTheme.SegmentedGroup(this, CHARGE_LIMIT_LABELS, UiTheme.COLOR_ACCENT, idx -> {
+            if (!requireRootOrWarn()) return;
+            final int val = CHARGE_LIMIT_VALUES[idx];
+            mSegChargeLimit.selectIndex(idx);
+            mExecutor.execute(() -> {
+                BatteryChargeHelper.setChargeLimit(val);
+                BatteryWatchdogService.syncServiceState(this);
+                mMainHandler.post(this::refreshAllStatesAsync);
+            });
+        });
+        battCard.addView(mSegChargeLimit.container);
 
-        return page;
-    }
+        battCard.addView(UiTheme.makeDivider(this));
+        mSwAlarmCharge = UiTheme.makeSwitchRow(
+                this, battCard,
+                "鬧鐘前滿電智慧排程（80% → 100%）",
+                "夜間充至 80% 待機護電，系統鬧鐘前 60 分鐘自動補滿至 100%",
+                false
+        );
+        mSwAlarmCharge.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi) return;
+            SmartChargeScheduleHelper.setAlarmScheduleEnabled(this, checked);
+            refreshAllStatesAsync();
+        });
+        mSwTempAlert = UiTheme.makeSwitchRow(
+                this, battCard,
+                "充電高溫提醒（≥42°C）",
+                "插電充電溫度達 42°C 單次通知提醒，降回 39.5°C 自動解除",
+                true
+        );
+        mSwTempAlert.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi) return;
+            SmartChargeScheduleHelper.setTempAlertEnabled(this, checked);
+        });
+        page.addView(battCard);
 
-    // =========================================================================
-    // TAB 2: ⚡ 顯示硬體 (Refresh/Blur, Panel, Focus Ring, Touch, Face, Anim)
-    // =========================================================================
-    private LinearLayout buildTab2DisplayHardware() {
-        LinearLayout page = new LinearLayout(this);
-        page.setOrientation(LinearLayout.VERTICAL);
+        // 3. Smoothness & Background Scheduling Card
+        LinearLayout smoothCard = UiTheme.makeCard(this);
+        smoothCard.addView(UiTheme.makeSectionHeader(this, "類原生流暢度與背景優化"));
+        mSwUclampSmooth = addAsyncPropSwitch(
+                smoothCard,
+                "uclamp 前台低延遲排程",
+                "top-app 低延遲排程；變更後需重開機或同步開機腳本生效",
+                NezhaProps.PROP_UCLAMP_SMOOTH,
+                true,
+                "已更新 uclamp 排程開關（重開機或同步開機腳本生效）"
+        );
+        mSwUnlockFpsThrottle = addAsyncPropSwitch(
+                smoothCard,
+                "解除非遊戲 60Hz 靜默降幀（保留 1Hz LTPO）",
+                "攔截靜默 60/90Hz 壓制，保留 LTPO 1Hz 與高溫保護；需重開機生效",
+                NezhaProps.PROP_UNLOCK_FPS_THROTTLE,
+                true,
+                "已更新解除靜默降幀開關（重開機後生效）"
+        );
+        mSwRelaxBgKill = addAsyncPropSwitch(
+                smoothCard,
+                "放寬 MIUI 殺後台（交還 cgroup v2 Freezer）",
+                "停用 SmartPower 閒置殺行程，不動手動清後台與 LMKD；需重開機生效",
+                NezhaProps.PROP_RELAX_BG_KILL,
+                true,
+                "已更新放寬殺後台開關（重開機後生效）"
+        );
+        smoothCard.addView(UiTheme.makeDivider(this));
+        mSwSceneAuto = UiTheme.makeSwitchRow(
+                this, smoothCard,
+                "遊戲／相機自動場景檔位（Framework Hook）",
+                "離開自動還原 LTPO 1Hz 與 standard（事件驅動零輪詢）",
+                false
+        );
+        mSwSceneAuto.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> SceneRulesHelper.setSceneAutoEnabled(checked));
+        });
+        page.addView(smoothCard);
 
-        // 1. Refresh Rate & High-Tier Blur
+        // 4. Refresh Rate & High-Tier Blur
         LinearLayout dispCard = UiTheme.makeCard(this);
         dispCard.addView(UiTheme.makeSectionHeader(this, "螢幕更新率與即時模糊"));
         mSegHz = new UiTheme.SegmentedGroup(
@@ -773,7 +831,6 @@ public class MainActivity extends Activity {
                         DisplayRefreshHelper.DisplayRefreshStatus st = DisplayRefreshHelper.inspectStatus(this);
                         mMainHandler.post(() -> {
                             if (!isUiAlive()) return;
-                            mStatSysValTv.setText(st.lock120Hz ? "鎖定 120Hz" : "LTPO 自適應");
                             mDispStatusTv.setText("目前 min=" + st.minRefreshRate + "Hz / peak=" + st.peakRefreshRate
                                     + "Hz / dynamic_fps=" + st.dynamicFps + "\n" + DisplayRefreshHelper.LOW_BRIGHTNESS_NOTICE);
                         });
@@ -1230,15 +1287,39 @@ public class MainActivity extends Activity {
         dnsCard.addView(saveDnsBtn);
         page.addView(dnsCard);
 
+        page.addView(UiTheme.makeNavRowCard(
+                this,
+                R.drawable.ic_tile_link_clean,
+                UiTheme.COLOR_CYAN,
+                "連結去追蹤工具",
+                "分享前自動剝離 IG / Threads / YT / 蝦皮追蹤參數",
+                v -> startActivity(new Intent(this, CleanShareActivity.class))
+        ));
+
         return page;
     }
 
     // =========================================================================
-    // TAB 4: ⚙ 系統救援 (Net/qdisc/IO/ZRAM, ART, KSU, Backup, Hidden, Rescue, Safe)
+    // TAB 4: 系統 (Quick Modes, Net/qdisc/IO/ZRAM, ART, KSU, Backup, Rescue, Safe)
     // =========================================================================
     private LinearLayout buildTab4SystemRescue() {
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
+
+        // 0. One-Tap Scenario Presets (Samsung Modes & Routines-inspired)
+        LinearLayout modeCard = UiTheme.makeCard(this);
+        modeCard.addView(UiTheme.makeSectionHeader(this, "一鍵情境模式"));
+        Button btnHome = UiTheme.makePillButton(this, "在家 Wi-Fi", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
+        btnHome.setOnClickListener(v -> applyQuickMode(QuickModeHelper.MODE_HOME_WIFI));
+        Button btn4g = UiTheme.makePillButton(this, "外出中華 4G", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_CYAN);
+        btn4g.setOnClickListener(v -> applyQuickMode(QuickModeHelper.MODE_MOBILE_4G));
+        modeCard.addView(makeTwoColRow(btnHome, btn4g));
+        Button btnGame = UiTheme.makePillButton(this, "遊戲電競", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_AMBER);
+        btnGame.setOnClickListener(v -> applyQuickMode(QuickModeHelper.MODE_GAMING));
+        Button btnSleep = UiTheme.makePillButton(this, "睡眠護電", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_GREEN);
+        btnSleep.setOnClickListener(v -> applyQuickMode(QuickModeHelper.MODE_SLEEP));
+        modeCard.addView(makeTwoColRow(btnGame, btnSleep));
+        page.addView(modeCard);
 
         // 1. Network / qdisc / Taiwan CHT CGNAT / ADIOS / ZRAM Tuning Card
         LinearLayout tuneCard = UiTheme.makeCard(this);
@@ -1794,6 +1875,12 @@ public class MainActivity extends Activity {
             final boolean relaxBgKill = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_RELAX_BG_KILL, "1"));
             final boolean smartSceneOn = com.nezha.control.scene.SmartSceneConfig.isEngineEnabled();
             final boolean smartSceneThermalOn = com.nezha.control.scene.SmartSceneConfig.isThermalGuardEnabled();
+            final boolean videoRotateOn = com.nezha.control.scene.SmartSceneConfig.isVideoRotateUnlockEnabled(this);
+            final boolean gameBrightLockOn = com.nezha.control.scene.SmartSceneConfig.isGameBrightnessLockEnabled(this);
+            final boolean gameBypassLinkOn = com.nezha.control.scene.SmartSceneConfig.isGameBypassLinkEnabled(this);
+            final boolean alarmChargeOn = SmartChargeScheduleHelper.isAlarmScheduleEnabled(this);
+            final boolean tempAlertOn = SmartChargeScheduleHelper.isTempAlertEnabled(this);
+            final boolean gamingNetOn = PrivilegedHelper.getPropBool(NezhaProps.PROP_GAMING_NET, true);
             final String activeScene = com.nezha.control.scene.SmartSceneConfig.getActiveScene();
             final boolean lock120 = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_LOCK_120HZ, "0"));
             final String touchRate = TouchControlHelper.getSavedRateMode();
@@ -1872,9 +1959,14 @@ public class MainActivity extends Activity {
                     + "Hz / dynamic_fps=" + (dynFpsRaw.isEmpty() ? "-" : dynFpsRaw);
             final String powerHeadline = (battLevel >= 0 ? (battLevel + "%") : "--%")
                     + " · " + String.format(Locale.US, "%.1f°C", battTemp);
-            final String powerSub = (bypass ? "旁路直供 ON" : "正常供電")
-                    + " · " + (chargeLim > 0 ? ("上限 " + chargeLim + "%") : "無上限");
+            final float heroSweep = battLevel >= 0 ? Math.max(0.2f, battLevel / 100.0f) : 0.72f;
+            final String heroMetrics = String.format(Locale.US, "%.1f°C", battTemp)
+                    + "  |  " + (lock120 ? "120Hz" : (aospSmooth ? "60–120Hz" : "1–120Hz"))
+                    + "  |  " + (battLevel >= 0 ? (battLevel + "%") : "--%");
             final String sceneDesc = com.nezha.control.scene.SmartSceneConfig.describeScene(smartSceneOn, activeScene);
+            final String sceneSub = smartSceneOn
+                    ? (bypass ? "旁路直供中" : ("腳本 " + bootSyncSummary))
+                    : (rootOk ? "點下方卡片啟用" : "等待 Root 授權");
             final String sceneStatusLine = "目前運作檔位：" + sceneDesc
                     + " · 電池 " + powerHeadline
                     + "（僅遊戲時監聽溫度，待機 0 輪詢）";
@@ -1915,10 +2007,18 @@ public class MainActivity extends Activity {
                 mSafeModePillTv.setBackground(UiTheme.roundedRect(this, safeMode ? UiTheme.COLOR_RED : UiTheme.COLOR_BG_ELEVATED, 999, safeMode ? 0 : UiTheme.COLOR_BORDER));
                 mSafeModePillTv.setTextColor(safeMode ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
 
-                mStatPowerValTv.setText(powerHeadline);
-                mStatPowerSubTv.setText(powerSub);
-                mStatSysValTv.setText(lock120 ? "鎖定 120Hz" : "LTPO 自適應");
-                mStatSysSubTv.setText("開機腳本：" + bootSyncSummary);
+                mHeroRing.setStatus(
+                        safeMode ? "安全熔斷" : (smartSceneOn ? sceneDesc : "日常省電"),
+                        safeMode ? "已旁路 Hook" : sceneSub,
+                        safeMode ? UiTheme.COLOR_RED : accentForScene(smartSceneOn ? activeScene : "normal"),
+                        heroSweep
+                );
+                mHeroMetricsTv.setText(heroMetrics);
+                mQtSmartScene.setActive(smartSceneOn, smartSceneOn ? sceneDesc : "已關閉");
+                mQtAospSmooth.setActive(aospSmooth, aospSmooth ? "極致順滑中" : "原廠模糊");
+                mQtBypass.setActive(bypass, bypass ? "直供系統中" : (chargeLim > 0 ? ("上限 " + chargeLim + "%") : (alarmChargeOn ? "鬧鐘護電中" : "正常充電")));
+                mQtGamingNet.setActive(gamingNetOn && "cake".equals(netQdisc), (gamingNetOn && "cake".equals(netQdisc)) ? "CAKE 加速中" : ("佇列 " + netQdisc));
+
                 mBootScriptStatusTv.setText("ROM 內建 5 支開機腳本狀態：" + bootSyncSummary + "（三清刷機免接電腦自動部署）");
                 mSmartSceneStatusTv.setText(sceneStatusLine);
 
@@ -1930,11 +2030,16 @@ public class MainActivity extends Activity {
                 mSyncingUi = true;
                 mSwBypassCharge.setChecked(bypass);
                 mSegChargeLimit.selectIndex(indexOfInt(CHARGE_LIMIT_VALUES, chargeLim, 0));
+                mSwAlarmCharge.setChecked(alarmChargeOn);
+                mSwTempAlert.setChecked(tempAlertOn);
                 mSwUclampSmooth.setChecked(uclampSmooth);
                 mSwUnlockFpsThrottle.setChecked(unlockFpsThrottle);
                 mSwRelaxBgKill.setChecked(relaxBgKill);
                 mSwSmartScene.setChecked(smartSceneOn);
                 mSwSmartSceneThermal.setChecked(smartSceneThermalOn);
+                mSwVideoRotate.setChecked(videoRotateOn);
+                mSwGameBrightLock.setChecked(gameBrightLockOn);
+                mSwGameBypassLink.setChecked(gameBypassLinkOn);
                 mSwJoyose.setChecked(joyoseOn);
                 mSwSceneAuto.setChecked(sceneAuto);
 
@@ -1975,6 +2080,28 @@ public class MainActivity extends Activity {
                 mDiagTv.setText(diag);
             });
         });
+    }
+
+    private void applyQuickMode(String mode) {
+        if (!requireRootOrWarn()) return;
+        mExecutor.execute(() -> {
+            OpResult r = QuickModeHelper.applyMode(getApplicationContext(), mode);
+            mMainHandler.post(() -> {
+                if (!isUiAlive()) return;
+                Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                refreshAllStatesAsync();
+            });
+        });
+    }
+
+    private static int accentForScene(String scene) {
+        if ("game".equals(scene)) return UiTheme.COLOR_AMBER;
+        if ("game_cool".equals(scene) || "game_protect".equals(scene) || "camera".equals(scene)) {
+            return UiTheme.COLOR_GREEN;
+        }
+        if ("video".equals(scene)) return UiTheme.COLOR_CYAN;
+        if ("social".equals(scene)) return Color.parseColor("#A78BFA");
+        return UiTheme.COLOR_ACCENT;
     }
 
     /**

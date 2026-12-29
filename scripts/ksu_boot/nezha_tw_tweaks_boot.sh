@@ -7,8 +7,14 @@
 # Zero background polling.
 # ==============================================================================
 
+# Fast-path: exit immediately if NTP is already configured (e.g. by nezha_hw_boot.sh)
+CUR_NTP="$(settings get global ntp_server 2>/dev/null | tr -d '\r\n')"
+if [ -n "$CUR_NTP" ] && [ "$CUR_NTP" != "null" ]; then
+    exit 0
+fi
+
 i=0
-while [ "$i" -lt 30 ]; do
+while [ "$i" -lt 15 ]; do
     [ "$(getprop sys.boot_completed)" = "1" ] && break
     sleep 1
     i=$((i + 1))

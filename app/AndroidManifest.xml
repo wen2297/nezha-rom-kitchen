@@ -80,6 +80,22 @@
             android:exported="false"
             android:label="詳細耗電診斷" />
 
+        <activity
+            android:name=".TileManagerActivity"
+            android:exported="false"
+            android:label="控制中心快捷磁磚" />
+
+        <activity
+            android:name=".CleanShareActivity"
+            android:exported="true"
+            android:label="去除追蹤碼並分享">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+        </activity>
+
         <receiver
             android:name=".BatteryWatchdogReceiver"
             android:exported="true">
@@ -219,7 +235,7 @@
         <service
             android:name=".tiles.SmoothGamingTileService"
             android:exported="true"
-            android:icon="@drawable/ic_tile_perf_overlay"
+            android:icon="@drawable/ic_tile_smooth_gaming"
             android:label="絲滑遊戲調度"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -253,7 +269,7 @@
         <service
             android:name=".tiles.RefreshRateTileService"
             android:exported="true"
-            android:icon="@drawable/ic_tile_refresh"
+            android:icon="@drawable/ic_tile_refresh_lock"
             android:label="高刷新率解鎖"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
@@ -270,7 +286,7 @@
         <service
             android:name=".tiles.SmartPowerTileService"
             android:exported="true"
-            android:icon="@drawable/ic_tile_shield"
+            android:icon="@drawable/ic_tile_smart_power"
             android:label="後台溫和保活"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>

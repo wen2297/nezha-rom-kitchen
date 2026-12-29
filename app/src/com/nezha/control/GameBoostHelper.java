@@ -450,7 +450,16 @@ public final class GameBoostHelper {
         }
     }
 
+    private static volatile List<SelectableApp> sCachedApps = null;
+    private static volatile long sCachedAppsAtMs = 0L;
+    private static final long APPS_CACHE_TTL_MS = 60_000L;
+
     public static List<SelectableApp> listLaunchableApps(Context ctx) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        List<SelectableApp> cached = sCachedApps;
+        if (cached != null && (now - sCachedAppsAtMs) < APPS_CACHE_TTL_MS) {
+            return new ArrayList<>(cached);
+        }
         List<SelectableApp> list = new ArrayList<>();
         try {
             PackageManager pm = ctx.getPackageManager();
@@ -467,8 +476,10 @@ public final class GameBoostHelper {
                 if (a.systemApp != b.systemApp) return a.systemApp ? 1 : -1;
                 return a.label.compareToIgnoreCase(b.label);
             });
+            sCachedApps = list;
+            sCachedAppsAtMs = now;
         } catch (Throwable ignored) {
         }
-        return list;
+        return new ArrayList<>(list);
     }
 }

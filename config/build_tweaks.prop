@@ -59,8 +59,8 @@ ro.kernel.android.checkjni=0
 pm.dexopt.bg-dexopt=speed-profile
 pm.dexopt.shared=speed
 dalvik.vm.dex2oat-threads=6
-dalvik.vm.background-dex2oat-threads=4
-pm.dexopt.bg-dexopt.concurrency=2
+dalvik.vm.background-dex2oat-threads=3
+pm.dexopt.bg-dexopt.concurrency=1
 
 # --- USAP 預建立行程池（加速 App 冷啟動跟手感；可由 --skip-art-tweaks 跳過）---
 dalvik.vm.usap_pool_enabled=true

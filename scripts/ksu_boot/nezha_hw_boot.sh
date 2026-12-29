@@ -97,35 +97,42 @@ if [ -w /proc/sys/net/ipv4/tcp_congestion_control ]; then
     printf '%s\n' "${CC_TARGET}" > /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null || true
 fi
 
-# Apply tc qdisc ONLY on the active default-route interface (protect VoLTE/VoWiFi IMS rmnet_data*)
+# Apply tc qdisc ONLY on active default-route interface(s) (IPv4/CLAT + IPv6; protect non-default IMS rmnet_data*)
 QDISC_APPLIED="${NET_QDISC}"
-DEFAULT_IFACE="$(ip route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); exit}}')"
-if [ -n "${DEFAULT_IFACE}" ] && command -v tc >/dev/null 2>&1; then
-    if [ "${GAMING_NET}" = "0" ] || [ "${NET_QDISC}" = "fq_codel" ]; then
-        if tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
-            QDISC_APPLIED="fq_codel"
+DEFAULT_IFACES="$(
+    {
+        ip route get 1.1.1.1 2>/dev/null
+        ip -6 route get 2606:4700:4700::1111 2>/dev/null
+    } | awk '{for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1); break}}' | sort -u
+)"
+if [ -n "${DEFAULT_IFACES}" ] && command -v tc >/dev/null 2>&1; then
+    for DEFAULT_IFACE in ${DEFAULT_IFACES}; do
+        if [ "${NET_QDISC}" = "fq_codel" ]; then
+            if tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
+                QDISC_APPLIED="fq_codel"
+            else
+                QDISC_APPLIED="${QDISC_TARGET}"
+            fi
+        elif [ "${NET_QDISC}" = "cake" ] && [ "${GAMING_NET}" = "1" ]; then
+            if tc qdisc replace dev "${DEFAULT_IFACE}" root cake besteffort nat 2>/dev/null; then
+                QDISC_APPLIED="cake"
+            elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq 2>/dev/null; then
+                QDISC_APPLIED="fq"
+            elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
+                QDISC_APPLIED="fq_codel"
+            else
+                QDISC_APPLIED="${QDISC_TARGET}"
+            fi
         else
-            QDISC_APPLIED="${QDISC_TARGET}"
+            if tc qdisc replace dev "${DEFAULT_IFACE}" root fq 2>/dev/null; then
+                QDISC_APPLIED="fq"
+            elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
+                QDISC_APPLIED="fq_codel"
+            else
+                QDISC_APPLIED="${QDISC_TARGET}"
+            fi
         fi
-    elif [ "${NET_QDISC}" = "cake" ]; then
-        if tc qdisc replace dev "${DEFAULT_IFACE}" root cake besteffort nat 2>/dev/null; then
-            QDISC_APPLIED="cake"
-        elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq 2>/dev/null; then
-            QDISC_APPLIED="fq"
-        elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
-            QDISC_APPLIED="fq_codel"
-        else
-            QDISC_APPLIED="${QDISC_TARGET}"
-        fi
-    else
-        if tc qdisc replace dev "${DEFAULT_IFACE}" root fq 2>/dev/null; then
-            QDISC_APPLIED="fq"
-        elif tc qdisc replace dev "${DEFAULT_IFACE}" root fq_codel 2>/dev/null; then
-            QDISC_APPLIED="fq_codel"
-        else
-            QDISC_APPLIED="${QDISC_TARGET}"
-        fi
-    fi
+    done
 fi
 
 if [ -w /proc/sys/net/core/default_qdisc ]; then
@@ -234,7 +241,12 @@ fi
 settings put global cached_apps_freezer enabled >/dev/null 2>&1 || true
 device_config put activity_manager use_compaction true >/dev/null 2>&1 || true
 device_config put activity_manager freeze_debounce_timeout 5000 >/dev/null 2>&1 || true
-device_config put activity_manager max_cached_processes 32 >/dev/null 2>&1 || true
+MAX_CACHED="$(getprop persist.sys.nezha.max_cached_procs 2>/dev/null || true)"
+case "${MAX_CACHED}" in
+    32|48|64) ;;
+    *) MAX_CACHED="48" ;;
+esac
+device_config put activity_manager max_cached_processes "${MAX_CACHED}" >/dev/null 2>&1 || true
 
 # 10. One-shot idempotent cleanup of deprecated QS tile entries (runs after sys.boot_completed=1)
 CUR_TILES="$(settings get secure sysui_qs_tiles 2>/dev/null || true)"
@@ -348,12 +360,17 @@ if [ "${NEZHA_DRY_RUN:-0}" != "1" ] && [ -n "${UI_CUR_VER}" ] && [ "${UI_CUR_VER
     ) </dev/null >/dev/null 2>&1 &
 fi
 
-# 13. One-shot vm.vfs_cache_pressure tuning (backs up stock value once)
+# 13. One-shot vm.vfs_cache_pressure tuning (respects FastLaunchActivity setting; default 60)
 VFS_BK="${BACKUP_DIR}/vfs_cache_pressure"
 if [ ! -f "${VFS_BK}" ] && [ -r /proc/sys/vm/vfs_cache_pressure ]; then
     cat /proc/sys/vm/vfs_cache_pressure > "${VFS_BK}" 2>/dev/null || true
 fi
-sysctl -w vm.vfs_cache_pressure=60 >/dev/null 2>&1 || true
+VFS_TARGET="$(getprop persist.sys.nezha.vfs_cache_pressure 2>/dev/null || true)"
+case "${VFS_TARGET}" in
+    60|100) ;;
+    *) VFS_TARGET="60" ;;
+esac
+sysctl -w "vm.vfs_cache_pressure=${VFS_TARGET}" >/dev/null 2>&1 || true
 
 # 14. Read-only ROM speaker audio profile boot status log (never touches mixer_paths/ACDB)
 SPK_PROFILE="$(getprop persist.sys.nezha.speaker_profile 2>/dev/null || true)"
