@@ -147,6 +147,10 @@ public class MainActivity extends Activity {
     private Switch mSwForceHighBlur;
     private Switch mSwFastAutoBrightness;
     private Switch mSwAospSmooth;
+    private Switch mSwAospSmoothLtpo;
+    private Switch mSwAospTouchFeel;
+    private Switch mSwAospDirectLaunch;
+    private Switch mSwAospMemIo;
     private Switch mSwCameraLab;
     private UiTheme.SegmentedGroup mSegSpeakerProfile;
     private Switch mSwHbm;
@@ -880,6 +884,44 @@ public class MainActivity extends Activity {
                 true,
                 "已更新放寬殺後台開關（重開機後生效）"
         );
+        mSwAospTouchFeel = addAsyncPropSwitch(
+                smoothCard,
+                "類原生觸控與滑動物理曲線（Framework）",
+                "ViewConfiguration 降低起滑門檻 (-18%)、輕量化慣性阻尼與 320ms 長按（0% 額外耗電，重開 App 生效）",
+                NezhaProps.PROP_AOSP_TOUCH_FEEL,
+                true,
+                "已更新類原生觸控與滑動曲線（新啟動 App 立即生效）"
+        );
+        mSwAospDirectLaunch = addAsyncPropSwitch(
+                smoothCard,
+                "去 HyperOS 啟動遙測直通加速（miui-services）",
+                "旁路每次開 App 的 AppBehavior／WakePath 同步記錄，縮短冷熱啟動延遲並省電",
+                NezhaProps.PROP_AOSP_DIRECT_LAUNCH,
+                true,
+                "已更新 HyperOS 啟動遙測直通開關（免重開機即時生效）"
+        );
+        mSwAospMemIo = UiTheme.makeSwitchRow(
+                this,
+                smoothCard,
+                "大記憶體低交換與平滑寫回（swappiness=35 + 預測返回）",
+                "減少 12–16GB RAM 無謂 ZRAM 壓縮耗電與 UFS 髒頁卡頓，同時開啟 Android 16/17 預測返回手勢",
+                true
+        );
+        mSwAospMemIo.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                OpResult r = KernelTuningHelper.setAospMemIoMode(checked);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    if (!r.ok) {
+                        mSyncingUi = true;
+                        mSwAospMemIo.setChecked(!checked);
+                        mSyncingUi = false;
+                    }
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
         smoothCard.addView(UiTheme.makeDivider(this));
         mSwSceneAuto = UiTheme.makeSwitchRow(
                 this, smoothCard,
@@ -945,7 +987,7 @@ public class MainActivity extends Activity {
                 this,
                 dispCard,
                 "類原生極致順滑模式 (AOSP Feel)",
-                "關閉視窗即時模糊 + 強化前台/合成器 uclamp (18/5) + 鎖定 60–120Hz 防 LTPO 頓挫，免重開機即時生效",
+                "關閉視窗即時模糊降 GPU 延遲 + SurfaceFlinger 專屬保護 + 預設保留 LTPO 1Hz 省電，免重開機即時生效",
                 false
         );
         mSwAospSmooth.setOnCheckedChangeListener((b, checked) -> {
@@ -960,6 +1002,30 @@ public class MainActivity extends Activity {
                         mSyncingUi = false;
                     }
                     Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                    refreshAllStatesAsync();
+                });
+            });
+        });
+        mSwAospSmoothLtpo = UiTheme.makeSwitchRow(
+                this,
+                dispCard,
+                "類原生模式保留 LTPO 1Hz 省電（推薦）",
+                "開啟時靜止畫面照常降回 1–10Hz 且 top-app 保底 12；關閉則改為 60–120Hz 鎖定與保底 18",
+                true
+        );
+        mSwAospSmoothLtpo.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                OpResult r = KernelTuningHelper.setAospSmoothLtpoEnabled(checked);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    if (!r.ok) {
+                        mSyncingUi = true;
+                        mSwAospSmoothLtpo.setChecked(!checked);
+                        mSyncingUi = false;
+                    }
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                    refreshAllStatesAsync();
                 });
             });
         });
@@ -1982,6 +2048,10 @@ public class MainActivity extends Activity {
             final boolean blur = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FORCE_HIGH_BLUR, "0"));
             final boolean fastAb = "1".equals(PrivilegedHelper.getProp(NezhaProps.PROP_FAST_AUTO_BRIGHTNESS, "0"));
             final boolean aospSmooth = KernelTuningHelper.isAospSmoothEnabled();
+            final boolean aospSmoothLtpo = KernelTuningHelper.isAospSmoothLtpoEnabled();
+            final boolean aospTouchFeel = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1"));
+            final boolean aospDirectLaunch = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1"));
+            final boolean aospMemIo = KernelTuningHelper.isAospMemIoEnabled();
             final String speakerProfile = SpeakerAudioHelper.getSavedProfile();
             final String romVer = PrivilegedHelper.getProp("ro.nezha.rom.version", "2.8.0");
             final String romCtrlCode = PrivilegedHelper.getProp(PROP_RO_CTRL_VERSION_CODE, "");
@@ -2039,7 +2109,7 @@ public class MainActivity extends Activity {
                     + " · " + String.format(Locale.US, "%.1f°C", battTemp);
             final float heroSweep = battLevel >= 0 ? Math.max(0.2f, battLevel / 100.0f) : 0.72f;
             final String heroMetrics = String.format(Locale.US, "%.1f°C", battTemp)
-                    + "  |  " + (lock120 ? "120Hz" : (aospSmooth ? "60–120Hz" : "1–120Hz"))
+                    + "  |  " + (lock120 ? "120Hz" : ((aospSmooth && !aospSmoothLtpo) ? "60–120Hz" : "1–120Hz"))
                     + "  |  " + (battLevel >= 0 ? (battLevel + "%") : "--%");
             final String sceneDesc = com.nezha.control.scene.SmartSceneConfig.describeScene(smartSceneOn, activeScene);
             final String sceneSub = smartSceneOn
@@ -2058,6 +2128,10 @@ public class MainActivity extends Activity {
                     + " | relax_kill=" + (relaxBgKill ? "1" : "0")
                     + " | fast_ab=" + (fastAb ? "1" : "0")
                     + " | aosp_smooth=" + (aospSmooth ? "1" : "0")
+                    + " (ltpo=" + (aospSmoothLtpo ? "1" : "0") + ")"
+                    + " | touch_feel=" + (aospTouchFeel ? "1" : "0")
+                    + " | direct_launch=" + (aospDirectLaunch ? "1" : "0")
+                    + " | mem_io=" + (aospMemIo ? "1" : "0")
                     + " | speaker=" + speakerProfile
                     + "\nsmart_scene=" + (smartSceneOn ? "1" : "0")
                     + " | scene_thermal=" + (smartSceneThermalOn ? "1" : "0")
@@ -2093,7 +2167,7 @@ public class MainActivity extends Activity {
                 );
                 mHeroMetricsTv.setText(heroMetrics);
                 mQtSmartScene.setActive(smartSceneOn, smartSceneOn ? sceneDesc : "已關閉");
-                mQtAospSmooth.setActive(aospSmooth, aospSmooth ? "極致順滑中" : "原廠模糊");
+                mQtAospSmooth.setActive(aospSmooth, aospSmooth ? (aospSmoothLtpo ? "LTPO 順滑中" : "60–120Hz") : "原廠模糊");
                 mQtBypass.setActive(bypass, bypass ? "直供系統中" : (chargeLim > 0 ? ("上限 " + chargeLim + "%") : (alarmChargeOn ? "鬧鐘護電中" : "正常充電")));
                 mQtGamingNet.setActive(gamingNetOn && "cake".equals(netQdisc), (gamingNetOn && "cake".equals(netQdisc)) ? "CAKE 加速中" : ("佇列 " + netQdisc));
 
@@ -2113,6 +2187,9 @@ public class MainActivity extends Activity {
                 mSwUclampSmooth.setChecked(uclampSmooth);
                 mSwUnlockFpsThrottle.setChecked(unlockFpsThrottle);
                 mSwRelaxBgKill.setChecked(relaxBgKill);
+                mSwAospTouchFeel.setChecked(aospTouchFeel);
+                mSwAospDirectLaunch.setChecked(aospDirectLaunch);
+                mSwAospMemIo.setChecked(aospMemIo);
                 mSwSmartScene.setChecked(smartSceneOn);
                 mSwSmartSceneThermal.setChecked(smartSceneThermalOn);
                 mSwVideoRotate.setChecked(videoRotateOn);
@@ -2126,6 +2203,7 @@ public class MainActivity extends Activity {
                 mSwForceHighBlur.setChecked(blur);
                 mSwFastAutoBrightness.setChecked(fastAb);
                 mSwAospSmooth.setChecked(aospSmooth);
+                mSwAospSmoothLtpo.setChecked(aospSmoothLtpo);
                 mSwCameraLab.setChecked(cameraLab);
                 mSegSpeakerProfile.selectIndex(indexOfStr(SpeakerAudioHelper.PROFILES, speakerProfile, 0));
                 mSegRing.selectIndex(indexOfStr(FocusRingHelper.MODES, ringMode, 0));
@@ -2164,23 +2242,32 @@ public class MainActivity extends Activity {
         if (!requireRootOrWarn()) return;
         mExecutor.execute(() -> {
             if ("eco".equals(presetKey)) {
+                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_SMOOTH_LTPO, "1");
                 KernelTuningHelper.setAospSmoothMode(false);
                 PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "0");
                 PrivilegedHelper.setProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "0");
+                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1");
                 SpeakerAudioHelper.applyProfile("stock");
             } else if ("smooth".equals(presetKey)) {
                 PrivilegedHelper.setProp(NezhaProps.PROP_FAST_AUTO_BRIGHTNESS, "1");
                 PrivilegedHelper.setProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
                 PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_SMOOTH_LTPO, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1");
+                KernelTuningHelper.setAospMemIoMode(true);
+                KernelTuningHelper.setAospSmoothMode(true);
                 PrivilegedHelper.setProp(NezhaProps.PROP_GAMING_NET, "1");
                 PrivilegedHelper.setProp(NezhaProps.PROP_NET_QDISC, "cake");
                 SuExecutor.execRoot(com.nezha.control.scene.SmartSceneConfig.buildQdiscApplySnippet("cake"));
-                KernelTuningHelper.setAospSmoothMode(false);
                 SpeakerAudioHelper.applyProfile("stock");
             } else if ("gaming".equals(presetKey)) {
                 PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1");
                 PrivilegedHelper.setProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "1");
                 PrivilegedHelper.setProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1");
+                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1");
                 PrivilegedHelper.setProp(NezhaProps.PROP_GAMING_NET, "1");
                 PrivilegedHelper.setProp(NezhaProps.PROP_NET_QDISC, "cake");
                 SuExecutor.execRoot(com.nezha.control.scene.SmartSceneConfig.buildQdiscApplySnippet("cake"));

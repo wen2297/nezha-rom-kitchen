@@ -138,16 +138,20 @@ public final class KernelTuningHelper {
     }
 
     public static OpResult setAospSmoothMode(boolean enable) {
+        final boolean keepLtpo = isAospSmoothLtpoEnabled();
         String cmd;
         if (enable) {
             cmd = "setprop " + PROP_AOSP_SMOOTH + " 1\n"
                     + "settings put global disable_window_blurs 1\n"
-                    + writeUclampSnippet(UCLAMP_TOP_MIN, "18")
+                    + writeUclampSnippet(UCLAMP_TOP_MIN, keepLtpo ? "12" : "18")
                     + writeUclampSnippet(UCLAMP_TOP_LATENCY, "1")
                     + writeUclampSnippet(UCLAMP_FG_MIN, "5")
                     + writeUclampSnippet(UCLAMP_BG_MAX, "50")
                     + writeSfUclampSnippet(15, 150)
-                    + "settings put system min_refresh_rate 60.0 && settings put system peak_refresh_rate 120.0";
+                    + (keepLtpo
+                        ? "settings delete system min_refresh_rate >/dev/null 2>&1 || true\n"
+                        : "settings put system min_refresh_rate 60.0\n")
+                    + "settings put system peak_refresh_rate 120.0";
         } else {
             cmd = "setprop " + PROP_AOSP_SMOOTH + " 0\n"
                     + "settings put global disable_window_blurs 0\n"
@@ -167,8 +171,57 @@ public final class KernelTuningHelper {
             return new OpResult(false, "套用失敗：" + (r.stderr != null && !r.stderr.trim().isEmpty() ? r.stderr.trim() : "需要 Root 權限"));
         }
         return new OpResult(true, enable
-                ? "已啟用類原生極致順滑模式（免重開機即時生效）"
+                ? (keepLtpo
+                    ? "已啟用類原生極致順滑（保留 LTPO 1Hz 省電，即時生效）"
+                    : "已啟用類原生極致順滑（60–120Hz 鎖定，即時生效）")
                 : "已關閉類原生極致順滑模式並還原設定");
+    }
+
+    public static boolean isAospSmoothLtpoEnabled() {
+        return !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_AOSP_SMOOTH_LTPO, "1"));
+    }
+
+    public static OpResult setAospSmoothLtpoEnabled(boolean keepLtpo) {
+        if (!PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_SMOOTH_LTPO, keepLtpo ? "1" : "0")) {
+            return new OpResult(false, "設定失敗（需要 Root 權限）");
+        }
+        if (isAospSmoothEnabled()) {
+            return setAospSmoothMode(true);
+        }
+        return new OpResult(true, keepLtpo
+                ? "已設定類原生模式保留 LTPO 1Hz 省電"
+                : "已設定類原生模式鎖定 60–120Hz");
+    }
+
+    public static boolean isAospMemIoEnabled() {
+        return !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_AOSP_MEM_IO, "1"));
+    }
+
+    public static OpResult setAospMemIoMode(boolean enable) {
+        String cmd;
+        if (enable) {
+            cmd = "setprop " + NezhaProps.PROP_AOSP_MEM_IO + " 1\n"
+                    + "mkdir -p " + HW_BACKUP_DIR + " 2>/dev/null || true\n"
+                    + "[ ! -f " + HW_BACKUP_DIR + "/sysctl_vm_swappiness ] && [ -r /proc/sys/vm/swappiness ] && cat /proc/sys/vm/swappiness > " + HW_BACKUP_DIR + "/sysctl_vm_swappiness 2>/dev/null || true\n"
+                    + "[ ! -f " + HW_BACKUP_DIR + "/sysctl_vm_dirty_bg_ratio ] && [ -r /proc/sys/vm/dirty_background_ratio ] && cat /proc/sys/vm/dirty_background_ratio > " + HW_BACKUP_DIR + "/sysctl_vm_dirty_bg_ratio 2>/dev/null || true\n"
+                    + "[ ! -f " + HW_BACKUP_DIR + "/sysctl_vm_dirty_ratio ] && [ -r /proc/sys/vm/dirty_ratio ] && cat /proc/sys/vm/dirty_ratio > " + HW_BACKUP_DIR + "/sysctl_vm_dirty_ratio 2>/dev/null || true\n"
+                    + "[ ! -f " + HW_BACKUP_DIR + "/sysctl_vm_dirty_writeback ] && [ -r /proc/sys/vm/dirty_writeback_centisecs ] && cat /proc/sys/vm/dirty_writeback_centisecs > " + HW_BACKUP_DIR + "/sysctl_vm_dirty_writeback 2>/dev/null || true\n"
+                    + "sysctl -w vm.swappiness=35 vm.dirty_background_ratio=5 vm.dirty_ratio=15 vm.dirty_writeback_centisecs=300 >/dev/null 2>&1 || true\n"
+                    + "settings put global enable_back_animation 1 >/dev/null 2>&1 || true";
+        } else {
+            cmd = "setprop " + NezhaProps.PROP_AOSP_MEM_IO + " 0\n"
+                    + restoreUclampFromBackupSnippet("sysctl_vm_swappiness", "/proc/sys/vm/swappiness")
+                    + restoreUclampFromBackupSnippet("sysctl_vm_dirty_bg_ratio", "/proc/sys/vm/dirty_background_ratio")
+                    + restoreUclampFromBackupSnippet("sysctl_vm_dirty_ratio", "/proc/sys/vm/dirty_ratio")
+                    + restoreUclampFromBackupSnippet("sysctl_vm_dirty_writeback", "/proc/sys/vm/dirty_writeback_centisecs");
+        }
+        SuExecutor.Result r = SuExecutor.execRoot(cmd);
+        if (!r.ok) {
+            return new OpResult(false, "套用失敗（需要 Root 權限）");
+        }
+        return new OpResult(true, enable
+                ? "已啟用大記憶體低交換 (swappiness=35) 與預測返回"
+                : "已還原系統原廠記憶體與寫回參數");
     }
 
     private static String applyLiveHardwareBootScript() {

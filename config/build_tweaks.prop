@@ -36,9 +36,14 @@ persist.sys.nezha.gaming_net=1
 persist.sys.nezha.fast_auto_brightness=0
 persist.sys.nezha.smart_scene=0
 persist.sys.nezha.smart_scene_thermal=1
+persist.sys.nezha.aosp_smooth_ltpo=1
+persist.sys.nezha.aosp_touch_feel=1
+persist.sys.nezha.aosp_direct_launch=1
+persist.sys.nezha.aosp_mem_io=1
 
 # --- HyperOS 顯示微調 ---
 ro.surface_flinger.use_content_detection_for_refresh_rate=true
+ro.surface_flinger.enable_frame_rate_override=true
 
 # --- 媒體與音訊品質微調 ---
 persist.vendor.audio.fluence.voicecall=true
@@ -64,8 +69,8 @@ pm.dexopt.bg-dexopt.concurrency=1
 
 # --- USAP 預建立行程池（加速 App 冷啟動跟手感；可由 --skip-art-tweaks 跳過）---
 dalvik.vm.usap_pool_enabled=true
-dalvik.vm.usap_pool_size_max=3
-dalvik.vm.usap_pool_size_min=1
+dalvik.vm.usap_pool_size_max=4
+dalvik.vm.usap_pool_size_min=2
 dalvik.vm.usap_refill_threshold=1
 
 # --- 旗艦記憶體背景熱啟動留存（減少日常 App 反覆冷啟動）---

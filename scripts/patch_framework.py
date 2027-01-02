@@ -271,6 +271,34 @@ HOOK_RULES: Tuple[HookRule, ...] = (
         dex_markers=(b"Lcom/android/server/display/AutomaticBrightnessControllerImpl;",),
         description="Fast auto-brightness response while preserving dropAmbientLuxIfNeeded pocket rejection (persist.sys.nezha.fast_auto_brightness)",
     ),
+    HookRule(
+        rule_id="framework.aosp_touch_feel",
+        target_class="Landroid/view/ViewConfiguration;",
+        candidate_jars=("framework",),
+        method_pattern=r"^(getScaledTouchSlop|getScrollFriction|getLongPressTimeout)$",
+        return_type="I|F",
+        relocatable_on_overflow=True,
+        fallback_policy="warn_and_skip",
+        skip_flag="skip_perf_patches",
+        dex_markers=(b"Landroid/view/ViewConfiguration;",),
+        description="Near-AOSP touch slop, scroll friction, and long-press responsiveness with zero extra drain (persist.sys.nezha.aosp_touch_feel)",
+    ),
+    HookRule(
+        rule_id="miui.aosp_direct_launch",
+        target_class="Lcom/miui/server/security/AppBehaviorService;|Lcom/miui/server/security/WakePathChecker;|Lmiui/security/WakePathChecker;",
+        candidate_jars=("miui-services",),
+        method_pattern=r"^(canRecordBehavior|recordAppBehavior|recordAppBehaviorAsync|recordWakePathCall)$",
+        return_type="Z|V",
+        relocatable_on_overflow=True,
+        fallback_policy="skip_jar_on_overflow",
+        skip_flag="skip_perf_patches",
+        dex_markers=(
+            b"Lcom/miui/server/security/AppBehaviorService;",
+            b"Lcom/miui/server/security/WakePathChecker;",
+            b"Lmiui/security/WakePathChecker;",
+        ),
+        description="Bypass redundant HyperOS launch telemetry/behavior recording on hot paths (persist.sys.nezha.aosp_direct_launch)",
+    ),
 )
 
 
@@ -1685,6 +1713,214 @@ def patch_auto_brightness_fast_rate_smali(smali_text: str) -> Tuple[str, List[st
     return _patch_smali_methods(smali_text, transform), applied, skipped
 
 
+def patch_view_configuration_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Rule #19: Patch standard AOSP android/view/ViewConfiguration.smali for crisp
+    Pixel/AOSP touch & scroll physics with 0% extra battery drain:
+      - getScaledTouchSlop()I -> passes return value through NezhaHooks.adjustTouchSlop(I)I
+      - getScrollFriction()F  -> returns 0.0125f (0x3c4ccccd) when isAospTouchFeelEnabled()
+      - getLongPressTimeout()I -> returns 320ms (0x140) when isAospTouchFeelEnabled()
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    ret_int_re = re.compile(r"^(\s*)return\s+(v\d+)\s*$")
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+        name = m.group("name")
+        params = m.group("params")
+        ret = m.group("ret")
+
+        if name == "getScaledTouchSlop" and params == "" and ret == "I" and "static" not in flags:
+            sig = "getScaledTouchSlop()I"
+            marker = f"{MARKER_PREFIX} NezhaHooks.aospTouchSlop"
+            if any(marker in ln for ln in method_lines):
+                skipped.append(sig)
+                return method_lines
+            new_lines: List[str] = []
+            patched_ret = False
+            for ln in method_lines:
+                rm = ret_int_re.match(ln)
+                if rm:
+                    indent, reg = rm.group(1), rm.group(2)
+                    new_lines.extend([
+                        f"{indent}{marker}",
+                        f"{indent}invoke-static/range {{{reg} .. {reg}}}, {HOOK_CLASS}->adjustTouchSlop(I)I",
+                        f"{indent}move-result {reg}",
+                        ln,
+                    ])
+                    patched_ret = True
+                else:
+                    new_lines.append(ln)
+            if patched_ret:
+                applied.append(sig)
+                return new_lines
+            return method_lines
+
+        if name == "getScrollFriction" and params == "" and ret == "F" and "static" in flags:
+            sig = "getScrollFriction()F"
+            marker = f"{MARKER_PREFIX} NezhaHooks.aospScrollFriction"
+            if any(marker in ln for ln in method_lines):
+                skipped.append(sig)
+                return method_lines
+            inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+            if reg_idx is None:
+                return method_lines
+            new_lines = list(method_lines)
+            delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), "", 1)
+            inj_idx += delta
+            snippet = [
+                f"    {marker}",
+                f"    invoke-static {{}}, {HOOK_CLASS}->isAospTouchFeelEnabled()Z",
+                "    move-result v0",
+                "    if-eqz v0, :nezha_orig_scroll_friction",
+                "    const v0, 0x3c4ccccd",
+                "    return v0",
+                "    :nezha_orig_scroll_friction",
+            ]
+            new_lines[inj_idx:inj_idx] = snippet
+            applied.append(sig)
+            return new_lines
+
+        if name == "getLongPressTimeout" and params == "" and ret == "I" and "static" in flags:
+            sig = "getLongPressTimeout()I"
+            marker = f"{MARKER_PREFIX} NezhaHooks.aospLongPressTimeout"
+            if any(marker in ln for ln in method_lines):
+                skipped.append(sig)
+                return method_lines
+            inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+            if reg_idx is None:
+                return method_lines
+            new_lines = list(method_lines)
+            delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), "", 1)
+            inj_idx += delta
+            snippet = [
+                f"    {marker}",
+                f"    invoke-static {{}}, {HOOK_CLASS}->isAospTouchFeelEnabled()Z",
+                "    move-result v0",
+                "    if-eqz v0, :nezha_orig_long_press",
+                "    const/16 v0, 0x140",
+                "    return v0",
+                "    :nezha_orig_long_press",
+            ]
+            new_lines[inj_idx:inj_idx] = snippet
+            applied.append(sig)
+            return new_lines
+
+        return method_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_app_behavior_service_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Rule #20 (part 1): Patch com/miui/server/security/AppBehaviorService.smali to skip
+    redundant synchronous app-launch behavior recording when isAospDirectLaunchEnabled() is true.
+    Leaves Android AppOpsManager & PermissionController completely untouched.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaHooks.aospDirectLaunchBehavior"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+        name = m.group("name")
+        params = m.group("params")
+        ret = m.group("ret")
+
+        is_can_record = (name == "canRecordBehavior" and ret == "Z")
+        is_record_void = (name in ("recordAppBehavior", "recordAppBehaviorAsync") and ret == "V")
+        if not (is_can_record or is_record_void):
+            return method_lines
+
+        sig = f"{name}({params}){ret}"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params, 1)
+        inj_idx += delta
+        label = ":nezha_orig_app_behavior"
+        if is_can_record:
+            snippet = [
+                f"    {marker}",
+                f"    invoke-static {{}}, {HOOK_CLASS}->isAospDirectLaunchEnabled()Z",
+                "    move-result v0",
+                f"    if-eqz v0, {label}",
+                "    const/4 v0, 0x0",
+                "    return v0",
+                f"    {label}",
+            ]
+        else:
+            snippet = [
+                f"    {marker}",
+                f"    invoke-static {{}}, {HOOK_CLASS}->isAospDirectLaunchEnabled()Z",
+                "    move-result v0",
+                f"    if-eqz v0, {label}",
+                "    return-void",
+                f"    {label}",
+            ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_wake_path_checker_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Rule #20 (part 2): Patch WakePathChecker.recordWakePathCall(...)V to skip redundant
+    telemetry recording on every Activity/Service launch when isAospDirectLaunchEnabled() is true.
+    Does NOT weaken background auto-start blocking.
+    """
+    applied: List[str] = []
+    skipped: List[str] = []
+    marker = f"{MARKER_PREFIX} NezhaHooks.aospDirectLaunchWakePath"
+
+    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
+        flags = set(m.group("access").split())
+        if "abstract" in flags or "native" in flags:
+            return method_lines
+        name = m.group("name")
+        params = m.group("params")
+        ret = m.group("ret")
+        if name != "recordWakePathCall" or ret != "V":
+            return method_lines
+
+        sig = f"{name}({params})V"
+        if any(marker in ln for ln in method_lines):
+            skipped.append(sig)
+            return method_lines
+        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
+        if reg_idx is None:
+            return method_lines
+
+        new_lines = list(method_lines)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params, 1)
+        inj_idx += delta
+        snippet = [
+            f"    {marker}",
+            f"    invoke-static {{}}, {HOOK_CLASS}->isAospDirectLaunchEnabled()Z",
+            "    move-result v0",
+            "    if-eqz v0, :nezha_orig_wakepath_rec",
+            "    return-void",
+            "    :nezha_orig_wakepath_rec",
+        ]
+        new_lines[inj_idx:inj_idx] = snippet
+        applied.append(sig)
+        return new_lines
+
+    return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
 def _dex_may_contain_targets(
     dex_bytes: bytes,
     target_kind: str,
@@ -1832,7 +2068,8 @@ def _apply_smali_dir_patches(
                 jar_label=effective_label,
             )
 
-        # 4. Rule #16 (refresh-rate unthrottle), Rule #17 (SmartPower relax bg kill), Rule #18 (fast auto-brightness)
+        # 4. Rule #16 (refresh-rate unthrottle), Rule #17 (SmartPower relax bg kill),
+        #    Rule #18 (fast auto-brightness), Rule #20 (AOSP direct launch telemetry bypass)
         if not skip_perf_patches:
             for rr_rel, rr_fn in (
                 ("com/miui/server/mirim/policy/RefreshRatePolicy.smali", patch_miui_refresh_rate_policy_smali),
@@ -1840,6 +2077,9 @@ def _apply_smali_dir_patches(
                 ("com/android/server/am/MemoryStandardProcessControl.smali", patch_memory_standard_process_control_smali),
                 ("com/android/server/am/ProcessKillerIdler.smali", patch_process_killer_idler_smali),
                 ("com/android/server/display/AutomaticBrightnessControllerImpl.smali", patch_auto_brightness_fast_rate_smali),
+                ("com/miui/server/security/AppBehaviorService.smali", patch_app_behavior_service_smali),
+                ("com/miui/server/security/WakePathChecker.smali", patch_wake_path_checker_smali),
+                ("miui/security/WakePathChecker.smali", patch_wake_path_checker_smali),
             ):
                 rr_path = smali_dir / rr_rel
                 if rr_path.is_file():
@@ -1891,6 +2131,17 @@ def _apply_smali_dir_patches(
             if applied or skipped:
                 results.append(PatchResult(str(cdt_path), applied, skipped))
 
+        # 3c. Rule #19: ViewConfiguration.smali (Near-AOSP touch slop, scroll friction, long-press)
+        if not skip_perf_patches:
+            vc_path = smali_dir / "android/view/ViewConfiguration.smali"
+            if vc_path.is_file():
+                orig = vc_path.read_text(encoding="utf-8")
+                patched, applied, skipped = patch_view_configuration_smali(orig)
+                if applied:
+                    vc_path.write_text(patched, encoding="utf-8")
+                if applied or skipped:
+                    results.append(PatchResult(str(vc_path), applied, skipped))
+
         # 4. Per-App Device Spoofing (Instrumentation.newApplication & ApplicationPackageManager.hasSystemFeature)
         if not skip_spoof:
             inst_path = smali_dir / "android/app/Instrumentation.smali"
@@ -1910,7 +2161,6 @@ def _apply_smali_dir_patches(
                     apm_path.write_text(patched, encoding="utf-8")
                 if applied or skipped:
                     results.append(PatchResult(str(apm_path), applied, skipped))
-
 
     return results
 

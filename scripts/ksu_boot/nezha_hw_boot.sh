@@ -313,8 +313,14 @@ if [ "${AOSP_SMOOTH}" = "1" ] || [ "${UCLAMP_SMOOTH}" = "1" ]; then
     backup_uclamp_once bg_max /dev/cpuctl/background/cpu.uclamp.max
 
     if [ "${AOSP_SMOOTH}" = "1" ]; then
+        AOSP_LTPO="$(getprop persist.sys.nezha.aosp_smooth_ltpo 2>/dev/null || true)"
+        [ -z "${AOSP_LTPO}" ] && AOSP_LTPO="1"
         settings put global disable_window_blurs 1 >/dev/null 2>&1 || true
-        write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 18
+        if [ "${AOSP_LTPO}" = "1" ]; then
+            write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 12
+        else
+            write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 18
+        fi
         write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.latency_sensitive 1
         write_uclamp_node /dev/cpuctl/foreground/cpu.uclamp.min 5
         write_uclamp_node /dev/cpuctl/background/cpu.uclamp.max 50
@@ -326,7 +332,11 @@ if [ "${AOSP_SMOOTH}" = "1" ] || [ "${UCLAMP_SMOOTH}" = "1" ]; then
             SF_PID="$(pidof surfaceflinger 2>/dev/null | awk '{print $1}')"
             [ -n "$SF_PID" ] && uclampset -p "$SF_PID" -m 150 2>/dev/null || true
         fi
-        settings put system min_refresh_rate 60.0 >/dev/null 2>&1 || true
+        if [ "${AOSP_LTPO}" = "1" ]; then
+            settings delete system min_refresh_rate >/dev/null 2>&1 || true
+        else
+            settings put system min_refresh_rate 60.0 >/dev/null 2>&1 || true
+        fi
         settings put system peak_refresh_rate 120.0 >/dev/null 2>&1 || true
     else
         write_uclamp_node /dev/cpuctl/top-app/cpu.uclamp.min 10
@@ -341,7 +351,7 @@ else
     restore_uclamp_if_backed_up bg_max /dev/cpuctl/background/cpu.uclamp.max
 fi
 
-# 12. One-shot background core UI speed compilation (once per build incremental)
+# 12. One-shot background core UI & AOSP interaction path AOT compilation (once per build incremental)
 #     Waits for sys.boot_completed=1 + 90s idle delay in a detached subshell so
 #     boot time is unaffected and SLOW_BOOT_DEXOPT_KEYS remain untouched.
 UI_STAMP_FILE="${BACKUP_DIR}/ui_speed_compiled.ver"
@@ -360,6 +370,15 @@ if [ "${NEZHA_DRY_RUN:-0}" != "1" ] && [ -n "${UI_CUR_VER}" ] && [ "${UI_CUR_VER
         sleep 90
         for ui_pkg in com.miui.home com.android.systemui com.android.settings; do
             cmd package compile -m speed -f "${ui_pkg}" >/dev/null 2>&1 || true
+        done
+        for aosp_pkg in \
+            com.google.android.permissioncontroller \
+            com.android.permissioncontroller \
+            com.google.android.inputmethod.latin \
+            com.android.intentresolver \
+            com.google.android.documentsui \
+            com.android.documentsui; do
+            cmd package compile -m speed-profile -f "${aosp_pkg}" >/dev/null 2>&1 || true
         done
         printf '%s\n' "${UI_CUR_VER}" > "${UI_STAMP_FILE}" 2>/dev/null || true
     ) </dev/null >/dev/null 2>&1 &
@@ -383,6 +402,29 @@ SPK_PROFILE="$(getprop persist.sys.nezha.speaker_profile 2>/dev/null || true)"
 if [ "${SPK_PROFILE}" != "stock" ]; then
     command -v log >/dev/null 2>&1 && log -t NezhaHwBoot "speaker_profile=${SPK_PROFILE}" 2>/dev/null || true
     printf '%s\n' "${SPK_PROFILE}" > "${BACKUP_DIR}/speaker_profile.state" 2>/dev/null || true
+fi
+
+# 15. One-shot near-AOSP large-RAM memory/IO smoothness & Predictive Back (zero extra drain)
+#     Lowers unnecessary ZRAM thrashing (swappiness=35) and smooths UFS dirty writeback
+#     while enabling Android 16/17 native Predictive Back animation.
+AOSP_MEM_IO="$(getprop persist.sys.nezha.aosp_mem_io 2>/dev/null || true)"
+[ -z "${AOSP_MEM_IO}" ] && AOSP_MEM_IO="1"
+if [ "${AOSP_MEM_IO}" = "1" ]; then
+    backup_sysctl_once vm_swappiness /proc/sys/vm/swappiness
+    backup_sysctl_once vm_dirty_bg_ratio /proc/sys/vm/dirty_background_ratio
+    backup_sysctl_once vm_dirty_ratio /proc/sys/vm/dirty_ratio
+    backup_sysctl_once vm_dirty_writeback /proc/sys/vm/dirty_writeback_centisecs
+    sysctl -w \
+        "vm.swappiness=35" \
+        "vm.dirty_background_ratio=5" \
+        "vm.dirty_ratio=15" \
+        "vm.dirty_writeback_centisecs=300" >/dev/null 2>&1 || true
+    settings put global enable_back_animation 1 >/dev/null 2>&1 || true
+else
+    restore_sysctl_if_backed_up vm_swappiness /proc/sys/vm/swappiness
+    restore_sysctl_if_backed_up vm_dirty_bg_ratio /proc/sys/vm/dirty_background_ratio
+    restore_sysctl_if_backed_up vm_dirty_ratio /proc/sys/vm/dirty_ratio
+    restore_sysctl_if_backed_up vm_dirty_writeback /proc/sys/vm/dirty_writeback_centisecs
 fi
 
 exit 0

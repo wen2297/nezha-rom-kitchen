@@ -37,6 +37,8 @@ public final class NezhaHooks {
     public static final String PROP_UNLOCK_FPS_THROTTLE = "persist.sys.nezha.unlock_fps_throttle";
     public static final String PROP_RELAX_BG_KILL = "persist.sys.nezha.relax_bg_kill";
     public static final String PROP_FAST_AUTO_BRIGHTNESS = "persist.sys.nezha.fast_auto_brightness";
+    public static final String PROP_AOSP_TOUCH_FEEL = "persist.sys.nezha.aosp_touch_feel";
+    public static final String PROP_AOSP_DIRECT_LAUNCH = "persist.sys.nezha.aosp_direct_launch";
 
     public static final int SCREENSHOT_MODE_OFF = 0;
     public static final int SCREENSHOT_MODE_GLOBAL = 1;
@@ -240,6 +242,56 @@ public final class NezhaHooks {
             }
             String val = SystemProperties.get(PROP_FAST_AUTO_BRIGHTNESS, "0");
             return "1".equals(val) || "true".equalsIgnoreCase(val);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Near-AOSP touch slop, scroll friction, and long-press responsiveness switch
+     * ({@code persist.sys.nezha.aosp_touch_feel}, default true when unset).
+     * Pure math tuning with 0% extra battery drain; bypassed immediately when {@code safe_mode=1}.
+     */
+    public static boolean isAospTouchFeelEnabled() {
+        try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
+            String val = SystemProperties.get(PROP_AOSP_TOUCH_FEEL, "1");
+            return !("0".equals(val) || "false".equalsIgnoreCase(val));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /**
+     * Tightens touch drag threshold by ~18% (clamped >= 4px) for crisp Pixel/AOSP responsiveness
+     * across any display density without causing accidental drag misfires on normal taps.
+     */
+    public static int adjustTouchSlop(int origSlop) {
+        try {
+            if (origSlop <= 4 || !isAospTouchFeelEnabled()) {
+                return origSlop;
+            }
+            int scaled = (origSlop * 82) / 100;
+            return scaled < 4 ? 4 : scaled;
+        } catch (Throwable t) {
+            return origSlop;
+        }
+    }
+
+    /**
+     * Bypass redundant HyperOS launch telemetry/behavior recording on hot paths
+     * ({@code persist.sys.nezha.aosp_direct_launch}, default true when unset).
+     * Reduces CPU & I/O overhead per Activity/Service launch; bypassed immediately when {@code safe_mode=1}.
+     */
+    public static boolean isAospDirectLaunchEnabled() {
+        try {
+            if (isSafeModeEnabled()) {
+                return false;
+            }
+            String val = SystemProperties.get(PROP_AOSP_DIRECT_LAUNCH, "1");
+            return !("0".equals(val) || "false".equalsIgnoreCase(val));
         } catch (Throwable t) {
             return false;
         }

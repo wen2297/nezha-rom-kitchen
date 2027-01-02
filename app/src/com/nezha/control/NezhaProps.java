@@ -59,6 +59,10 @@ public final class NezhaProps {
     public static final String PROP_ACTIVE_SCENE = "persist.sys.nezha.active_scene";
     public static final String PROP_SMART_SCENE_THERMAL = "persist.sys.nezha.smart_scene_thermal";
     public static final String PROP_AICORE_OVERRIDE = "persist.sys.nezha.aicore_override";
+    public static final String PROP_AOSP_SMOOTH_LTPO = "persist.sys.nezha.aosp_smooth_ltpo";
+    public static final String PROP_AOSP_TOUCH_FEEL = "persist.sys.nezha.aosp_touch_feel";
+    public static final String PROP_AOSP_DIRECT_LAUNCH = "persist.sys.nezha.aosp_direct_launch";
+    public static final String PROP_AOSP_MEM_IO = "persist.sys.nezha.aosp_mem_io";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;

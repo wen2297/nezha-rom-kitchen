@@ -2099,8 +2099,8 @@ def test_build_tweaks_art_usap_props_and_no_slow_first_boot():
         "dalvik.vm.background-dex2oat-threads": "3",
         "pm.dexopt.bg-dexopt.concurrency": "1",
         "dalvik.vm.usap_pool_enabled": "true",
-        "dalvik.vm.usap_pool_size_max": "3",
-        "dalvik.vm.usap_pool_size_min": "1",
+        "dalvik.vm.usap_pool_size_max": "4",
+        "dalvik.vm.usap_pool_size_min": "2",
         "dalvik.vm.usap_refill_threshold": "1",
     }
     for k, val in expected_art_usap.items():
@@ -5864,6 +5864,197 @@ public class TestBatch3 {
     subprocess.check_call(["javac", "-d", str(cls_dir), str(harness)])
     out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestBatch3"], text=True)
     assert "BATCH3_OK" in out
+
+
+def test_phase1_phase2_near_aosp_framework_and_zero_drain_engine(tmp_path: Path):
+    """Verify Phase 1 (LTPO AOSP smooth, large-RAM swappiness/IO, predictive back, core AOT)
+    and Phase 2 (Rule #19 ViewConfiguration physics & Rule #20 HyperOS launch telemetry bypass)."""
+    import verify_rom_package as vrp
+
+    # 1. build_tweaks.prop defaults & Iron Rule 5 safety
+    prop_txt = (REPO_ROOT / "config" / "build_tweaks.prop").read_text(encoding="utf-8")
+    for kv in (
+        "persist.sys.nezha.aosp_smooth_ltpo=1",
+        "persist.sys.nezha.aosp_touch_feel=1",
+        "persist.sys.nezha.aosp_direct_launch=1",
+        "persist.sys.nezha.aosp_mem_io=1",
+        "ro.surface_flinger.enable_frame_rate_override=true",
+        "dalvik.vm.usap_pool_size_max=4",
+        "dalvik.vm.usap_pool_size_min=2",
+    ):
+        assert kv in prop_txt, f"Missing {kv} in config/build_tweaks.prop"
+    assert vrp.verify_build_prop_content(prop_txt, "config/build_tweaks.prop", strict_tweaks_file=True) == []
+
+    # 2. nezha_hw_boot.sh Phase 1 checks
+    hw_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_hw_boot.sh").read_text(encoding="utf-8")
+    for snippet in (
+        "persist.sys.nezha.aosp_smooth_ltpo",
+        "settings delete system min_refresh_rate",
+        "com.google.android.inputmethod.latin",
+        "com.android.intentresolver",
+        "vm.swappiness=35",
+        "vm.dirty_background_ratio=5",
+        "vm.dirty_ratio=15",
+        "vm.dirty_writeback_centisecs=300",
+        "settings put global enable_back_animation 1",
+    ):
+        assert snippet in hw_txt, f"Missing {snippet} in nezha_hw_boot.sh"
+
+    # 3. HOOK_RULES SSOT registration & skip_perf_patches gating
+    rule_ids = {r.rule_id: r for r in pf.HOOK_RULES}
+    assert "framework.aosp_touch_feel" in rule_ids
+    assert "miui.aosp_direct_launch" in rule_ids
+    assert rule_ids["framework.aosp_touch_feel"].skip_flag == "skip_perf_patches"
+    assert rule_ids["miui.aosp_direct_launch"].skip_flag == "skip_perf_patches"
+    fw_rules_skip = {r.rule_id for r in pf.get_rules_for_target("framework", skip_perf_patches=True)}
+    miui_rules_skip = {r.rule_id for r in pf.get_rules_for_target("miui-services", skip_perf_patches=True)}
+    assert "framework.aosp_touch_feel" not in fw_rules_skip
+    assert "miui.aosp_direct_launch" not in miui_rules_skip
+
+    # 4. Rule #19 ViewConfiguration Smali patching & idempotency
+    vc_smali = (
+        ".class public Landroid/view/ViewConfiguration;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public getScaledTouchSlop()I\n"
+        "    .locals 1\n"
+        "    iget v0, p0, Landroid/view/ViewConfiguration;->mTouchSlop:I\n"
+        "    return v0\n"
+        ".end method\n\n"
+        ".method public static getScrollFriction()F\n"
+        "    .locals 1\n"
+        "    const v0, 0x3c75c28f\n"
+        "    return v0\n"
+        ".end method\n\n"
+        ".method public static getLongPressTimeout()I\n"
+        "    .locals 1\n"
+        "    const/16 v0, 0x190\n"
+        "    return v0\n"
+        ".end method\n"
+    )
+    vc_patched, vc_applied, vc_skipped = pf.patch_view_configuration_smali(vc_smali)
+    assert set(vc_applied) == {"getScaledTouchSlop()I", "getScrollFriction()F", "getLongPressTimeout()I"}
+    assert vc_skipped == []
+    assert "Lcom/nezha/hooks/NezhaHooks;->adjustTouchSlop(I)I" in vc_patched
+    assert "Lcom/nezha/hooks/NezhaHooks;->isAospTouchFeelEnabled()Z" in vc_patched
+    assert "const v0, 0x3c4ccccd" in vc_patched
+    assert "const/16 v0, 0x140" in vc_patched
+    vc_again, vc_a2, vc_s2 = pf.patch_view_configuration_smali(vc_patched)
+    assert vc_a2 == [] and len(vc_s2) == 3 and vc_again == vc_patched
+
+    # 5. Rule #20 AppBehaviorService & WakePathChecker Smali patching & idempotency
+    ab_smali = (
+        ".class public Lcom/miui/server/security/AppBehaviorService;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public canRecordBehavior(ILjava/lang/String;)Z\n"
+        "    .locals 1\n"
+        "    const/4 v0, 0x1\n"
+        "    return v0\n"
+        ".end method\n\n"
+        ".method public recordAppBehaviorAsync(Lmiui/security/AppBehavior;)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+    ab_patched, ab_applied, ab_skipped = pf.patch_app_behavior_service_smali(ab_smali)
+    assert len(ab_applied) == 2 and ab_skipped == []
+    assert "Lcom/nezha/hooks/NezhaHooks;->isAospDirectLaunchEnabled()Z" in ab_patched
+    ab_again, ab_a2, ab_s2 = pf.patch_app_behavior_service_smali(ab_patched)
+    assert ab_a2 == [] and len(ab_s2) == 2 and ab_again == ab_patched
+
+    wp_smali = (
+        ".class public Lcom/miui/server/security/WakePathChecker;\n"
+        ".super Ljava/lang/Object;\n\n"
+        ".method public recordWakePathCall(Ljava/lang/String;Ljava/lang/String;IIIZ)V\n"
+        "    .locals 0\n"
+        "    return-void\n"
+        ".end method\n"
+    )
+    wp_patched, wp_applied, wp_skipped = pf.patch_wake_path_checker_smali(wp_smali)
+    assert len(wp_applied) == 1 and wp_skipped == []
+    assert "Lcom/nezha/hooks/NezhaHooks;->isAospDirectLaunchEnabled()Z" in wp_patched
+    wp_again, wp_a2, wp_s2 = pf.patch_wake_path_checker_smali(wp_patched)
+    assert wp_a2 == [] and len(wp_s2) == 1 and wp_again == wp_patched
+
+    # 6. Prebuilt nezha_hooks.dex header + symbol verification
+    hooks_dex = (REPO_ROOT / "scripts" / "hooks" / "nezha_hooks.dex").read_bytes()
+    pf.verify_dex_header(hooks_dex, "scripts/hooks/nezha_hooks.dex")
+    for sym in (b"isAospTouchFeelEnabled", b"adjustTouchSlop", b"isAospDirectLaunchEnabled"):
+        assert sym in hooks_dex, f"Missing {sym!r} in nezha_hooks.dex"
+
+    # 7. Real JVM verification of NezhaHooks Phase 2 methods & safe_mode fuse
+    stub_dir = tmp_path / "stubs" / "android" / "os"
+    stub_dir.mkdir(parents=True)
+    (stub_dir / "SystemProperties.java").write_text(
+        """package android.os;
+import java.util.*;
+public final class SystemProperties {
+    public static final Map<String, String> PROPS = new HashMap<>();
+    public static String get(String k, String def) {
+        String v = PROPS.get(k);
+        return v != null ? v : def;
+    }
+    public static int getInt(String k, int def) {
+        String v = PROPS.get(k);
+        return v != null ? Integer.parseInt(v) : def;
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    harness = tmp_path / "TestNearAospHooks.java"
+    harness.write_text(
+        """import android.os.SystemProperties;
+import com.nezha.hooks.NezhaHooks;
+public class TestNearAospHooks {
+    public static void main(String[] args) {
+        SystemProperties.PROPS.clear();
+        if (!NezhaHooks.isAospTouchFeelEnabled()) throw new AssertionError("touch default on");
+        if (!NezhaHooks.isAospDirectLaunchEnabled()) throw new AssertionError("direct launch default on");
+        if (NezhaHooks.adjustTouchSlop(24) != 19) throw new AssertionError("slop 24->19 got " + NezhaHooks.adjustTouchSlop(24));
+        if (NezhaHooks.adjustTouchSlop(4) != 4) throw new AssertionError("slop floor 4");
+
+        // Explicit disable
+        SystemProperties.PROPS.put(NezhaHooks.PROP_AOSP_TOUCH_FEEL, "0");
+        SystemProperties.PROPS.put(NezhaHooks.PROP_AOSP_DIRECT_LAUNCH, "0");
+        if (NezhaHooks.isAospTouchFeelEnabled()) throw new AssertionError("touch off");
+        if (NezhaHooks.adjustTouchSlop(24) != 24) throw new AssertionError("slop orig when off");
+        if (NezhaHooks.isAospDirectLaunchEnabled()) throw new AssertionError("direct launch off");
+
+        // Global safe_mode fuse overrides enabled state
+        SystemProperties.PROPS.put(NezhaHooks.PROP_AOSP_TOUCH_FEEL, "1");
+        SystemProperties.PROPS.put(NezhaHooks.PROP_AOSP_DIRECT_LAUNCH, "1");
+        SystemProperties.PROPS.put(NezhaHooks.PROP_SAFE_MODE, "1");
+        if (NezhaHooks.isAospTouchFeelEnabled()) throw new AssertionError("safe mode must bypass touch");
+        if (NezhaHooks.adjustTouchSlop(24) != 24) throw new AssertionError("safe mode must return orig slop");
+        if (NezhaHooks.isAospDirectLaunchEnabled()) throw new AssertionError("safe mode must bypass direct launch");
+        System.out.println("NEAR_AOSP_HOOKS_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    cls_dir = tmp_path / "cls_aosp"
+    cls_dir.mkdir()
+    subprocess.check_call([
+        "javac", "-d", str(cls_dir),
+        str(stub_dir / "SystemProperties.java"),
+        str(REPO_ROOT / "scripts" / "hooks" / "NezhaHooks.java"),
+        str(harness),
+    ])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestNearAospHooks"], text=True)
+    assert "NEAR_AOSP_HOOKS_OK" in out
+
+    # 8. NezhaControl UI wiring checks
+    kth_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "KernelTuningHelper.java").read_text(encoding="utf-8")
+    main_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    assert "isAospSmoothLtpoEnabled" in kth_txt and "setAospMemIoMode" in kth_txt
+    for token in (
+        "PROP_AOSP_TOUCH_FEEL",
+        "PROP_AOSP_DIRECT_LAUNCH",
+        "PROP_AOSP_SMOOTH_LTPO",
+        "setAospMemIoMode",
+    ):
+        assert token in main_txt, f"Missing {token} in MainActivity.java"
 
 
 
