@@ -149,7 +149,14 @@ public class MainActivity extends Activity {
     private Switch mSwAospDirectLaunch;
     private Switch mSwAospMemIo;
     private Switch mSwCameraLab;
+    private Switch mSwCameraMute;
+    private Switch mSwNightEyeComfort;
+    private UiTheme.SegmentedGroup mSegColorMode;
+    private UiTheme.SegmentedGroup mSegNightTemp;
+    private Switch mSwExtraDim;
+    private UiTheme.SegmentedGroup mSegExtraDimLevel;
     private UiTheme.SegmentedGroup mSegSpeakerProfile;
+    private Switch mSwBtDisableAbsVol;
     private Switch mSwHbm;
     private Switch mSwCabc;
     private Switch mSwHwDc;
@@ -1035,29 +1042,182 @@ public class MainActivity extends Activity {
         );
         mSwCameraLab.setOnCheckedChangeListener((b, checked) -> {
             if (mSyncingUi || !requireRootOrWarn()) return;
-            final String cmd = checked
-                    ? "mkdir -p /sdcard/DCIM/Camera && touch /sdcard/DCIM/Camera/lab_options_visible && am force-stop com.android.camera"
-                    : "rm -f /sdcard/DCIM/Camera/lab_options_visible && am force-stop com.android.camera";
             mExecutor.execute(() -> {
-                SuExecutor.Result r = SuExecutor.execRoot(cmd);
+                OpResult r = MediaEyeHelper.setCameraLabEnabled(checked);
                 mMainHandler.post(() -> {
                     if (!isUiAlive()) return;
                     if (!r.ok) {
                         mSyncingUi = true;
                         mSwCameraLab.setChecked(!checked);
                         mSyncingUi = false;
-                        Toast.makeText(this, "切換失敗（請確認 Root 授權）", Toast.LENGTH_SHORT).show();
-                    } else {
-                        Toast.makeText(
-                                this,
-                                checked ? "已開啟相機實驗室並重啟相機" : "已關閉相機實驗室並重啟相機",
-                                Toast.LENGTH_SHORT
-                        ).show();
                     }
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
+        mSwCameraMute = UiTheme.makeSwitchRow(
+                this,
+                dispCard,
+                "相機快門靜音",
+                "安全屬性設定快門靜音（不改 Camera APK 或底層 HAL）",
+                false
+        );
+        mSwCameraMute.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                OpResult r = MediaEyeHelper.setCameraShutterMute(checked);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    if (!r.ok) {
+                        mSyncingUi = true;
+                        mSwCameraMute.setChecked(!checked);
+                        mSyncingUi = false;
+                    }
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
                 });
             });
         });
         page.addView(dispCard);
+
+        // 4b. Display Color Accuracy & Native Eye Comfort Card (Zero Fake Overlay)
+        LinearLayout eyeCard = UiTheme.makeCard(this);
+        eyeCard.addView(UiTheme.makeSectionHeader(this, "👁️ 顯示色準與護眼舒適（原生色彩管線）"));
+
+        mSwNightEyeComfort = UiTheme.makeSwitchRow(
+                this,
+                eyeCard,
+                "🌙 深夜護眼一鍵聯動",
+                "硬體 DC 調光 + 4200K 溫潤暖色 + Android 原生極暗 35%（關閉自動回原色專業模式，零假遮罩）",
+                false
+        );
+        mSwNightEyeComfort.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                OpResult r = MediaEyeHelper.setNightEyeComfortMode(checked);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    if (!r.ok) {
+                        mSyncingUi = true;
+                        mSwNightEyeComfort.setChecked(!checked);
+                        mSyncingUi = false;
+                    }
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                    refreshAllStatesAsync();
+                });
+            });
+        });
+
+        eyeCard.addView(UiTheme.makeDivider(this));
+        TextView colorLbl = new TextView(this);
+        colorLbl.setText("螢幕色彩準確度（原色專業 ΔE 最準、久看不刺眼）");
+        colorLbl.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        colorLbl.setTextSize(11.5f);
+        colorLbl.setPadding(0, 0, 0, UiTheme.dp(this, 6));
+        eyeCard.addView(colorLbl);
+
+        mSegColorMode = new UiTheme.SegmentedGroup(
+                this,
+                MediaEyeHelper.COLOR_LABELS,
+                UiTheme.COLOR_ACCENT,
+                idx -> {
+                    if (!requireRootOrWarn()) return;
+                    final String mode = MediaEyeHelper.COLOR_MODES[idx];
+                    mSegColorMode.selectIndex(idx);
+                    mExecutor.execute(() -> {
+                        OpResult r = MediaEyeHelper.setColorMode(mode);
+                        mMainHandler.post(() -> {
+                            if (!isUiAlive()) return;
+                            Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                        });
+                    });
+                }
+        );
+        eyeCard.addView(mSegColorMode.container);
+
+        Button openColorSysBtn = makeFullBtn("開啟系統色彩風格詳情", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_CYAN);
+        openColorSysBtn.setOnClickListener(v -> {
+            if (!MediaEyeHelper.openDisplayColorSettings(this)) {
+                Toast.makeText(this, "無法開啟系統顯示設定", Toast.LENGTH_SHORT).show();
+            }
+        });
+        eyeCard.addView(openColorSysBtn);
+
+        eyeCard.addView(UiTheme.makeDivider(this));
+        TextView tempLbl = new TextView(this);
+        tempLbl.setText("原生色溫護眼 (Night Display · 不破壞色彩管理)");
+        tempLbl.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        tempLbl.setTextSize(11.5f);
+        tempLbl.setPadding(0, 0, 0, UiTheme.dp(this, 6));
+        eyeCard.addView(tempLbl);
+
+        mSegNightTemp = new UiTheme.SegmentedGroup(
+                this,
+                MediaEyeHelper.NIGHT_TEMP_LABELS,
+                UiTheme.COLOR_AMBER,
+                idx -> {
+                    if (!requireRootOrWarn()) return;
+                    final int kelvin = MediaEyeHelper.NIGHT_TEMP_PRESETS[idx];
+                    mSegNightTemp.selectIndex(idx);
+                    mExecutor.execute(() -> {
+                        OpResult r = MediaEyeHelper.setNightDisplayTemp(kelvin);
+                        mMainHandler.post(() -> {
+                            if (!isUiAlive()) return;
+                            Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                        });
+                    });
+                }
+        );
+        eyeCard.addView(mSegNightTemp.container);
+
+        eyeCard.addView(UiTheme.makeDivider(this));
+        mSwExtraDim = UiTheme.makeSwitchRow(
+                this,
+                eyeCard,
+                "Android 原生極暗保護 (Extra Dim)",
+                "暗光環境壓低最低亮度（系統 SurfaceFlinger 原生矩陣，絕非第三方黑遮罩）",
+                false
+        );
+        mSwExtraDim.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                int lv = MediaEyeHelper.getExtraDimLevel(this);
+                OpResult r = MediaEyeHelper.setExtraDim(checked, lv);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    if (!r.ok) {
+                        mSyncingUi = true;
+                        mSwExtraDim.setChecked(!checked);
+                        mSyncingUi = false;
+                    }
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
+
+        mSegExtraDimLevel = new UiTheme.SegmentedGroup(
+                this,
+                MediaEyeHelper.EXTRA_DIM_LABELS,
+                UiTheme.COLOR_ACCENT,
+                idx -> {
+                    if (!requireRootOrWarn()) return;
+                    final int lv = MediaEyeHelper.EXTRA_DIM_LEVELS[idx];
+                    mSegExtraDimLevel.selectIndex(idx);
+                    mExecutor.execute(() -> {
+                        OpResult r = MediaEyeHelper.setExtraDim(true, lv);
+                        mMainHandler.post(() -> {
+                            if (!isUiAlive()) return;
+                            if (r.ok) {
+                                mSyncingUi = true;
+                                mSwExtraDim.setChecked(true);
+                                mSyncingUi = false;
+                            }
+                            Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                        });
+                    });
+                }
+        );
+        eyeCard.addView(mSegExtraDimLevel.container);
+        page.addView(eyeCard);
 
         // 2. Collapsible TCL M10 mi_disp Advanced Display Controls
         LinearLayout dispAdvCard = UiTheme.makeCollapsibleSection(this, page, "影像與顯示面板進階調校（HBM / DC）", false);
@@ -1196,11 +1356,35 @@ public class MainActivity extends Activity {
         });
         audioCard.addView(openDolbyBtn);
 
+        mSwBtDisableAbsVol = UiTheme.makeSwitchRow(
+                this,
+                audioCard,
+                "停用藍牙絕對音量（精細 30 段控制）",
+                "解決藍牙耳機最小聲太大聲或跳格問題（搭配 ROM 30 段媒體音量，重連耳機生效）",
+                false
+        );
+        mSwBtDisableAbsVol.setOnCheckedChangeListener((b, checked) -> {
+            if (mSyncingUi || !requireRootOrWarn()) return;
+            mExecutor.execute(() -> {
+                OpResult r = MediaEyeHelper.setBtAbsoluteVolumeDisabled(checked);
+                mMainHandler.post(() -> {
+                    if (!isUiAlive()) return;
+                    if (!r.ok) {
+                        mSyncingUi = true;
+                        mSwBtDisableAbsVol.setChecked(!checked);
+                        mSyncingUi = false;
+                    }
+                    Toast.makeText(this, r.message, Toast.LENGTH_SHORT).show();
+                });
+            });
+        });
+
+        audioCard.addView(UiTheme.makeDivider(this));
         TextView spkLbl = new TextView(this);
         spkLbl.setText("ROM 端喇叭音效模式（persist.sys.nezha.speaker_profile）");
         spkLbl.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         spkLbl.setTextSize(11.5f);
-        spkLbl.setPadding(0, UiTheme.dp(this, 10), 0, UiTheme.dp(this, 6));
+        spkLbl.setPadding(0, 0, 0, UiTheme.dp(this, 6));
         audioCard.addView(spkLbl);
 
         mSegSpeakerProfile = new UiTheme.SegmentedGroup(
@@ -2049,6 +2233,13 @@ public class MainActivity extends Activity {
             final boolean aospTouchFeel = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1"));
             final boolean aospDirectLaunch = !"0".equals(PrivilegedHelper.getProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1"));
             final boolean aospMemIo = KernelTuningHelper.isAospMemIoEnabled();
+            final boolean cameraMute = MediaEyeHelper.isCameraShutterMuteEnabled();
+            final boolean nightEyeComfort = MediaEyeHelper.isNightEyeComfortEnabled();
+            final String colorMode = MediaEyeHelper.getSavedColorMode(this);
+            final int nightTempIdx = MediaEyeHelper.nearestNightTempIndex(MediaEyeHelper.getNightDisplayTemp(this));
+            final boolean extraDimOn = MediaEyeHelper.isExtraDimEnabled(this);
+            final int extraDimIdx = MediaEyeHelper.nearestExtraDimIndex(MediaEyeHelper.getExtraDimLevel(this));
+            final boolean btDisableAbsVol = MediaEyeHelper.isBtAbsoluteVolumeDisabled();
             final String speakerProfile = SpeakerAudioHelper.getSavedProfile();
             final String romVer = PrivilegedHelper.getProp("ro.nezha.rom.version", "2.8.0");
             final String romCtrlCode = PrivilegedHelper.getProp(PROP_RO_CTRL_VERSION_CODE, "");
@@ -2129,6 +2320,9 @@ public class MainActivity extends Activity {
                     + " | touch_feel=" + (aospTouchFeel ? "1" : "0")
                     + " | direct_launch=" + (aospDirectLaunch ? "1" : "0")
                     + " | mem_io=" + (aospMemIo ? "1" : "0")
+                    + " | color=" + colorMode
+                    + " | extra_dim=" + (extraDimOn ? "1" : "0")
+                    + " | bt_no_absvol=" + (btDisableAbsVol ? "1" : "0")
                     + " | speaker=" + speakerProfile
                     + "\nsmart_scene=" + (smartSceneOn ? "1" : "0")
                     + " | scene_thermal=" + (smartSceneThermalOn ? "1" : "0")
@@ -2202,6 +2396,13 @@ public class MainActivity extends Activity {
                 mSwAospSmooth.setChecked(aospSmooth);
                 mSwAospSmoothLtpo.setChecked(aospSmoothLtpo);
                 mSwCameraLab.setChecked(cameraLab);
+                mSwCameraMute.setChecked(cameraMute);
+                mSwNightEyeComfort.setChecked(nightEyeComfort);
+                mSegColorMode.selectIndex(indexOfStr(MediaEyeHelper.COLOR_MODES, colorMode, 0));
+                mSegNightTemp.selectIndex(nightTempIdx);
+                mSwExtraDim.setChecked(extraDimOn);
+                mSegExtraDimLevel.selectIndex(extraDimIdx);
+                mSwBtDisableAbsVol.setChecked(btDisableAbsVol);
                 mSegSpeakerProfile.selectIndex(indexOfStr(SpeakerAudioHelper.PROFILES, speakerProfile, 0));
                 mSegRing.selectIndex(indexOfStr(FocusRingHelper.MODES, ringMode, 0));
                 mSegTouchRate.selectIndex(indexOfStr(

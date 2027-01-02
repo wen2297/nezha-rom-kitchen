@@ -372,6 +372,7 @@ if [ "${NEZHA_DRY_RUN:-0}" != "1" ] && [ -n "${UI_CUR_VER}" ] && [ "${UI_CUR_VER
             cmd package compile -m speed -f "${ui_pkg}" >/dev/null 2>&1 || true
         done
         for aosp_pkg in \
+            com.android.camera \
             com.google.android.permissioncontroller \
             com.android.permissioncontroller \
             com.google.android.inputmethod.latin \

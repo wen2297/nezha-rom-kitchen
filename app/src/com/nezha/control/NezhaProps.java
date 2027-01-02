@@ -63,6 +63,8 @@ public final class NezhaProps {
     public static final String PROP_AOSP_TOUCH_FEEL = "persist.sys.nezha.aosp_touch_feel";
     public static final String PROP_AOSP_DIRECT_LAUNCH = "persist.sys.nezha.aosp_direct_launch";
     public static final String PROP_AOSP_MEM_IO = "persist.sys.nezha.aosp_mem_io";
+    public static final String PROP_CAMERA_MUTE = "persist.sys.nezha.camera_mute";
+    public static final String PROP_EYE_COMFORT_NIGHT = "persist.sys.nezha.eye_comfort_night";
 
     public static final int SCREENSHOT_OFF = 0;
     public static final int SCREENSHOT_GLOBAL = 1;

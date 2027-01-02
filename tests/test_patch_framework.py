@@ -6060,5 +6060,92 @@ public class TestNearAospHooks {
         assert token in main_txt, f"Missing {token} in MainActivity.java"
 
 
+def test_camera_audio_display_eye_comfort_upgrades(tmp_path: Path):
+    """Verify safe Camera AOT/Mute, Bluetooth Absolute Volume, Display Color Accuracy,
+    and zero-fake-overlay Native Eye Comfort (Night Display + Extra Dim + Night Preset)."""
+    import re
+
+    # 1. Camera added to one-shot speed-profile AOT in nezha_hw_boot.sh
+    hw_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_hw_boot.sh").read_text(encoding="utf-8")
+    assert "com.android.camera" in hw_txt
+
+    # 2. MediaEyeHelper safety invariants (zero fake DC overlay, zero mixer_paths/ACDB)
+    meh_path = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MediaEyeHelper.java"
+    assert meh_path.is_file()
+    meh_txt = meh_path.read_text(encoding="utf-8")
+    for forbidden in ("TYPE_APPLICATION_OVERLAY", "ColorMatrix", "mixer_paths", "ACDB"):
+        assert forbidden not in meh_txt, f"MediaEyeHelper must not reference {forbidden}"
+    for required in (
+        "reduce_bright_colors_activated",
+        "reduce_bright_colors_level",
+        "night_display_activated",
+        "night_display_color_temperature",
+        "display_color_mode",
+        "screen_optimize_mode",
+        "persist.bluetooth.disableabsvol",
+        "persist.sys.camera.sound.disabled",
+    ):
+        assert required in meh_txt, f"MediaEyeHelper missing {required}"
+
+    # 3. MainActivity wiring
+    main_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "MainActivity.java").read_text(encoding="utf-8")
+    for token in (
+        "MediaEyeHelper.setCameraLabEnabled",
+        "MediaEyeHelper.setCameraShutterMute",
+        "MediaEyeHelper.setNightEyeComfortMode",
+        "MediaEyeHelper.setColorMode",
+        "MediaEyeHelper.setNightDisplayTemp",
+        "MediaEyeHelper.setExtraDim",
+        "MediaEyeHelper.setBtAbsoluteVolumeDisabled",
+    ):
+        assert token in main_txt, f"MainActivity missing {token}"
+
+    # 4. JVM validation of clamping & color-mode shell builder
+    methods = []
+    for sig in (
+        r"public static boolean isValidColorMode\(.*?\n    \}",
+        r"public static int clampExtraDimLevel\(.*?\n    \}",
+        r"public static int clampNightTempKelvin\(.*?\n    \}",
+        r"public static String buildColorModeShellCommand\(.*?\n    \}",
+        r"public static int nearestNightTempIndex\(.*?\n    \}",
+        r"public static int nearestExtraDimIndex\(.*?\n    \}",
+    ):
+        m = re.search(sig, meh_txt, re.DOTALL)
+        assert m is not None, f"Missing method matching {sig}"
+        methods.append(m.group(0))
+
+    harness = tmp_path / "TestMediaEye.java"
+    harness.write_text(
+        """public class TestMediaEye {
+    public static final String COLOR_PRO = "pro_original";
+    public static final String COLOR_ADAPTIVE = "adaptive";
+    public static final String COLOR_VIVID = "vivid";
+    public static final String[] COLOR_MODES = { COLOR_PRO, COLOR_ADAPTIVE, COLOR_VIVID };
+    public static final int[] NIGHT_TEMP_PRESETS = { 0, 4500, 4000, 3400 };
+    public static final int[] EXTRA_DIM_LEVELS = { 25, 35, 50 };
+"""
+        + "\n".join(methods)
+        + """
+    public static void main(String[] args) {
+        if (!isValidColorMode("pro_original") || isValidColorMode("bogus")) throw new AssertionError("color valid");
+        if (clampExtraDimLevel(5) != 15 || clampExtraDimLevel(90) != 65 || clampExtraDimLevel(35) != 35) throw new AssertionError("dim clamp");
+        if (clampNightTempKelvin(0) != 0 || clampNightTempKelvin(1800) != 2500 || clampNightTempKelvin(7000) != 5500) throw new AssertionError("temp clamp");
+        if (nearestNightTempIndex(0) != 0 || nearestNightTempIndex(4200) != 2 || nearestNightTempIndex(3500) != 3) throw new AssertionError("temp idx");
+        if (nearestExtraDimIndex(24) != 0 || nearestExtraDimIndex(35) != 1 || nearestExtraDimIndex(55) != 2) throw new AssertionError("dim idx");
+        String cmd = buildColorModeShellCommand("pro_original");
+        if (!cmd.contains("display_color_mode 0") || !cmd.contains("screen_optimize_mode 3")) throw new AssertionError("pro cmd: " + cmd);
+        System.out.println("MEDIA_EYE_OK");
+    }
+}
+""",
+        encoding="utf-8",
+    )
+    cls_dir = tmp_path / "cls_me"
+    cls_dir.mkdir()
+    subprocess.check_call(["javac", "-d", str(cls_dir), str(harness)])
+    out = subprocess.check_output(["java", "-cp", str(cls_dir), "TestMediaEye"], text=True)
+    assert "MEDIA_EYE_OK" in out
+
+
 
 
