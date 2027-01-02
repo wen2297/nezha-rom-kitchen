@@ -342,7 +342,7 @@ for tool_name in nezha_touchctl nezha_ringd; do
     fi
 done
 
-# 5. Bundle the 5 one-shot KSU boot scripts inside system_ext/etc/nezha/ksu_boot/
+# 5. Bundle the 4 one-shot KSU boot scripts inside system_ext/etc/nezha/ksu_boot/
 #    so NezhaControl automatically self-installs/updates /data/adb/{post-fs-data.d,service.d}
 #    on first Root grant without needing a PC ADB script after clean flash.
 KSU_BOOT_SRC_DIR="${REPO_ROOT}/scripts/ksu_boot"
@@ -353,8 +353,7 @@ if [[ -d "${KSU_BOOT_SRC_DIR}" ]]; then
         nezha_zram_early.sh \
         nezha_upgrade_cleaner.sh \
         nezha_hw_boot.sh \
-        nezha_firewall_boot.sh \
-        nezha_tw_tweaks_boot.sh; do
+        nezha_firewall_boot.sh; do
         if [[ -f "${KSU_BOOT_SRC_DIR}/${kb_script}" ]]; then
             install -m 0644 "${KSU_BOOT_SRC_DIR}/${kb_script}" "${KSU_BOOT_DST_DIR}/${kb_script}"
         fi

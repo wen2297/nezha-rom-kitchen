@@ -4572,13 +4572,13 @@ def test_private_dns_tile_replaces_dc_tile_and_service_count_8():
     assert "custom(com.nezha.control/.DcDimmingTileService)" in hw_boot_txt
     assert "custom(com.nezha.control/.BypassChargeTileService)" in hw_boot_txt
 
-    # Verify install_ksu_modules.sh deploys all 5 boot scripts into proper directories with chmod 0755
+    # Verify install_ksu_modules.sh deploys all 4 consolidated boot scripts with chmod 0755
     inst_txt = (REPO_ROOT / "scripts" / "install_ksu_modules.sh").read_text(encoding="utf-8")
     assert 'deploy_one_boot_script "/data/adb/post-fs-data.d" "nezha_zram_early.sh"' in inst_txt
     assert 'deploy_one_boot_script "/data/adb/post-fs-data.d" "nezha_upgrade_cleaner.sh"' in inst_txt
     assert 'deploy_one_boot_script "/data/adb/service.d" "nezha_hw_boot.sh"' in inst_txt
     assert 'deploy_one_boot_script "/data/adb/service.d" "nezha_firewall_boot.sh"' in inst_txt
-    assert 'deploy_one_boot_script "/data/adb/service.d" "nezha_tw_tweaks_boot.sh"' in inst_txt
+    assert "rm -f /data/adb/service.d/nezha_tw_tweaks_boot.sh" in inst_txt
     assert "chmod 0755" in inst_txt
 
     # Verify setup_nezha_control.sh fails explicitly when cross-compiler is missing
@@ -4946,10 +4946,10 @@ def test_v280_boot_script_autosync_obsidian_ui_and_icons(tmp_path: Path):
         "nezha_upgrade_cleaner.sh",
         "nezha_hw_boot.sh",
         "nezha_firewall_boot.sh",
-        "nezha_tw_tweaks_boot.sh",
     ):
         f = bundled_dir / script_name
         assert f.is_file() and f.stat().st_size > 50, f"Missing bundled ROM boot script: {f}"
+    assert not (bundled_dir / "nezha_tw_tweaks_boot.sh").exists()
 
     # 2. Verify BootScriptSyncHelper, restored core/rescue controls, and single-su batch sync in MainActivity
     app_ctrl = REPO_ROOT / "app" / "src" / "com" / "nezha" / "control"
@@ -4957,6 +4957,7 @@ def test_v280_boot_script_autosync_obsidian_ui_and_icons(tmp_path: Path):
     assert "/system_ext/etc/nezha/ksu_boot" in sync_txt
     assert "cmp -s" in sync_txt
     assert "chmod 0755" in sync_txt
+    assert "rm -f /data/adb/service.d/nezha_tw_tweaks_boot.sh" in sync_txt
 
     main_txt = (app_ctrl / "MainActivity.java").read_text(encoding="utf-8")
     for token in (
@@ -4972,9 +4973,8 @@ def test_v280_boot_script_autosync_obsidian_ui_and_icons(tmp_path: Path):
     ):
         assert token in main_txt, f"MainActivity v2.8 missing token: {token}"
 
-    # 3. Verify UiKit delegates cleanly to UiTheme and AppRulesActivity has unified TopBar back navigation
-    uikit_txt = (app_ctrl / "UiKit.java").read_text(encoding="utf-8")
-    assert "UiTheme.COLOR_BG_PAGE" in uikit_txt and "UiTheme.makeSwitchRow" in uikit_txt
+    # 3. Verify legacy UiKit wrapper is retired and activities use UiTheme directly
+    assert not (app_ctrl / "UiKit.java").exists(), "Legacy UiKit.java wrapper should be retired"
     rules_txt = (app_ctrl / "AppRulesActivity.java").read_text(encoding="utf-8")
     assert "UiTheme.makeTopBar(" in rules_txt and "this::finish" in rules_txt
 
@@ -5767,8 +5767,11 @@ def test_batches_123_social_scene_smart_charge_clean_share_and_v3_ui(tmp_path: P
     assert "VFS_TARGET=" in hw_txt
     assert 'elif [ "${NET_QDISC}" = "cake" ] && [ "${GAMING_NET}" = "1" ]; then' in hw_txt
 
-    tw_boot_txt = (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_tw_tweaks_boot.sh").read_text(encoding="utf-8")
-    assert "# Fast-path:" in tw_boot_txt
+    assert not (REPO_ROOT / "scripts" / "ksu_boot" / "nezha_tw_tweaks_boot.sh").exists()
+    th_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "tiles" / "TileHelper.java").read_text(encoding="utf-8")
+    assert "syncPropTile(" in th_txt and "togglePropTile(" in th_txt
+    qm_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "QuickModeHelper.java").read_text(encoding="utf-8")
+    assert "MODE_OVERVIEW_SMOOTH" in qm_txt and "MODE_OVERVIEW_ECO" in qm_txt and "MODE_OVERVIEW_GAMING" in qm_txt
 
     sc_txt = (REPO_ROOT / "app" / "src" / "com" / "nezha" / "control" / "scene" / "SmartSceneConfig.java").read_text(encoding="utf-8")
     for tok in (
@@ -6051,7 +6054,7 @@ public class TestNearAospHooks {
     for token in (
         "PROP_AOSP_TOUCH_FEEL",
         "PROP_AOSP_DIRECT_LAUNCH",
-        "PROP_AOSP_SMOOTH_LTPO",
+        "setAospSmoothLtpoEnabled",
         "setAospMemIoMode",
     ):
         assert token in main_txt, f"Missing {token} in MainActivity.java"

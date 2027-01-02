@@ -2,17 +2,14 @@ package com.nezha.control;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.app.StatusBarManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.graphics.Color;
 import android.graphics.Typeface;
-import android.graphics.drawable.Icon;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -490,19 +487,19 @@ public class MainActivity extends Activity {
         btnEco.setTextSize(14f);
         btnEco.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 12));
         ((LinearLayout.LayoutParams) btnEco.getLayoutParams()).topMargin = 0;
-        btnEco.setOnClickListener(v -> applyOverviewPreset("eco", "省電日常"));
+        btnEco.setOnClickListener(v -> applyQuickMode(QuickModeHelper.MODE_OVERVIEW_ECO));
         presetCard.addView(btnEco);
 
         Button btnSmooth = makeFullBtn("✨ 類原生順滑（推薦）", UiTheme.COLOR_ACCENT, Color.WHITE);
         btnSmooth.setTextSize(14f);
         btnSmooth.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 12));
-        btnSmooth.setOnClickListener(v -> applyOverviewPreset("smooth", "類原生順滑（推薦）"));
+        btnSmooth.setOnClickListener(v -> applyQuickMode(QuickModeHelper.MODE_OVERVIEW_SMOOTH));
         presetCard.addView(btnSmooth);
 
         Button btnGameFull = makeFullBtn("🔥 遊戲滿血", UiTheme.COLOR_AMBER, Color.BLACK);
         btnGameFull.setTextSize(14f);
         btnGameFull.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 12));
-        btnGameFull.setOnClickListener(v -> applyOverviewPreset("gaming", "遊戲滿血"));
+        btnGameFull.setOnClickListener(v -> applyQuickMode(QuickModeHelper.MODE_OVERVIEW_GAMING));
         presetCard.addView(btnGameFull);
         page.addView(presetCard);
 
@@ -1633,7 +1630,7 @@ public class MainActivity extends Activity {
         LinearLayout ksuCard = UiTheme.makeCard(this);
         ksuCard.addView(UiTheme.makeSectionHeader(this, "KernelSU 模組與內建開機腳本"));
         mBootScriptStatusTv = new TextView(this);
-        mBootScriptStatusTv.setText("ROM 內建 5 支開機腳本（/system_ext/etc/nezha/ksu_boot）：檢查中...");
+        mBootScriptStatusTv.setText("ROM 內建 4 支開機腳本（/system_ext/etc/nezha/ksu_boot）：檢查中...");
         mBootScriptStatusTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         mBootScriptStatusTv.setTextSize(12f);
         ksuCard.addView(mBootScriptStatusTv);
@@ -2171,7 +2168,7 @@ public class MainActivity extends Activity {
                 mQtBypass.setActive(bypass, bypass ? "直供系統中" : (chargeLim > 0 ? ("上限 " + chargeLim + "%") : (alarmChargeOn ? "鬧鐘護電中" : "正常充電")));
                 mQtGamingNet.setActive(gamingNetOn && "cake".equals(netQdisc), (gamingNetOn && "cake".equals(netQdisc)) ? "CAKE 加速中" : ("佇列 " + netQdisc));
 
-                mBootScriptStatusTv.setText("ROM 內建 5 支開機腳本狀態：" + bootSyncSummary + "（三清刷機免接電腦自動部署）");
+                mBootScriptStatusTv.setText("ROM 內建 4 支開機腳本狀態：" + bootSyncSummary + "（三清刷機免接電腦自動部署）");
                 mSmartSceneStatusTv.setText(sceneStatusLine);
 
                 mPkgCacheBanner.setVisibility(cacheMismatch ? View.VISIBLE : View.GONE);
@@ -2238,100 +2235,29 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void applyOverviewPreset(String presetKey, String presetLabel) {
-        if (!requireRootOrWarn()) return;
-        mExecutor.execute(() -> {
-            if ("eco".equals(presetKey)) {
-                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_SMOOTH_LTPO, "1");
-                KernelTuningHelper.setAospSmoothMode(false);
-                PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "0");
-                PrivilegedHelper.setProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "0");
-                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1");
-                SpeakerAudioHelper.applyProfile("stock");
-            } else if ("smooth".equals(presetKey)) {
-                PrivilegedHelper.setProp(NezhaProps.PROP_FAST_AUTO_BRIGHTNESS, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_SMOOTH_LTPO, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1");
-                KernelTuningHelper.setAospMemIoMode(true);
-                KernelTuningHelper.setAospSmoothMode(true);
-                PrivilegedHelper.setProp(NezhaProps.PROP_GAMING_NET, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_NET_QDISC, "cake");
-                SuExecutor.execRoot(com.nezha.control.scene.SmartSceneConfig.buildQdiscApplySnippet("cake"));
-                SpeakerAudioHelper.applyProfile("stock");
-            } else if ("gaming".equals(presetKey)) {
-                PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_GAMING_NET, "1");
-                PrivilegedHelper.setProp(NezhaProps.PROP_NET_QDISC, "cake");
-                SuExecutor.execRoot(com.nezha.control.scene.SmartSceneConfig.buildQdiscApplySnippet("cake"));
-                SpeakerAudioHelper.applyProfile("gaming");
-            }
-            mMainHandler.post(() -> {
-                if (!isUiAlive()) return;
-                Toast.makeText(this, "已套用「" + presetLabel + "」模式", Toast.LENGTH_SHORT).show();
-                refreshAllStatesAsync();
-            });
-        });
-    }
-
     private void addTwoColTileGrid(LinearLayout parent, List<Integer> indices) {
         for (int i = 0; i < indices.size(); i += 2) {
             final int idxA = indices.get(i);
             Button btnA = UiTheme.makePillButton(
                     this, "+ " + QS_TILE_LABELS[idxA], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY
             );
-            btnA.setOnClickListener(v -> requestPinTile(QS_TILE_CLASSES[idxA], QS_TILE_LABELS[idxA], QS_TILE_ICONS[idxA]));
+            btnA.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
+                    this, QS_TILE_CLASSES[idxA], QS_TILE_LABELS[idxA], QS_TILE_ICONS[idxA]
+            ));
 
             if (i + 1 < indices.size()) {
                 final int idxB = indices.get(i + 1);
                 Button btnB = UiTheme.makePillButton(
                         this, "+ " + QS_TILE_LABELS[idxB], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY
                 );
-                btnB.setOnClickListener(v -> requestPinTile(QS_TILE_CLASSES[idxB], QS_TILE_LABELS[idxB], QS_TILE_ICONS[idxB]));
+                btnB.setOnClickListener(v -> com.nezha.control.tiles.TileHelper.requestPinTile(
+                        this, QS_TILE_CLASSES[idxB], QS_TILE_LABELS[idxB], QS_TILE_ICONS[idxB]
+                ));
                 parent.addView(makeTwoColRow(btnA, btnB));
             } else {
                 View spacer = new View(this);
                 parent.addView(makeTwoColRow(btnA, spacer));
             }
-        }
-    }
-
-    private void requestPinTile(Class<?> serviceCls, String label, int iconRes) {
-        if (Build.VERSION.SDK_INT < 33) {
-            Toast.makeText(this, "請手動從控制中心編輯新增「" + label + "」", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        try {
-            StatusBarManager sbm = getSystemService(StatusBarManager.class);
-            if (sbm == null) {
-                Toast.makeText(this, "無法存取 StatusBarManager", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            sbm.requestAddTileService(
-                    new ComponentName(this, serviceCls),
-                    label,
-                    Icon.createWithResource(this, iconRes),
-                    getMainExecutor(),
-                    resultCode -> {
-                        if (!isUiAlive()) return;
-                        if (resultCode == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED) {
-                            Toast.makeText(this, "已將「" + label + "」釘選至控制中心", Toast.LENGTH_SHORT).show();
-                        } else if (resultCode == StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED) {
-                            Toast.makeText(this, "「" + label + "」已在控制中心中", Toast.LENGTH_SHORT).show();
-                        } else {
-                            Toast.makeText(this, "可手動於控制中心編輯加入「" + label + "」", Toast.LENGTH_SHORT).show();
-                        }
-                    }
-            );
-        } catch (Throwable t) {
-            Toast.makeText(this, "請手動於控制中心編輯加入「" + label + "」", Toast.LENGTH_SHORT).show();
         }
     }
 

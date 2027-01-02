@@ -7,16 +7,31 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.drawable.Icon;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.quicksettings.Tile;
 import android.service.quicksettings.TileService;
 import android.widget.Toast;
 
+import com.nezha.control.PrivilegedHelper;
+
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
 /**
- * Shared Quick Settings helper for all 10 NezhaControl tiles under {@code com.nezha.control.tiles}.
- * Enforces Android 14+ {@link TileService#startActivityAndCollapse(PendingIntent)} for entry tiles
- * and clean one-tap {@link StatusBarManager#requestAddTileService} pinning.
+ * Shared Quick Settings helper for NezhaControl tiles.
+ * Reuses a single shared background executor across property tiles, enforces
+ * Android 14+ {@link TileService#startActivityAndCollapse(PendingIntent)}, and
+ * provides one-tap {@link StatusBarManager#requestAddTileService} pinning.
  */
 public final class TileHelper {
+
+    public interface BoolCallback {
+        void onDone(boolean enabled);
+    }
+
+    private static final ExecutorService SHARED_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
     private TileHelper() {
     }
@@ -34,6 +49,66 @@ public final class TileHelper {
             t.setSubtitle(subtitle);
         }
         t.updateTile();
+    }
+
+    /**
+     * Read a boolean system property on the shared executor and refresh the tile state.
+     */
+    public static void syncPropTile(
+            TileService svc,
+            String propKey,
+            boolean defaultVal,
+            String label,
+            String subOn,
+            String subOff
+    ) {
+        SHARED_EXECUTOR.execute(() -> {
+            boolean enabled = PrivilegedHelper.getPropBool(propKey, defaultVal);
+            MAIN_HANDLER.post(() -> updateTile(
+                    svc,
+                    enabled ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE,
+                    label,
+                    enabled ? subOn : subOff
+            ));
+        });
+    }
+
+    /**
+     * Toggle a boolean system property on the shared executor, run optional live callback,
+     * update the tile UI, and show optional Toast feedback.
+     */
+    public static void togglePropTile(
+            TileService svc,
+            String propKey,
+            boolean defaultVal,
+            String label,
+            String subOn,
+            String subOff,
+            String toastOn,
+            String toastOff,
+            BoolCallback afterSet
+    ) {
+        SHARED_EXECUTOR.execute(() -> {
+            boolean cur = PrivilegedHelper.getPropBool(propKey, defaultVal);
+            boolean next = !cur;
+            boolean ok = PrivilegedHelper.setProp(propKey, next ? "1" : "0");
+            if (ok && afterSet != null) {
+                afterSet.onDone(next);
+            }
+            boolean actual = ok ? next : cur;
+            MAIN_HANDLER.post(() -> {
+                updateTile(
+                        svc,
+                        actual ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE,
+                        label,
+                        actual ? subOn : subOff
+                );
+                String msg = ok ? (actual ? toastOn : toastOff) : "切換失敗（請確認 Root 授權）";
+                if (msg != null && !msg.isEmpty()) {
+                    Toast.makeText(svc.getApplicationContext(), msg, Toast.LENGTH_SHORT).show();
+                }
+            });
+        });
     }
 
     /**

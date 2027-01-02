@@ -62,22 +62,22 @@ public class HiddenAppsActivity extends Activity {
 
         mRootLayout = new LinearLayout(this);
         mRootLayout.setOrientation(LinearLayout.VERTICAL);
-        mRootLayout.setBackgroundColor(UiKit.COLOR_BG_PAGE);
+        mRootLayout.setBackgroundColor(UiTheme.COLOR_BG_PAGE);
         mRootLayout.setFitsSystemWindows(true);
 
-        mRootLayout.addView(UiKit.makeTopBar(this, "隱藏應用空間（ROM 原生零外掛）", this::finish));
+        mRootLayout.addView(UiTheme.makeTopBar(this, "隱藏應用空間（ROM 原生零外掛）", this::finish));
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        int p = UiKit.dp(this, 14);
+        int p = UiTheme.dp(this, 14);
         body.setPadding(p, p, p, p);
 
         // Card 1: Master Switch, Space Lock & Target Scope Switches
-        LinearLayout ctrlCard = UiKit.makeCard(this);
-        ctrlCard.addView(UiKit.makeSectionHeader(this, "隱藏引擎與隱身範圍控制"));
+        LinearLayout ctrlCard = UiTheme.makeCard(this);
+        ctrlCard.addView(UiTheme.makeSectionHeader(this, "隱藏引擎與隱身範圍控制"));
 
-        mSwMasterEnable = UiKit.addSwitchRow(
+        mSwMasterEnable = UiTheme.makeSwitchRow(
                 this, ctrlCard,
                 "啟用 ROM 原生隱藏引擎",
                 "即時透過 services.jar AppsFilterBase 過濾套件可見性（核心系統與自查永不攔截）",
@@ -87,7 +87,7 @@ public class HiddenAppsActivity extends Activity {
             if (!mSyncingUi) toggleMasterAsync(checked);
         });
 
-        mSwSpaceLock = UiKit.addSwitchRow(
+        mSwSpaceLock = UiTheme.makeSwitchRow(
                 this, ctrlCard,
                 "進入空間時啟用指紋／密碼鎖",
                 "使用系統裝置憑證驗證（未設螢幕鎖時自動提示）",
@@ -97,9 +97,9 @@ public class HiddenAppsActivity extends Activity {
             if (!mSyncingUi) toggleSpaceLockAsync(checked);
         });
 
-        ctrlCard.addView(UiKit.makeDivider(this));
+        ctrlCard.addView(UiTheme.makeDivider(this));
 
-        mSwPlayStore = UiKit.addSwitchRow(
+        mSwPlayStore = UiTheme.makeSwitchRow(
                 this, ctrlCard,
                 "對 Play 商店隱藏 (com.android.vending)",
                 "預設開啟：Play 商店不會偵測或提示更新已隱藏 App",
@@ -109,7 +109,7 @@ public class HiddenAppsActivity extends Activity {
             if (!mSyncingUi) { mConfig.hideFromPlayStore = checked; saveConfigAsync(); }
         });
 
-        mSwLauncher = UiKit.addSwitchRow(
+        mSwLauncher = UiTheme.makeSwitchRow(
                 this, ctrlCard,
                 "對桌面與抽屜隱藏",
                 "預設開啟：隱藏 com.miui.home / 全域桌面圖示",
@@ -119,7 +119,7 @@ public class HiddenAppsActivity extends Activity {
             if (!mSyncingUi) { mConfig.hideFromLauncher = checked; saveConfigAsync(); }
         });
 
-        mSwSystemApps = UiKit.addSwitchRow(
+        mSwSystemApps = UiTheme.makeSwitchRow(
                 this, ctrlCard,
                 "對非核心系統與掃描 App 隱藏",
                 "預設開啟：對小米應用商店、安全掃描與分析等隱藏（保留設定／權限／安裝器運作）",
@@ -129,7 +129,7 @@ public class HiddenAppsActivity extends Activity {
             if (!mSyncingUi) { mConfig.hideFromSystemApps = checked; saveConfigAsync(); }
         });
 
-        mSwThirdParty = UiKit.addSwitchRow(
+        mSwThirdParty = UiTheme.makeSwitchRow(
                 this, ctrlCard,
                 "對其他所有第三方 App 隱藏",
                 "預設開啟：防止其他 App 探測已安裝列表",
@@ -139,7 +139,7 @@ public class HiddenAppsActivity extends Activity {
             if (!mSyncingUi) { mConfig.hideFromThirdParty = checked; saveConfigAsync(); }
         });
 
-        mSwGms = UiKit.addSwitchRow(
+        mSwGms = UiTheme.makeSwitchRow(
                 this, ctrlCard,
                 "對 Google 服務 (GMS / GSF) 隱藏",
                 "⚠ 預設關閉：開啟後可能影響該隱藏 App 的 Google 登入或推播通知",
@@ -149,19 +149,19 @@ public class HiddenAppsActivity extends Activity {
             if (!mSyncingUi) { mConfig.hideFromGms = checked; saveConfigAsync(); }
         });
 
-        ctrlCard.addView(UiKit.makeDivider(this));
+        ctrlCard.addView(UiTheme.makeDivider(this));
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button applyRefreshBtn = UiKit.makePillButton(this, "立即刷新桌面與 Play 商店", UiKit.COLOR_BLUE, Color.WHITE);
+        Button applyRefreshBtn = UiTheme.makePillButton(this, "立即刷新桌面與 Play 商店", UiTheme.COLOR_ACCENT, Color.WHITE);
         LinearLayout.LayoutParams arLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.2f);
-        arLp.rightMargin = UiKit.dp(this, 6);
+        arLp.rightMargin = UiTheme.dp(this, 6);
         applyRefreshBtn.setLayoutParams(arLp);
         applyRefreshBtn.setOnClickListener(v -> applyAndRefreshAsync());
         btnRow.addView(applyRefreshBtn);
 
-        Button unhideAllBtn = UiKit.makePillButton(this, "一鍵解除全部隱藏", UiKit.COLOR_RED, Color.WHITE);
+        Button unhideAllBtn = UiTheme.makePillButton(this, "一鍵解除全部隱藏", UiTheme.COLOR_RED, Color.WHITE);
         unhideAllBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         unhideAllBtn.setOnClickListener(v -> unhideAllAsync());
         btnRow.addView(unhideAllBtn);
@@ -170,8 +170,8 @@ public class HiddenAppsActivity extends Activity {
         body.addView(ctrlCard);
 
         // Card 1.5: Wave 3 Selective Caller Rules (HMA-style per-caller hiding)
-        LinearLayout callerCard = UiKit.makeCard(this);
-        callerCard.addView(UiKit.makeSectionHeader(this, "選擇性隱藏規則組（類 HMA · 依查詢方隱藏）"));
+        LinearLayout callerCard = UiTheme.makeCard(this);
+        callerCard.addView(UiTheme.makeSectionHeader(this, "選擇性隱藏規則組（類 HMA · 依查詢方隱藏）"));
 
         TextView boundaryTv = new TextView(this);
         boundaryTv.setText(
@@ -180,12 +180,12 @@ public class HiddenAppsActivity extends Activity {
                         + "若對方改用底層 syscall 或掃描 /sdcard/Android/data/ 目錄名稱，純 ROM Java 層無法攔截。\n"
                         + "提示：儲存後會自動遞增 hide_apps_ver 即時生效，建議同時清除受限 App 快取。"
         );
-        boundaryTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        boundaryTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         boundaryTv.setTextSize(11.5f);
-        boundaryTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        boundaryTv.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         callerCard.addView(boundaryTv);
 
-        Button callerBtn = UiKit.makePillButton(this, "新增／管理選擇性隱藏規則組", UiKit.COLOR_BLUE, Color.WHITE);
+        Button callerBtn = UiTheme.makePillButton(this, "新增／管理選擇性隱藏規則組", UiTheme.COLOR_ACCENT, Color.WHITE);
         callerBtn.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -194,23 +194,23 @@ public class HiddenAppsActivity extends Activity {
         body.addView(callerCard);
 
         // Card 2: Third-party User Apps Selection & Direct Launch
-        LinearLayout listCard = UiKit.makeCard(this);
-        listCard.addView(UiKit.makeSectionHeader(this, "已下載第三方 App 空間（系統核心永不可隱藏）"));
+        LinearLayout listCard = UiTheme.makeCard(this);
+        listCard.addView(UiTheme.makeSectionHeader(this, "已下載第三方 App 空間（系統核心永不可隱藏）"));
 
         mSummaryTv = new TextView(this);
         mSummaryTv.setText("正在載入已下載第三方 App...");
-        mSummaryTv.setTextColor(UiKit.COLOR_CYAN);
+        mSummaryTv.setTextColor(UiTheme.COLOR_ACCENT);
         mSummaryTv.setTextSize(12f);
-        mSummaryTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        mSummaryTv.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         listCard.addView(mSummaryTv);
 
         EditText searchEt = new EditText(this);
         searchEt.setHint("搜尋第三方 App 名稱或套件名...");
-        searchEt.setHintTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        searchEt.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        searchEt.setHintTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        searchEt.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         searchEt.setSingleLine(true);
-        searchEt.setBackground(UiKit.roundedRect(this, UiKit.COLOR_BG_ELEVATED, 10, UiKit.COLOR_BORDER));
-        searchEt.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
+        searchEt.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_ELEVATED, 10, UiTheme.COLOR_BORDER));
+        searchEt.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 8), UiTheme.dp(this, 12), UiTheme.dp(this, 8));
         searchEt.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -223,7 +223,7 @@ public class HiddenAppsActivity extends Activity {
 
         mAppsContainer = new LinearLayout(this);
         mAppsContainer.setOrientation(LinearLayout.VERTICAL);
-        mAppsContainer.setPadding(0, UiKit.dp(this, 8), 0, 0);
+        mAppsContainer.setPadding(0, UiTheme.dp(this, 8), 0, 0);
         listCard.addView(mAppsContainer);
 
         body.addView(listCard);
@@ -338,14 +338,14 @@ public class HiddenAppsActivity extends Activity {
 
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setBackground(UiKit.roundedRect(this, UiKit.COLOR_BG_ELEVATED, 12,
-                    hidden ? UiKit.COLOR_CYAN : UiKit.COLOR_BORDER));
-            int pad = UiKit.dp(this, 10);
+            card.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_ELEVATED, 12,
+                    hidden ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BORDER));
+            int pad = UiTheme.dp(this, 10);
             card.setPadding(pad, pad, pad, pad);
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            cLp.bottomMargin = UiKit.dp(this, 8);
+            cLp.bottomMargin = UiTheme.dp(this, 8);
             card.setLayoutParams(cLp);
 
             LinearLayout topRow = new LinearLayout(this);
@@ -358,26 +358,26 @@ public class HiddenAppsActivity extends Activity {
 
             TextView nameTv = new TextView(this);
             nameTv.setText(item.label + (hidden ? "  [已隱藏]" : ""));
-            nameTv.setTextColor(hidden ? UiKit.COLOR_CYAN : UiKit.COLOR_TEXT_PRIMARY);
+            nameTv.setTextColor(hidden ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_TEXT_PRIMARY);
             nameTv.setTextSize(14f);
             nameTv.setTypeface(Typeface.DEFAULT_BOLD);
             infoCol.addView(nameTv);
 
             TextView pkgTv = new TextView(this);
             pkgTv.setText(item.packageName);
-            pkgTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+            pkgTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
             pkgTv.setTextSize(11.5f);
             infoCol.addView(pkgTv);
 
             topRow.addView(infoCol);
 
             if (hidden) {
-                Button launchBtn = UiKit.makePillButton(this, "直接啟動", UiKit.COLOR_GREEN, Color.WHITE);
+                Button launchBtn = UiTheme.makePillButton(this, "直接啟動", UiTheme.COLOR_GREEN, Color.WHITE);
                 launchBtn.setTextSize(11.5f);
                 LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 );
-                lLp.rightMargin = UiKit.dp(this, 8);
+                lLp.rightMargin = UiTheme.dp(this, 8);
                 launchBtn.setLayoutParams(lLp);
                 launchBtn.setOnClickListener(v -> launchHiddenApp(item.packageName));
                 topRow.addView(launchBtn);

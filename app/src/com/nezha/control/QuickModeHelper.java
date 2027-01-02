@@ -13,11 +13,51 @@ public final class QuickModeHelper {
     public static final String MODE_MOBILE_4G = "mobile_4g";
     public static final String MODE_GAMING = "gaming";
     public static final String MODE_SLEEP = "sleep";
+    public static final String MODE_OVERVIEW_ECO = "overview_eco";
+    public static final String MODE_OVERVIEW_SMOOTH = "overview_smooth";
+    public static final String MODE_OVERVIEW_GAMING = "overview_gaming";
 
     private QuickModeHelper() {
     }
 
     public static OpResult applyMode(Context ctx, String mode) {
+        if (MODE_OVERVIEW_ECO.equals(mode)) {
+            PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_SMOOTH_LTPO, "1");
+            KernelTuningHelper.setAospSmoothMode(false);
+            PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "0");
+            PrivilegedHelper.setProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "0");
+            PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1");
+            SpeakerAudioHelper.applyProfile(SpeakerAudioHelper.PROFILE_STOCK);
+            return new OpResult(true, "已套用「省電日常」模式");
+        }
+        if (MODE_OVERVIEW_SMOOTH.equals(mode)) {
+            PrivilegedHelper.setProp(NezhaProps.PROP_FAST_AUTO_BRIGHTNESS, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_SMOOTH_LTPO, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1");
+            KernelTuningHelper.setAospMemIoMode(true);
+            KernelTuningHelper.setAospSmoothMode(true);
+            PrivilegedHelper.setProp(NezhaProps.PROP_GAMING_NET, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_NET_QDISC, "cake");
+            SuExecutor.execRoot(SmartSceneConfig.buildQdiscApplySnippet("cake"));
+            SpeakerAudioHelper.applyProfile(SpeakerAudioHelper.PROFILE_STOCK);
+            return new OpResult(true, "已套用「類原生順滑（推薦）」模式");
+        }
+        if (MODE_OVERVIEW_GAMING.equals(mode)) {
+            PrivilegedHelper.setProp(NezhaProps.PROP_UCLAMP_SMOOTH, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_UNLOCK_FPS_THROTTLE, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_RELAX_BG_KILL, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_TOUCH_FEEL, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_AOSP_DIRECT_LAUNCH, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_GAMING_NET, "1");
+            PrivilegedHelper.setProp(NezhaProps.PROP_NET_QDISC, "cake");
+            SuExecutor.execRoot(SmartSceneConfig.buildQdiscApplySnippet("cake"));
+            SpeakerAudioHelper.applyProfile(SpeakerAudioHelper.PROFILE_GAMING);
+            return new OpResult(true, "已套用「遊戲滿血」模式");
+        }
         if (MODE_HOME_WIFI.equals(mode)) {
             String cmd = "setprop " + NezhaProps.PROP_GAMING_NET + " 0\n"
                     + "setprop " + NezhaProps.PROP_NET_QDISC + " fq\n"

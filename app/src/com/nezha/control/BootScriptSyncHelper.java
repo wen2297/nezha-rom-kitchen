@@ -23,9 +23,10 @@ public final class BootScriptSyncHelper {
 
     public static final String[] SERVICE_D_SCRIPTS = {
             "nezha_hw_boot.sh",
-            "nezha_firewall_boot.sh",
-            "nezha_tw_tweaks_boot.sh"
+            "nezha_firewall_boot.sh"
     };
+
+    public static final int TOTAL_SCRIPTS = POST_FS_SCRIPTS.length + SERVICE_D_SCRIPTS.length;
 
     private static final AtomicBoolean sSyncedThisProcess = new AtomicBoolean(false);
 
@@ -33,8 +34,9 @@ public final class BootScriptSyncHelper {
     }
 
     /**
-     * Build POSIX sh snippet that ensures all 5 built-in boot scripts are synced into /data/adb/
-     * (writes only when missing or content differs via `cmp -s` to prevent flash wear) and echoes
+     * Build POSIX sh snippet that ensures all 4 built-in boot scripts are synced into /data/adb/
+     * (writes only when missing or content differs via `cmp -s` to prevent flash wear),
+     * cleans up the retired redundant `nezha_tw_tweaks_boot.sh`, and echoes
      * `BOOT_SYNC=<installed_count>/<total>:<updated_count>`.
      */
     public static String buildSyncShellSnippet(boolean applyLiveIfUpdated) {
@@ -45,6 +47,7 @@ public final class BootScriptSyncHelper {
         sb.append("INST=0; UPD=0\n");
         sb.append("if [ -d /data/adb ]; then\n");
         sb.append("  mkdir -p /data/adb/post-fs-data.d /data/adb/service.d 2>/dev/null || true\n");
+        sb.append("  rm -f /data/adb/service.d/nezha_tw_tweaks_boot.sh 2>/dev/null || true\n");
         for (String s : POST_FS_SCRIPTS) {
             appendOneSync(sb, "/data/adb/post-fs-data.d", s);
         }
@@ -57,7 +60,7 @@ public final class BootScriptSyncHelper {
             sb.append("  fi\n");
         }
         sb.append("fi\n");
-        sb.append("echo \"BOOT_SYNC=${INST}/5:${UPD}\"\n");
+        sb.append("echo \"BOOT_SYNC=${INST}/").append(TOTAL_SCRIPTS).append(":${UPD}\"\n");
         return sb.toString();
     }
 
@@ -103,7 +106,7 @@ public final class BootScriptSyncHelper {
                 if (t.startsWith("BOOT_SYNC=")) {
                     String payload = t.substring("BOOT_SYNC=".length());
                     String[] parts = payload.split(":");
-                    String count = parts.length > 0 ? parts[0] : "0/5";
+                    String count = parts.length > 0 ? parts[0] : ("0/" + TOTAL_SCRIPTS);
                     int upd = 0;
                     if (parts.length > 1) {
                         try {

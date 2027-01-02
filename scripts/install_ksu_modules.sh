@@ -262,12 +262,12 @@ install_upgrade_cleaner() {
     deploy_one_boot_script "/data/adb/post-fs-data.d" "nezha_upgrade_cleaner.sh"
     adb_cmd shell 'su -c "getprop ro.build.version.incremental > /data/adb/nezha_last_build.ver"' >/dev/null 2>&1 || true
 
-    # service.d (late boot, one-shot)
+    # service.d (late boot, one-shot; Taiwan NTP consolidated into nezha_hw_boot.sh)
     deploy_one_boot_script "/data/adb/service.d" "nezha_hw_boot.sh"
     deploy_one_boot_script "/data/adb/service.d" "nezha_firewall_boot.sh"
-    deploy_one_boot_script "/data/adb/service.d" "nezha_tw_tweaks_boot.sh"
+    adb_cmd shell 'su -c "rm -f /data/adb/service.d/nezha_tw_tweaks_boot.sh"' >/dev/null 2>&1 || true
 
-    log_ok "[開機腳本] 5 支開機腳本部署完成（post-fs-data.d: 2 / service.d: 3，權限 0755）！"
+    log_ok "[開機腳本] 4 支開機腳本部署完成（post-fs-data.d: 2 / service.d: 2，權限 0755）！"
 }
 
 if [[ "${CLEANER_ONLY}" -eq 0 ]]; then

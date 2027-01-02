@@ -114,22 +114,22 @@ public class DebloatManagerActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(UiKit.COLOR_BG_PAGE);
+        root.setBackgroundColor(UiTheme.COLOR_BG_PAGE);
         root.setFitsSystemWindows(true);
 
-        root.addView(UiKit.makeTopBar(this, "系統應用管理（凍結箱／安全移除）", this::finish));
+        root.addView(UiTheme.makeTopBar(this, "系統應用管理（凍結箱／安全移除）", this::finish));
 
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.VERTICAL);
-        controls.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 8));
+        controls.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 8));
 
         EditText search = new EditText(this);
         search.setHint("搜尋系統 App 名稱或套件名...");
-        search.setHintTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        search.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        search.setHintTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        search.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         search.setSingleLine(true);
-        search.setBackground(UiKit.roundedRect(this, UiKit.COLOR_BG_CARD, 12, UiKit.COLOR_BORDER));
-        search.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 10), UiKit.dp(this, 14), UiKit.dp(this, 10));
+        search.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_CARD, 12, UiTheme.COLOR_BORDER));
+        search.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 10), UiTheme.dp(this, 14), UiTheme.dp(this, 10));
         search.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -142,7 +142,7 @@ public class DebloatManagerActivity extends Activity {
 
         LinearLayout filterRow = new LinearLayout(this);
         filterRow.setOrientation(LinearLayout.HORIZONTAL);
-        filterRow.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 6));
+        filterRow.setPadding(0, UiTheme.dp(this, 10), 0, UiTheme.dp(this, 6));
 
         mBtnAll = makeFilterBtn("全部", FILTER_ALL);
         mBtnEnabled = makeFilterBtn("啟用中", FILTER_ENABLED);
@@ -160,12 +160,12 @@ public class DebloatManagerActivity extends Activity {
 
         mSummaryTv = new TextView(this);
         mSummaryTv.setText("掃描系統預載 App 中...");
-        mSummaryTv.setTextColor(UiKit.COLOR_CYAN);
+        mSummaryTv.setTextColor(UiTheme.COLOR_ACCENT);
         mSummaryTv.setTextSize(12f);
         mSummaryTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         summaryRow.addView(mSummaryTv);
 
-        Button restoreAllBtn = UiKit.makePillButton(this, "全部還原", UiKit.COLOR_GREEN, Color.WHITE);
+        Button restoreAllBtn = UiTheme.makePillButton(this, "全部還原", UiTheme.COLOR_GREEN, Color.WHITE);
         restoreAllBtn.setOnClickListener(v -> restoreAllAsync());
         summaryRow.addView(restoreAllBtn);
 
@@ -173,7 +173,7 @@ public class DebloatManagerActivity extends Activity {
         root.addView(controls);
 
         ListView lv = new ListView(this);
-        lv.setDividerHeight(UiKit.dp(this, 1));
+        lv.setDividerHeight(UiTheme.dp(this, 1));
         lv.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         mAdapter = new AppAdapter();
         lv.setAdapter(mAdapter);
@@ -191,11 +191,11 @@ public class DebloatManagerActivity extends Activity {
     }
 
     private Button makeFilterBtn(String label, int mode) {
-        Button b = UiKit.makePillButton(this, label, UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        Button b = UiTheme.makePillButton(this, label, UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         b.setTextSize(12f);
-        b.setPadding(UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6), UiKit.dp(this, 6));
+        b.setPadding(UiTheme.dp(this, 6), UiTheme.dp(this, 6), UiTheme.dp(this, 6), UiTheme.dp(this, 6));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        lp.rightMargin = UiKit.dp(this, 5);
+        lp.rightMargin = UiTheme.dp(this, 5);
         b.setLayoutParams(lp);
         b.setOnClickListener(v -> {
             mFilterMode = mode;
@@ -213,8 +213,8 @@ public class DebloatManagerActivity extends Activity {
     }
 
     private void styleFilter(Button b, boolean active) {
-        b.setBackground(UiKit.roundedRect(this, active ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
-        b.setTextColor(active ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
+        b.setBackground(UiTheme.roundedRect(this, active ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, 0));
+        b.setTextColor(active ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
     }
 
     private void loadPackagesAsync() {
@@ -359,24 +359,24 @@ public class DebloatManagerActivity extends Activity {
 
             LinearLayout row = new LinearLayout(DebloatManagerActivity.this);
             row.setOrientation(LinearLayout.VERTICAL);
-            row.setBackgroundColor(UiKit.COLOR_BG_CARD);
-            int p = UiKit.dp(DebloatManagerActivity.this, 12);
-            row.setPadding(p, UiKit.dp(DebloatManagerActivity.this, 10), p, UiKit.dp(DebloatManagerActivity.this, 10));
+            row.setBackgroundColor(UiTheme.COLOR_BG_CARD);
+            int p = UiTheme.dp(DebloatManagerActivity.this, 12);
+            row.setPadding(p, UiTheme.dp(DebloatManagerActivity.this, 10), p, UiTheme.dp(DebloatManagerActivity.this, 10));
 
             String badge;
             int badgeColor;
             if (item.coreProtected) {
                 badge = "🔒 核心保護";
-                badgeColor = UiKit.COLOR_AMBER;
+                badgeColor = UiTheme.COLOR_AMBER;
             } else if (item.state == STATE_REMOVED) {
                 badge = "已移除";
-                badgeColor = UiKit.COLOR_RED;
+                badgeColor = UiTheme.COLOR_RED;
             } else if (item.state == STATE_FROZEN) {
                 badge = "已凍結";
-                badgeColor = UiKit.COLOR_CYAN;
+                badgeColor = UiTheme.COLOR_ACCENT;
             } else {
                 badge = "啟用中";
-                badgeColor = UiKit.COLOR_GREEN;
+                badgeColor = UiTheme.COLOR_GREEN;
             }
 
             LinearLayout header = new LinearLayout(DebloatManagerActivity.this);
@@ -385,7 +385,7 @@ public class DebloatManagerActivity extends Activity {
 
             TextView nameTv = new TextView(DebloatManagerActivity.this);
             nameTv.setText(item.displayName);
-            nameTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+            nameTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
             nameTv.setTextSize(14f);
             nameTv.setTypeface(Typeface.DEFAULT_BOLD);
             nameTv.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -401,9 +401,9 @@ public class DebloatManagerActivity extends Activity {
 
             TextView pkgTv = new TextView(DebloatManagerActivity.this);
             pkgTv.setText(item.packageName);
-            pkgTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+            pkgTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
             pkgTv.setTextSize(11.5f);
-            pkgTv.setPadding(0, UiKit.dp(DebloatManagerActivity.this, 2), 0, UiKit.dp(DebloatManagerActivity.this, 8));
+            pkgTv.setPadding(0, UiTheme.dp(DebloatManagerActivity.this, 2), 0, UiTheme.dp(DebloatManagerActivity.this, 8));
             row.addView(pkgTv);
 
             LinearLayout btnRow = new LinearLayout(DebloatManagerActivity.this);
@@ -411,32 +411,32 @@ public class DebloatManagerActivity extends Activity {
             btnRow.setGravity(Gravity.END);
 
             if (item.coreProtected) {
-                Button lockBtn = UiKit.makePillButton(DebloatManagerActivity.this, "核心保護（已鎖定）", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_SECONDARY);
+                Button lockBtn = UiTheme.makePillButton(DebloatManagerActivity.this, "核心保護（已鎖定）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
                 lockBtn.setEnabled(false);
                 btnRow.addView(lockBtn);
             } else if (item.state == STATE_REMOVED) {
-                Button restoreBtn = UiKit.makePillButton(DebloatManagerActivity.this, "一鍵還原 (install-existing)", UiKit.COLOR_GREEN, Color.WHITE);
+                Button restoreBtn = UiTheme.makePillButton(DebloatManagerActivity.this, "一鍵還原 (install-existing)", UiTheme.COLOR_GREEN, Color.WHITE);
                 restoreBtn.setOnClickListener(v -> execPkgActionAsync(item, STATE_ENABLED));
                 btnRow.addView(restoreBtn);
             } else if (item.state == STATE_FROZEN) {
-                Button unfreezeBtn = UiKit.makePillButton(DebloatManagerActivity.this, "解凍恢復", UiKit.COLOR_GREEN, Color.WHITE);
+                Button unfreezeBtn = UiTheme.makePillButton(DebloatManagerActivity.this, "解凍恢復", UiTheme.COLOR_GREEN, Color.WHITE);
                 unfreezeBtn.setOnClickListener(v -> execPkgActionAsync(item, STATE_ENABLED));
                 btnRow.addView(unfreezeBtn);
 
-                Button rmBtn = UiKit.makePillButton(DebloatManagerActivity.this, "為使用者移除", UiKit.COLOR_RED, Color.WHITE);
+                Button rmBtn = UiTheme.makePillButton(DebloatManagerActivity.this, "為使用者移除", UiTheme.COLOR_RED, Color.WHITE);
                 LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rLp.leftMargin = UiKit.dp(DebloatManagerActivity.this, 8);
+                rLp.leftMargin = UiTheme.dp(DebloatManagerActivity.this, 8);
                 rmBtn.setLayoutParams(rLp);
                 rmBtn.setOnClickListener(v -> confirmUninstall(item));
                 btnRow.addView(rmBtn);
             } else {
-                Button freezeBtn = UiKit.makePillButton(DebloatManagerActivity.this, "安全凍結（推薦）", UiKit.COLOR_BLUE, Color.WHITE);
+                Button freezeBtn = UiTheme.makePillButton(DebloatManagerActivity.this, "安全凍結（推薦）", UiTheme.COLOR_ACCENT, Color.WHITE);
                 freezeBtn.setOnClickListener(v -> execPkgActionAsync(item, STATE_FROZEN));
                 btnRow.addView(freezeBtn);
 
-                Button rmBtn = UiKit.makePillButton(DebloatManagerActivity.this, "移除(用戶0)", UiKit.COLOR_RED, Color.WHITE);
+                Button rmBtn = UiTheme.makePillButton(DebloatManagerActivity.this, "移除(用戶0)", UiTheme.COLOR_RED, Color.WHITE);
                 LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                rLp.leftMargin = UiKit.dp(DebloatManagerActivity.this, 8);
+                rLp.leftMargin = UiTheme.dp(DebloatManagerActivity.this, 8);
                 rmBtn.setLayoutParams(rLp);
                 rmBtn.setOnClickListener(v -> confirmUninstall(item));
                 btnRow.addView(rmBtn);

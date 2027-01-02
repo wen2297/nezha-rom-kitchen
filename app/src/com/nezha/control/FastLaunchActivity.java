@@ -81,34 +81,34 @@ public class FastLaunchActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(UiKit.COLOR_BG_PAGE);
+        root.setBackgroundColor(UiTheme.COLOR_BG_PAGE);
         root.setFitsSystemWindows(true);
 
-        root.addView(UiKit.makeTopBar(this, "記憶體與讀取快取", this::finish));
+        root.addView(UiTheme.makeTopBar(this, "記憶體與讀取快取", this::finish));
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        int p = UiKit.dp(this, 14);
+        int p = UiTheme.dp(this, 14);
         body.setPadding(p, p, p, p);
 
         // Card 1: One-Tap Preset Mode Selection
-        LinearLayout presetCard = UiKit.makeCard(this);
-        presetCard.addView(UiKit.makeSectionHeader(this, "一鍵模式選擇"));
+        LinearLayout presetCard = UiTheme.makeCard(this);
+        presetCard.addView(UiTheme.makeSectionHeader(this, "一鍵模式選擇"));
 
         TextView presetDesc = new TextView(this);
         presetDesc.setText("調整記憶體與讀取快取，不是拉高 CPU 的耗電效能模式，選好後放著即可");
-        presetDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        presetDesc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         presetDesc.setTextSize(12.5f);
-        presetDesc.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        presetDesc.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         presetCard.addView(presetDesc);
 
         mPresetStatusTv = new TextView(this);
         mPresetStatusTv.setText("目前模式：讀取中...");
-        mPresetStatusTv.setTextColor(UiKit.COLOR_CYAN);
+        mPresetStatusTv.setTextColor(UiTheme.COLOR_ACCENT);
         mPresetStatusTv.setTextSize(13f);
         mPresetStatusTv.setTypeface(Typeface.DEFAULT_BOLD);
-        mPresetStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        mPresetStatusTv.setPadding(0, 0, 0, UiTheme.dp(this, 10));
         presetCard.addView(mPresetStatusTv);
 
         final String[] presetLabels = {
@@ -127,13 +127,13 @@ public class FastLaunchActivity extends Activity {
 
         for (int i = 0; i < 3; i++) {
             final int idx = i;
-            Button btn = UiKit.makePillButton(this, presetLabels[i], UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+            Button btn = UiTheme.makePillButton(this, presetLabels[i], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
             btn.setTextSize(14f);
-            btn.setPadding(UiKit.dp(this, 14), UiKit.dp(this, 12), UiKit.dp(this, 14), UiKit.dp(this, 12));
+            btn.setPadding(UiTheme.dp(this, 14), UiTheme.dp(this, 12), UiTheme.dp(this, 14), UiTheme.dp(this, 12));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            if (i > 0) lp.topMargin = UiKit.dp(this, 8);
+            if (i > 0) lp.topMargin = UiTheme.dp(this, 8);
             btn.setLayoutParams(lp);
             btn.setOnClickListener(v -> applyPresetAsync(
                     idx, presetNames[idx], presetCached[idx], presetVfs[idx], presetUfs[idx]
@@ -142,8 +142,8 @@ public class FastLaunchActivity extends Activity {
             presetCard.addView(btn);
         }
 
-        presetCard.addView(UiKit.makeDivider(this));
-        mSwFastBootApply = UiKit.addSwitchRow(
+        presetCard.addView(UiTheme.makeDivider(this));
+        mSwFastBootApply = UiTheme.makeSwitchRow(
                 this, presetCard,
                 "開機自動套用所選模式",
                 "僅於開機完成時執行一次並釋放（zero resident service；偵測 NezhaTuner 時自動避讓內核參數）",
@@ -155,17 +155,17 @@ public class FastLaunchActivity extends Activity {
         body.addView(presetCard);
 
         // Card 2: HyperOS Memory Extension Check
-        LinearLayout memExtCard = UiKit.makeCard(this);
-        memExtCard.addView(UiKit.makeSectionHeader(this, "HyperOS「記憶體擴展」檢查提醒"));
+        LinearLayout memExtCard = UiTheme.makeCard(this);
+        memExtCard.addView(UiTheme.makeSectionHeader(this, "HyperOS「記憶體擴展」檢查提醒"));
 
         mMemExtStatusTv = new TextView(this);
         mMemExtStatusTv.setText("正在檢查記憶體擴展狀態...");
-        mMemExtStatusTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mMemExtStatusTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         mMemExtStatusTv.setTextSize(12.5f);
-        mMemExtStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        mMemExtStatusTv.setPadding(0, 0, 0, UiTheme.dp(this, 10));
         memExtCard.addView(mMemExtStatusTv);
 
-        Button memExtBtn = UiKit.makePillButton(this, "前往系統設定檢查「記憶體擴展」", UiKit.COLOR_PILL_OFF, UiKit.COLOR_CYAN);
+        Button memExtBtn = UiTheme.makePillButton(this, "前往系統設定檢查「記憶體擴展」", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_ACCENT);
         memExtBtn.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -178,13 +178,13 @@ public class FastLaunchActivity extends Activity {
         body.addView(memExtCard);
 
         // Collapsible Advanced Numeric Knobs (hidden by default)
-        mAdvancedToggleBtn = UiKit.makePillButton(
-                this, "▸ 展開進階數值微調（一般免動）", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_SECONDARY
+        mAdvancedToggleBtn = UiTheme.makePillButton(
+                this, "▸ 展開進階數值微調（一般免動）", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY
         );
         LinearLayout.LayoutParams advToggleLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        advToggleLp.bottomMargin = UiKit.dp(this, 12);
+        advToggleLp.bottomMargin = UiTheme.dp(this, 12);
         mAdvancedToggleBtn.setLayoutParams(advToggleLp);
         mAdvancedToggleBtn.setOnClickListener(v -> {
             mAdvancedExpanded = !mAdvancedExpanded;
@@ -200,21 +200,21 @@ public class FastLaunchActivity extends Activity {
         mAdvancedContainer.setVisibility(View.GONE);
 
         // Advanced Card A: System Hot-Launch Background Cache Limit
-        LinearLayout cacheCard = UiKit.makeCard(this);
-        cacheCard.addView(UiKit.makeSectionHeader(this, "系統熱啟動背景快取上限（max_cached_processes）"));
+        LinearLayout cacheCard = UiTheme.makeCard(this);
+        cacheCard.addView(UiTheme.makeSectionHeader(this, "系統熱啟動背景快取上限（max_cached_processes）"));
 
         TextView cDesc = new TextView(this);
         cDesc.setText("提高實體記憶體背景熱行程保留數與 Page Cache 命中率；背景行程仍正常交由系統 Doze 凍結省電，絕不強制喚醒。");
-        cDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        cDesc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         cDesc.setTextSize(12f);
-        cDesc.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        cDesc.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         cacheCard.addView(cDesc);
 
         mCachedProcsStatusTv = new TextView(this);
         mCachedProcsStatusTv.setText("正在讀取目前背景快取行程上限...");
-        mCachedProcsStatusTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        mCachedProcsStatusTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         mCachedProcsStatusTv.setTextSize(12.5f);
-        mCachedProcsStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        mCachedProcsStatusTv.setPadding(0, 0, 0, UiTheme.dp(this, 10));
         cacheCard.addView(mCachedProcsStatusTv);
 
         LinearLayout cacheRow = new LinearLayout(this);
@@ -222,9 +222,9 @@ public class FastLaunchActivity extends Activity {
         String[] cLabels = {"32 (原廠)", "48 (均衡)", "64 (旗艦滿血)"};
         for (int i = 0; i < 3; i++) {
             final int val = GameBoostHelper.CACHED_PROC_OPTIONS[i];
-            Button btn = UiKit.makePillButton(this, cLabels[i], UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+            Button btn = UiTheme.makePillButton(this, cLabels[i], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiKit.dp(this, 6);
+            if (i > 0) lp.leftMargin = UiTheme.dp(this, 6);
             btn.setLayoutParams(lp);
             btn.setOnClickListener(v -> applyMaxCachedProcsAsync(val));
             mCachedProcBtns[i] = btn;
@@ -232,39 +232,39 @@ public class FastLaunchActivity extends Activity {
         }
         cacheCard.addView(cacheRow);
 
-        Button resetCacheBtn = UiKit.makePillButton(this, "一鍵還原系統預設", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_SECONDARY);
+        Button resetCacheBtn = UiTheme.makePillButton(this, "一鍵還原系統預設", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_SECONDARY);
         LinearLayout.LayoutParams rcLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        rcLp.topMargin = UiKit.dp(this, 8);
+        rcLp.topMargin = UiTheme.dp(this, 8);
         resetCacheBtn.setLayoutParams(rcLp);
         resetCacheBtn.setOnClickListener(v -> resetMaxCachedProcsAsync());
         cacheCard.addView(resetCacheBtn);
         mAdvancedContainer.addView(cacheCard);
 
         // Advanced Card B: Page Cache & UFS Read-Ahead Tuning (with nezha_tuner guard)
-        LinearLayout ioCard = UiKit.makeCard(this);
-        ioCard.addView(UiKit.makeSectionHeader(this, "Page Cache 與 UFS 讀取調校（自動避讓 NezhaTuner）"));
+        LinearLayout ioCard = UiTheme.makeCard(this);
+        ioCard.addView(UiTheme.makeSectionHeader(this, "Page Cache 與 UFS 讀取調校（自動避讓 NezhaTuner）"));
 
         mPageCacheUfsStatusTv = new TextView(this);
         mPageCacheUfsStatusTv.setText("正在讀取 Page Cache 與 UFS read_ahead_kb 狀態...");
-        mPageCacheUfsStatusTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        mPageCacheUfsStatusTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         mPageCacheUfsStatusTv.setTextSize(12.5f);
-        mPageCacheUfsStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        mPageCacheUfsStatusTv.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         ioCard.addView(mPageCacheUfsStatusTv);
 
         mTunerWarningTv = new TextView(this);
         mTunerWarningTv.setText("偵測到 NezhaTuner 模組啟用中，建議由內核接管以避免雙邊搶寫");
-        mTunerWarningTv.setTextColor(UiKit.COLOR_AMBER);
+        mTunerWarningTv.setTextColor(UiTheme.COLOR_AMBER);
         mTunerWarningTv.setTextSize(12f);
         mTunerWarningTv.setVisibility(View.GONE);
-        mTunerWarningTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        mTunerWarningTv.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         ioCard.addView(mTunerWarningTv);
 
         mOverrideTunerContainer = new LinearLayout(this);
         mOverrideTunerContainer.setOrientation(LinearLayout.VERTICAL);
         mOverrideTunerContainer.setVisibility(View.GONE);
-        mSwOverrideTuner = UiKit.addSwitchRow(
+        mSwOverrideTuner = UiTheme.makeSwitchRow(
                 this, mOverrideTunerContainer,
                 "手動解鎖覆寫（已偵測到 NezhaTuner）",
                 "預設鎖定避讓避免搶寫；確認要由本介面單次寫入再開啟",
@@ -275,9 +275,9 @@ public class FastLaunchActivity extends Activity {
 
         TextView vfsTitle = new TextView(this);
         vfsTitle.setText("Page Cache 保留傾向（sysctl vm.vfs_cache_pressure）：");
-        vfsTitle.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        vfsTitle.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         vfsTitle.setTextSize(12f);
-        vfsTitle.setPadding(0, 0, 0, UiKit.dp(this, 6));
+        vfsTitle.setPadding(0, 0, 0, UiTheme.dp(this, 6));
         ioCard.addView(vfsTitle);
 
         LinearLayout vfsRow = new LinearLayout(this);
@@ -285,9 +285,9 @@ public class FastLaunchActivity extends Activity {
         String[] vfsLabels = {"60 (保留遊戲素材推薦)", "100 (系統原廠預設)"};
         for (int i = 0; i < 2; i++) {
             final int pVal = GameBoostHelper.VFS_CACHE_PRESSURE_OPTIONS[i];
-            Button btn = UiKit.makePillButton(this, vfsLabels[i], UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+            Button btn = UiTheme.makePillButton(this, vfsLabels[i], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiKit.dp(this, 6);
+            if (i > 0) lp.leftMargin = UiTheme.dp(this, 6);
             btn.setLayoutParams(lp);
             btn.setOnClickListener(v -> applyVfsCachePressureAsync(pVal));
             mVfsPressureBtns[i] = btn;
@@ -297,18 +297,18 @@ public class FastLaunchActivity extends Activity {
 
         TextView ufsTitle = new TextView(this);
         ufsTitle.setText("UFS 區塊設備預讀值（read_ahead_kb）：");
-        ufsTitle.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        ufsTitle.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         ufsTitle.setTextSize(12f);
-        ufsTitle.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 6));
+        ufsTitle.setPadding(0, UiTheme.dp(this, 10), 0, UiTheme.dp(this, 6));
         ioCard.addView(ufsTitle);
 
         LinearLayout ufsRow = new LinearLayout(this);
         ufsRow.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < 3; i++) {
             final int kb = GameBoostHelper.READ_AHEAD_OPTIONS[i];
-            Button btn = UiKit.makePillButton(this, kb + " KB", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+            Button btn = UiTheme.makePillButton(this, kb + " KB", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) lp.leftMargin = UiKit.dp(this, 6);
+            if (i > 0) lp.leftMargin = UiTheme.dp(this, 6);
             btn.setLayoutParams(lp);
             btn.setOnClickListener(v -> applyReadAheadAsync(kb));
             mReadAheadBtns[i] = btn;
@@ -320,26 +320,26 @@ public class FastLaunchActivity extends Activity {
         body.addView(mAdvancedContainer);
 
         // Card 4: Native Game Mode + Per-Game 120Hz Launcher
-        LinearLayout boostCard = UiKit.makeCard(this);
-        boostCard.addView(UiKit.makeSectionHeader(this, "原生遊戲效能模式 ＋ 120Hz 啟動分流（待機零耗電）"));
+        LinearLayout boostCard = UiTheme.makeCard(this);
+        boostCard.addView(UiTheme.makeSectionHeader(this, "原生遊戲效能模式 ＋ 120Hz 啟動分流（待機零耗電）"));
 
         TextView bDesc = new TextView(this);
         bDesc.setText(
                 "使用 Android 原生 cmd game mode performance（可搭配 --fps 120 與 pm compile -m speed-profile -f），"
                         + "退出遊戲即恢復、絕不破坏 Doze 待機省電。點擊右側「120Hz 啟動」立即高刷進場，遊玩結束下拉控制中心「LTPO / 120Hz」一點即回 1Hz。"
         );
-        bDesc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        bDesc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         bDesc.setTextSize(12f);
-        bDesc.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        bDesc.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         boostCard.addView(bDesc);
 
-        mSwFps120 = UiKit.addSwitchRow(
+        mSwFps120 = UiTheme.makeSwitchRow(
                 this, boostCard,
                 "支援時搭配 cmd game set --fps 120",
                 "告訴 GameManager 優先給予 120 FPS 目標幀率",
                 true
         );
-        mSwSpeedProfile = UiKit.addSwitchRow(
+        mSwSpeedProfile = UiTheme.makeSwitchRow(
                 this, boostCard,
                 "套用時同時執行 pm compile -m speed-profile -f",
                 "單獨對勾選的遊戲進行 PGO 預編譯，減少場景讀條延遲",
@@ -351,24 +351,24 @@ public class FastLaunchActivity extends Activity {
         LinearLayout.LayoutParams actRowLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        actRowLp.topMargin = UiKit.dp(this, 10);
+        actRowLp.topMargin = UiTheme.dp(this, 10);
         actRow.setLayoutParams(actRowLp);
 
-        mBoostBtn = UiKit.makePillButton(this, "套用效能模式", UiKit.COLOR_GREEN, Color.WHITE);
+        mBoostBtn = UiTheme.makePillButton(this, "套用效能模式", UiTheme.COLOR_GREEN, Color.WHITE);
         LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f);
-        bLp.rightMargin = UiKit.dp(this, 6);
+        bLp.rightMargin = UiTheme.dp(this, 6);
         mBoostBtn.setLayoutParams(bLp);
         mBoostBtn.setOnClickListener(v -> startBoostSelectedAsync());
         actRow.addView(mBoostBtn);
 
-        mRestoreBtn = UiKit.makePillButton(this, "還原 standard", UiKit.COLOR_AMBER, Color.BLACK);
+        mRestoreBtn = UiTheme.makePillButton(this, "還原 standard", UiTheme.COLOR_AMBER, Color.BLACK);
         LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f);
-        rLp.rightMargin = UiKit.dp(this, 6);
+        rLp.rightMargin = UiTheme.dp(this, 6);
         mRestoreBtn.setLayoutParams(rLp);
         mRestoreBtn.setOnClickListener(v -> restoreGamesToStandardAsync());
         actRow.addView(mRestoreBtn);
 
-        mAbortBtn = UiKit.makePillButton(this, "中止", UiKit.COLOR_RED, Color.WHITE);
+        mAbortBtn = UiTheme.makePillButton(this, "中止", UiTheme.COLOR_RED, Color.WHITE);
         mAbortBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.7f));
         mAbortBtn.setEnabled(false);
         mAbortBtn.setOnClickListener(v -> mController.cancel());
@@ -377,36 +377,36 @@ public class FastLaunchActivity extends Activity {
 
         mBoostStatusTv = new TextView(this);
         mBoostStatusTv.setText("狀態：待命");
-        mBoostStatusTv.setTextColor(UiKit.COLOR_CYAN);
+        mBoostStatusTv.setTextColor(UiTheme.COLOR_ACCENT);
         mBoostStatusTv.setTextSize(12f);
         mBoostStatusTv.setTypeface(Typeface.DEFAULT_BOLD);
-        mBoostStatusTv.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 6));
+        mBoostStatusTv.setPadding(0, UiTheme.dp(this, 8), 0, UiTheme.dp(this, 6));
         boostCard.addView(mBoostStatusTv);
 
         mLogScroll = new ScrollView(this);
-        mLogScroll.setBackground(UiKit.roundedRect(this, UiKit.COLOR_BG_ELEVATED, 10, UiKit.COLOR_BORDER));
+        mLogScroll.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_ELEVATED, 10, UiTheme.COLOR_BORDER));
         mLogScroll.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 120)
+                ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 120)
         ));
         mLogTv = new TextView(this);
-        int lPad = UiKit.dp(this, 8);
+        int lPad = UiTheme.dp(this, 8);
         mLogTv.setPadding(lPad, lPad, lPad, lPad);
         mLogTv.setText("等待執行日誌...\n");
-        mLogTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mLogTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         mLogTv.setTextSize(11f);
         mLogTv.setTypeface(Typeface.MONOSPACE);
         mLogScroll.addView(mLogTv);
         boostCard.addView(mLogScroll);
 
-        boostCard.addView(UiKit.makeDivider(this));
+        boostCard.addView(UiTheme.makeDivider(this));
 
         EditText searchEt = new EditText(this);
         searchEt.setHint("搜尋遊戲或常用 App 名稱／套件名...");
-        searchEt.setHintTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        searchEt.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        searchEt.setHintTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        searchEt.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         searchEt.setSingleLine(true);
-        searchEt.setBackground(UiKit.roundedRect(this, UiKit.COLOR_BG_ELEVATED, 10, UiKit.COLOR_BORDER));
-        searchEt.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 8), UiKit.dp(this, 12), UiKit.dp(this, 8));
+        searchEt.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_ELEVATED, 10, UiTheme.COLOR_BORDER));
+        searchEt.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 8), UiTheme.dp(this, 12), UiTheme.dp(this, 8));
         searchEt.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -419,9 +419,9 @@ public class FastLaunchActivity extends Activity {
 
         mSelectedCountTv = new TextView(this);
         mSelectedCountTv.setText("已勾選 0 個遊戲／App");
-        mSelectedCountTv.setTextColor(UiKit.COLOR_CYAN);
+        mSelectedCountTv.setTextColor(UiTheme.COLOR_ACCENT);
         mSelectedCountTv.setTextSize(12f);
-        mSelectedCountTv.setPadding(0, UiKit.dp(this, 8), 0, UiKit.dp(this, 6));
+        mSelectedCountTv.setPadding(0, UiTheme.dp(this, 8), 0, UiTheme.dp(this, 6));
         boostCard.addView(mSelectedCountTv);
 
         mAppsListLayout = new LinearLayout(this);
@@ -488,8 +488,8 @@ public class FastLaunchActivity extends Activity {
         mPresetStatusTv.setText("目前模式：" + modeName);
         for (int i = 0; i < 3; i++) {
             boolean sel = (i == idx);
-            mPresetBtns[i].setBackground(UiKit.roundedRect(this, sel ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
-            mPresetBtns[i].setTextColor(sel ? Color.WHITE : UiKit.COLOR_TEXT_PRIMARY);
+            mPresetBtns[i].setBackground(UiTheme.roundedRect(this, sel ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, 0));
+            mPresetBtns[i].setTextColor(sel ? Color.WHITE : UiTheme.COLOR_TEXT_PRIMARY);
         }
     }
 
@@ -527,8 +527,8 @@ public class FastLaunchActivity extends Activity {
     private void updateCachedProcButtons(int current) {
         for (int i = 0; i < 3; i++) {
             boolean sel = GameBoostHelper.CACHED_PROC_OPTIONS[i] == current;
-            mCachedProcBtns[i].setBackground(UiKit.roundedRect(this, sel ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
-            mCachedProcBtns[i].setTextColor(sel ? Color.WHITE : UiKit.COLOR_TEXT_PRIMARY);
+            mCachedProcBtns[i].setBackground(UiTheme.roundedRect(this, sel ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, 0));
+            mCachedProcBtns[i].setTextColor(sel ? Color.WHITE : UiTheme.COLOR_TEXT_PRIMARY);
         }
     }
 
@@ -553,13 +553,13 @@ public class FastLaunchActivity extends Activity {
         );
         for (int i = 0; i < 2; i++) {
             boolean sel = GameBoostHelper.VFS_CACHE_PRESSURE_OPTIONS[i] == mCurrentVfsPressure;
-            mVfsPressureBtns[i].setBackground(UiKit.roundedRect(this, sel ? UiKit.COLOR_GREEN : UiKit.COLOR_PILL_OFF, 10, 0));
-            mVfsPressureBtns[i].setTextColor(sel ? Color.WHITE : UiKit.COLOR_TEXT_PRIMARY);
+            mVfsPressureBtns[i].setBackground(UiTheme.roundedRect(this, sel ? UiTheme.COLOR_GREEN : UiTheme.COLOR_BG_ELEVATED, 10, 0));
+            mVfsPressureBtns[i].setTextColor(sel ? Color.WHITE : UiTheme.COLOR_TEXT_PRIMARY);
         }
         for (int i = 0; i < 3; i++) {
             boolean sel = GameBoostHelper.READ_AHEAD_OPTIONS[i] == mCurrentUfsKb;
-            mReadAheadBtns[i].setBackground(UiKit.roundedRect(this, sel ? UiKit.COLOR_GREEN : UiKit.COLOR_PILL_OFF, 10, 0));
-            mReadAheadBtns[i].setTextColor(sel ? Color.WHITE : UiKit.COLOR_TEXT_PRIMARY);
+            mReadAheadBtns[i].setBackground(UiTheme.roundedRect(this, sel ? UiTheme.COLOR_GREEN : UiTheme.COLOR_BG_ELEVATED, 10, 0));
+            mReadAheadBtns[i].setTextColor(sel ? Color.WHITE : UiTheme.COLOR_TEXT_PRIMARY);
         }
     }
 
@@ -610,11 +610,11 @@ public class FastLaunchActivity extends Activity {
 
                     mMemExtStatusTv.setText(memExt.summary);
                     if (memExt.enabled) {
-                        mMemExtStatusTv.setTextColor(UiKit.COLOR_AMBER);
+                        mMemExtStatusTv.setTextColor(UiTheme.COLOR_AMBER);
                     } else if (memExt.known) {
-                        mMemExtStatusTv.setTextColor(UiKit.COLOR_GREEN);
+                        mMemExtStatusTv.setTextColor(UiTheme.COLOR_GREEN);
                     } else {
-                        mMemExtStatusTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+                        mMemExtStatusTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
                     }
 
                     mSelectedPkgs = savedList;
@@ -641,7 +641,7 @@ public class FastLaunchActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(0, UiKit.dp(this, 6), 0, UiKit.dp(this, 6));
+            row.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 6));
 
             CheckBox cb = new CheckBox(this);
             cb.setChecked(mSelectedPkgs.contains(item.packageName));
@@ -659,23 +659,23 @@ public class FastLaunchActivity extends Activity {
             col.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             TextView titleTv = new TextView(this);
             titleTv.setText(item.label + (item.systemApp ? " [系統]" : ""));
-            titleTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+            titleTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
             titleTv.setTextSize(13.5f);
             col.addView(titleTv);
 
             TextView pkgTv = new TextView(this);
             pkgTv.setText(item.packageName);
-            pkgTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+            pkgTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
             pkgTv.setTextSize(11f);
             col.addView(pkgTv);
             row.addView(col);
 
-            Button launch120Btn = UiKit.makePillButton(this, "120Hz 啟動", UiKit.COLOR_BLUE, Color.WHITE);
+            Button launch120Btn = UiTheme.makePillButton(this, "120Hz 啟動", UiTheme.COLOR_ACCENT, Color.WHITE);
             launch120Btn.setTextSize(11.5f);
             LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            lLp.leftMargin = UiKit.dp(this, 8);
+            lLp.leftMargin = UiTheme.dp(this, 8);
             launch120Btn.setLayoutParams(lLp);
             launch120Btn.setOnClickListener(v -> launchGame120HzAsync(item.packageName, item.label));
             row.addView(launch120Btn);

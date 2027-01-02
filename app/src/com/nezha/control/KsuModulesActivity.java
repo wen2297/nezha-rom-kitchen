@@ -55,45 +55,45 @@ public class KsuModulesActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(UiKit.COLOR_BG_PAGE);
+        root.setBackgroundColor(UiTheme.COLOR_BG_PAGE);
         root.setFitsSystemWindows(true);
 
-        root.addView(UiKit.makeTopBar(this, "KernelSU 模組狀態檢視", this::finish));
+        root.addView(UiTheme.makeTopBar(this, "KernelSU 模組狀態檢視", this::finish));
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        int p = UiKit.dp(this, 16);
+        int p = UiTheme.dp(this, 16);
         content.setPadding(p, p, p, p);
 
         // Status Card
-        LinearLayout statusCard = UiKit.makeCard(this);
-        statusCard.addView(UiKit.makeSectionHeader(this, "KernelSU 執行環境"));
+        LinearLayout statusCard = UiTheme.makeCard(this);
+        statusCard.addView(UiTheme.makeSectionHeader(this, "KernelSU 執行環境"));
 
         mKsuStatusTv = new TextView(this);
         mKsuStatusTv.setText("正在查詢 ksud 版本與 Root 權限...");
-        mKsuStatusTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        mKsuStatusTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         mKsuStatusTv.setTextSize(14f);
         statusCard.addView(mKsuStatusTv);
 
         mStackHealthTv = new TextView(this);
         mStackHealthTv.setText("");
-        mStackHealthTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mStackHealthTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         mStackHealthTv.setTextSize(12f);
-        mStackHealthTv.setPadding(0, UiKit.dp(this, 6), 0, UiKit.dp(this, 12));
+        mStackHealthTv.setPadding(0, UiTheme.dp(this, 6), 0, UiTheme.dp(this, 12));
         statusCard.addView(mStackHealthTv);
 
         LinearLayout btnRow = new LinearLayout(this);
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        Button launchBtn = UiKit.makePillButton(this, "開啟 KSU 管理器", UiKit.COLOR_BLUE, Color.WHITE);
+        Button launchBtn = UiTheme.makePillButton(this, "開啟 KSU 管理器", UiTheme.COLOR_ACCENT, Color.WHITE);
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
-        lp1.rightMargin = UiKit.dp(this, 8);
+        lp1.rightMargin = UiTheme.dp(this, 8);
         launchBtn.setLayoutParams(lp1);
         launchBtn.setOnClickListener(v -> launchKsuManager(this));
         btnRow.addView(launchBtn);
 
-        Button refreshBtn = UiKit.makePillButton(this, "重新整理", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        Button refreshBtn = UiTheme.makePillButton(this, "重新整理", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         refreshBtn.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
         refreshBtn.setOnClickListener(v -> loadKsuInfoAsync());
         btnRow.addView(refreshBtn);
@@ -102,8 +102,8 @@ public class KsuModulesActivity extends Activity {
         content.addView(statusCard);
 
         // Modules List Card
-        mModulesContainer = UiKit.makeCard(this);
-        mModulesContainer.addView(UiKit.makeSectionHeader(this, "已安裝模組 (/data/adb/modules)"));
+        mModulesContainer = UiTheme.makeCard(this);
+        mModulesContainer.addView(UiTheme.makeSectionHeader(this, "已安裝模組 (/data/adb/modules)"));
         content.addView(mModulesContainer);
 
         scroll.addView(content);
@@ -223,19 +223,19 @@ public class KsuModulesActivity extends Activity {
             List<ModuleInfo> modules
     ) {
         mKsuStatusTv.setText((ksuReady ? "● " : "○ ") + ksuVer);
-        mKsuStatusTv.setTextColor(ksuReady ? UiKit.COLOR_GREEN : UiKit.COLOR_AMBER);
+        mKsuStatusTv.setTextColor(ksuReady ? UiTheme.COLOR_GREEN : UiTheme.COLOR_AMBER);
 
         String stackText = "ZygiskNext / ReZygisk: " + (hasZygisk ? "已啟用 ✓" : "未偵測")
                 + "   |   Integrity-Box: " + (hasIntegrity ? "已啟用 ✓" : "未偵測");
         mStackHealthTv.setText(stackText);
 
         mModulesContainer.removeAllViews();
-        mModulesContainer.addView(UiKit.makeSectionHeader(this, "已安裝模組（共 " + modules.size() + " 個）"));
+        mModulesContainer.addView(UiTheme.makeSectionHeader(this, "已安裝模組（共 " + modules.size() + " 個）"));
 
         if (modules.isEmpty()) {
             TextView empty = new TextView(this);
             empty.setText("目前沒有已安裝的 KernelSU 模組。\n請於電腦端執行 ./scripts/install_ksu_modules.sh 依序安裝 ZygiskNext/ReZygisk 與 Integrity-Box。");
-            empty.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+            empty.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
             empty.setTextSize(13f);
             mModulesContainer.addView(empty);
             return;
@@ -243,7 +243,7 @@ public class KsuModulesActivity extends Activity {
 
         for (int i = 0; i < modules.size(); i++) {
             ModuleInfo m = modules.get(i);
-            if (i > 0) mModulesContainer.addView(UiKit.makeDivider(this));
+            if (i > 0) mModulesContainer.addView(UiTheme.makeDivider(this));
 
             LinearLayout header = new LinearLayout(this);
             header.setOrientation(LinearLayout.HORIZONTAL);
@@ -251,7 +251,7 @@ public class KsuModulesActivity extends Activity {
 
             TextView nameTv = new TextView(this);
             nameTv.setText((m.name.isEmpty() ? m.id : m.name) + (m.version.isEmpty() ? "" : "  " + m.version));
-            nameTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+            nameTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
             nameTv.setTextSize(14f);
             nameTv.setTypeface(Typeface.DEFAULT_BOLD);
             nameTv.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
@@ -259,28 +259,28 @@ public class KsuModulesActivity extends Activity {
 
             TextView badge = new TextView(this);
             String badgeTxt = m.pendingRemove ? "待移除" : (m.disabled ? "已停用" : "運行中");
-            int badgeColor = m.pendingRemove ? UiKit.COLOR_RED : (m.disabled ? UiKit.COLOR_AMBER : UiKit.COLOR_GREEN);
+            int badgeColor = m.pendingRemove ? UiTheme.COLOR_RED : (m.disabled ? UiTheme.COLOR_AMBER : UiTheme.COLOR_GREEN);
             badge.setText(badgeTxt);
             badge.setTextColor(Color.WHITE);
             badge.setTextSize(11f);
-            badge.setPadding(UiKit.dp(this, 8), UiKit.dp(this, 2), UiKit.dp(this, 8), UiKit.dp(this, 2));
-            badge.setBackground(UiKit.roundedRect(this, badgeColor, 8, 0));
+            badge.setPadding(UiTheme.dp(this, 8), UiTheme.dp(this, 2), UiTheme.dp(this, 8), UiTheme.dp(this, 2));
+            badge.setBackground(UiTheme.roundedRect(this, badgeColor, 8, 0));
             header.addView(badge);
             mModulesContainer.addView(header);
 
             TextView meta = new TextView(this);
             meta.setText("ID: " + m.id + (m.author.isEmpty() ? "" : " · 作者: " + m.author));
-            meta.setTextColor(UiKit.COLOR_CYAN);
+            meta.setTextColor(UiTheme.COLOR_ACCENT);
             meta.setTextSize(11f);
-            meta.setPadding(0, UiKit.dp(this, 2), 0, 0);
+            meta.setPadding(0, UiTheme.dp(this, 2), 0, 0);
             mModulesContainer.addView(meta);
 
             if (!m.description.isEmpty()) {
                 TextView desc = new TextView(this);
                 desc.setText(m.description);
-                desc.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+                desc.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
                 desc.setTextSize(12f);
-                desc.setPadding(0, UiKit.dp(this, 3), 0, 0);
+                desc.setPadding(0, UiTheme.dp(this, 3), 0, 0);
                 mModulesContainer.addView(desc);
             }
         }

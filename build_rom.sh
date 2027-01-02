@@ -1331,7 +1331,7 @@ chmod +x "${OUT_DIR}/install_ksu_modules.sh"
 [[ -f "${REPO_ROOT}/install_ksu_modules.bat" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.bat" "${OUT_DIR}/install_ksu_modules.bat"
 [[ -f "${REPO_ROOT}/install_ksu_modules.ps1" ]] && cp -a "${REPO_ROOT}/install_ksu_modules.ps1" "${OUT_DIR}/install_ksu_modules.ps1"
 mkdir -p "${OUT_DIR}/ksu_boot"
-for kb_script in nezha_upgrade_cleaner.sh nezha_firewall_boot.sh nezha_tw_tweaks_boot.sh nezha_zram_early.sh nezha_hw_boot.sh; do
+for kb_script in nezha_upgrade_cleaner.sh nezha_firewall_boot.sh nezha_zram_early.sh nezha_hw_boot.sh; do
     if [[ -f "${SCRIPTS_DIR}/ksu_boot/${kb_script}" ]]; then
         cp -a "${SCRIPTS_DIR}/ksu_boot/${kb_script}" "${OUT_DIR}/ksu_boot/${kb_script}"
         chmod +x "${OUT_DIR}/ksu_boot/${kb_script}"

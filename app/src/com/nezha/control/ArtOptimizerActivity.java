@@ -71,30 +71,30 @@ public class ArtOptimizerActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(UiKit.COLOR_BG_PAGE);
+        root.setBackgroundColor(UiTheme.COLOR_BG_PAGE);
         root.setFitsSystemWindows(true);
 
-        root.addView(UiKit.makeTopBar(this, "ART 效能整理（Android 17 原生）", this::finish));
+        root.addView(UiTheme.makeTopBar(this, "ART 效能整理（Android 17 原生）", this::finish));
 
         ScrollView scroll = new ScrollView(this);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
-        int p = UiKit.dp(this, 14);
+        int p = UiTheme.dp(this, 14);
         body.setPadding(p, p, p, p);
 
         // Card 1: Core UI Compilation Status (manual refresh, zero polling)
-        LinearLayout statusCard = UiKit.makeCard(this);
-        statusCard.addView(UiKit.makeSectionHeader(this, "核心介面目前 ART 編譯狀態（點擊手動刷新）"));
+        LinearLayout statusCard = UiTheme.makeCard(this);
+        statusCard.addView(UiTheme.makeSectionHeader(this, "核心介面目前 ART 編譯狀態（點擊手動刷新）"));
 
         mCoreStatusTv = new TextView(this);
         mCoreStatusTv.setText("點擊下方「刷新編譯狀態」透過 pm art dump 查詢核心套件目前狀態...");
-        mCoreStatusTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        mCoreStatusTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         mCoreStatusTv.setTextSize(12.5f);
-        mCoreStatusTv.setLineSpacing(UiKit.dp(this, 4), 1f);
-        mCoreStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 10));
+        mCoreStatusTv.setLineSpacing(UiTheme.dp(this, 4), 1f);
+        mCoreStatusTv.setPadding(0, 0, 0, UiTheme.dp(this, 10));
         statusCard.addView(mCoreStatusTv);
 
-        mRefreshStatusBtn = UiKit.makePillButton(this, "刷新編譯狀態", UiKit.COLOR_PILL_OFF, UiKit.COLOR_CYAN);
+        mRefreshStatusBtn = UiTheme.makePillButton(this, "刷新編譯狀態", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_ACCENT);
         mRefreshStatusBtn.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -103,8 +103,8 @@ public class ArtOptimizerActivity extends Activity {
         body.addView(statusCard);
 
         // Card 2: Post-Flash Quick Optimization + Cancel
-        LinearLayout quickCard = UiKit.makeCard(this);
-        quickCard.addView(UiKit.makeSectionHeader(this, "一鍵刷機後 ART 快速整理（推薦）"));
+        LinearLayout quickCard = UiTheme.makeCard(this);
+        quickCard.addView(UiTheme.makeSectionHeader(this, "一鍵刷機後 ART 快速整理（推薦）"));
 
         TextView adviceTv = new TextView(this);
         adviceTv.setText(
@@ -114,23 +114,23 @@ public class ArtOptimizerActivity extends Activity {
                         + "3. 清理過期殘留產物 (pm art cleanup)\n"
                         + "💡 建議連接充電器時執行，完成後立即釋放資源，無任何背景常駐。"
         );
-        adviceTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        adviceTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         adviceTv.setTextSize(12f);
-        adviceTv.setLineSpacing(UiKit.dp(this, 2), 1f);
-        adviceTv.setPadding(0, 0, 0, UiKit.dp(this, 12));
+        adviceTv.setLineSpacing(UiTheme.dp(this, 2), 1f);
+        adviceTv.setPadding(0, 0, 0, UiTheme.dp(this, 12));
         quickCard.addView(adviceTv);
 
         LinearLayout actionRow = new LinearLayout(this);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        mStartQuickOptBtn = UiKit.makePillButton(this, "開始刷機後 ART 整理", UiKit.COLOR_GREEN, Color.WHITE);
+        mStartQuickOptBtn = UiTheme.makePillButton(this, "開始刷機後 ART 整理", UiTheme.COLOR_GREEN, Color.WHITE);
         LinearLayout.LayoutParams startLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.5f);
-        startLp.rightMargin = UiKit.dp(this, 8);
+        startLp.rightMargin = UiTheme.dp(this, 8);
         mStartQuickOptBtn.setLayoutParams(startLp);
         mStartQuickOptBtn.setOnClickListener(v -> startPostFlashOptimize());
         actionRow.addView(mStartQuickOptBtn);
 
-        mAbortBtn = UiKit.makePillButton(this, "立即中止", UiKit.COLOR_RED, Color.WHITE);
+        mAbortBtn = UiTheme.makePillButton(this, "立即中止", UiTheme.COLOR_RED, Color.WHITE);
         mAbortBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         mAbortBtn.setEnabled(false);
         mAbortBtn.setOnClickListener(v -> abortActiveTask());
@@ -139,23 +139,23 @@ public class ArtOptimizerActivity extends Activity {
 
         mProgressStepTv = new TextView(this);
         mProgressStepTv.setText("狀態：待命（零背景執行緒）");
-        mProgressStepTv.setTextColor(UiKit.COLOR_CYAN);
+        mProgressStepTv.setTextColor(UiTheme.COLOR_ACCENT);
         mProgressStepTv.setTextSize(12.5f);
         mProgressStepTv.setTypeface(Typeface.DEFAULT_BOLD);
-        mProgressStepTv.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 6));
+        mProgressStepTv.setPadding(0, UiTheme.dp(this, 10), 0, UiTheme.dp(this, 6));
         quickCard.addView(mProgressStepTv);
 
         mLogScroll = new ScrollView(this);
-        mLogScroll.setBackground(UiKit.roundedRect(this, UiKit.COLOR_BG_ELEVATED, 10, UiKit.COLOR_BORDER));
+        mLogScroll.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_ELEVATED, 10, UiTheme.COLOR_BORDER));
         LinearLayout.LayoutParams logLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 150)
+                ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 150)
         );
         mLogScroll.setLayoutParams(logLp);
         mLogTv = new TextView(this);
-        int lpPad = UiKit.dp(this, 10);
+        int lpPad = UiTheme.dp(this, 10);
         mLogTv.setPadding(lpPad, lpPad, lpPad, lpPad);
         mLogTv.setText("等待執行日誌輸出...\n");
-        mLogTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        mLogTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         mLogTv.setTextSize(11f);
         mLogTv.setTypeface(Typeface.MONOSPACE);
         mLogScroll.addView(mLogTv);
@@ -163,17 +163,17 @@ public class ArtOptimizerActivity extends Activity {
         body.addView(quickCard);
 
         // Card 3: Single-App Targeted Compilation
-        LinearLayout singleCard = UiKit.makeCard(this);
-        singleCard.addView(UiKit.makeSectionHeader(this, "指定單一 App 編譯"));
+        LinearLayout singleCard = UiTheme.makeCard(this);
+        singleCard.addView(UiTheme.makeSectionHeader(this, "指定單一 App 編譯"));
 
         mChosenAppTv = new TextView(this);
         mChosenAppTv.setText("目標套件：尚未選擇 App");
-        mChosenAppTv.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        mChosenAppTv.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         mChosenAppTv.setTextSize(13f);
-        mChosenAppTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        mChosenAppTv.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         singleCard.addView(mChosenAppTv);
 
-        mPickAppBtn = UiKit.makePillButton(this, "選擇已安裝 App...", UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+        mPickAppBtn = UiTheme.makePillButton(this, "選擇已安裝 App...", UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
         mPickAppBtn.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -182,19 +182,19 @@ public class ArtOptimizerActivity extends Activity {
 
         TextView modeTitle = new TextView(this);
         modeTitle.setText("選擇編譯策略：");
-        modeTitle.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+        modeTitle.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
         modeTitle.setTextSize(12f);
-        modeTitle.setPadding(0, UiKit.dp(this, 10), 0, UiKit.dp(this, 6));
+        modeTitle.setPadding(0, UiTheme.dp(this, 10), 0, UiTheme.dp(this, 6));
         singleCard.addView(modeTitle);
 
         LinearLayout modeRow = new LinearLayout(this);
         modeRow.setOrientation(LinearLayout.HORIZONTAL);
         for (int i = 0; i < COMPILE_MODES.length; i++) {
             final String mode = COMPILE_MODES[i];
-            Button btn = UiKit.makePillButton(this, COMPILE_LABELS[i], UiKit.COLOR_PILL_OFF, UiKit.COLOR_TEXT_PRIMARY);
+            Button btn = UiTheme.makePillButton(this, COMPILE_LABELS[i], UiTheme.COLOR_BG_ELEVATED, UiTheme.COLOR_TEXT_PRIMARY);
             btn.setTextSize(11.5f);
             LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) mLp.leftMargin = UiKit.dp(this, 6);
+            if (i > 0) mLp.leftMargin = UiTheme.dp(this, 6);
             btn.setLayoutParams(mLp);
             btn.setOnClickListener(v -> {
                 mSelectedMode = mode;
@@ -206,11 +206,11 @@ public class ArtOptimizerActivity extends Activity {
         singleCard.addView(modeRow);
         updateModeButtons();
 
-        mCompileSingleBtn = UiKit.makePillButton(this, "編譯選定 App", UiKit.COLOR_BLUE, Color.WHITE);
+        mCompileSingleBtn = UiTheme.makePillButton(this, "編譯選定 App", UiTheme.COLOR_ACCENT, Color.WHITE);
         LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         );
-        cLp.topMargin = UiKit.dp(this, 10);
+        cLp.topMargin = UiTheme.dp(this, 10);
         mCompileSingleBtn.setLayoutParams(cLp);
         mCompileSingleBtn.setOnClickListener(v -> startSingleAppCompile());
         singleCard.addView(mCompileSingleBtn);
@@ -235,8 +235,8 @@ public class ArtOptimizerActivity extends Activity {
     private void updateModeButtons() {
         for (int i = 0; i < COMPILE_MODES.length; i++) {
             boolean sel = COMPILE_MODES[i].equals(mSelectedMode);
-            mModeBtns[i].setBackground(UiKit.roundedRect(this, sel ? UiKit.COLOR_BLUE : UiKit.COLOR_PILL_OFF, 10, 0));
-            mModeBtns[i].setTextColor(sel ? Color.WHITE : UiKit.COLOR_TEXT_SECONDARY);
+            mModeBtns[i].setBackground(UiTheme.roundedRect(this, sel ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BG_ELEVATED, 10, 0));
+            mModeBtns[i].setTextColor(sel ? Color.WHITE : UiTheme.COLOR_TEXT_SECONDARY);
         }
     }
 
@@ -346,7 +346,7 @@ public class ArtOptimizerActivity extends Activity {
     private void presentAppPickerDialog(List<ArtOptimizerHelper.InstalledAppItem> allApps) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = UiKit.dp(this, 12);
+        int pad = UiTheme.dp(this, 12);
         box.setPadding(pad, pad, pad, pad);
 
         EditText searchEt = new EditText(this);
@@ -356,7 +356,7 @@ public class ArtOptimizerActivity extends Activity {
 
         ScrollView sv = new ScrollView(this);
         sv.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, UiKit.dp(this, 320)
+                ViewGroup.LayoutParams.MATCH_PARENT, UiTheme.dp(this, 320)
         ));
         LinearLayout rowsLayout = new LinearLayout(this);
         rowsLayout.setOrientation(LinearLayout.VERTICAL);
@@ -379,17 +379,17 @@ public class ArtOptimizerActivity extends Activity {
                         && !item.packageName.toLowerCase(Locale.US).contains(q)) {
                     continue;
                 }
-                Button rowBtn = UiKit.makePillButton(
+                Button rowBtn = UiTheme.makePillButton(
                         this,
                         item.label + (item.systemApp ? " [系統]" : "") + "\n" + item.packageName,
-                        UiKit.COLOR_PILL_OFF,
-                        UiKit.COLOR_TEXT_PRIMARY
+                        UiTheme.COLOR_BG_ELEVATED,
+                        UiTheme.COLOR_TEXT_PRIMARY
                 );
                 rowBtn.setTextSize(12f);
                 LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 );
-                rLp.topMargin = UiKit.dp(this, 6);
+                rLp.topMargin = UiTheme.dp(this, 6);
                 rowBtn.setLayoutParams(rLp);
                 rowBtn.setOnClickListener(v -> {
                     mSelectedPkg = item.packageName;

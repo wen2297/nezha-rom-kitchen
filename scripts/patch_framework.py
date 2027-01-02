@@ -1574,23 +1574,33 @@ def patch_miui_wm_refresh_rate_policy_smali(smali_text: str) -> Tuple[str, List[
     return _patch_smali_methods(smali_text, transform), applied, skipped
 
 
-def patch_memory_standard_process_control_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+def _patch_hook_early_return(
+    smali_text: str,
+    *,
+    marker_tag: str,
+    hook_method: str,
+    orig_label: str,
+    match_return_insns,
+) -> Tuple[str, List[str], List[str]]:
     """
-    Rule #17 (part 1): Patch com/android/server/am/MemoryStandardProcessControl.isEnable()Z
-    to return false when NezhaHooks.isRelaxBgKillEnabled() is true.
+    Shared early-return entry injector for NezhaHooks boolean gate methods.
+    `match_return_insns(name, params, ret, flags)` returns a list of Smali return
+    instructions (without leading indent) when the method should be patched, or None.
     """
     applied: List[str] = []
     skipped: List[str] = []
-    marker = f"{MARKER_PREFIX} NezhaHooks.relaxMemoryStandardProcessControl"
+    marker = f"{MARKER_PREFIX} {marker_tag}"
 
     def transform(m: re.Match, method_lines: List[str]) -> List[str]:
         flags = set(m.group("access").split())
         if "abstract" in flags or "native" in flags:
             return method_lines
-        if m.group("name") != "isEnable" or m.group("params") != "" or m.group("ret") != "Z":
+        name, params, ret = m.group("name"), m.group("params"), m.group("ret")
+        ret_insns = match_return_insns(name, params, ret, flags)
+        if ret_insns is None:
             return method_lines
 
-        sig = "isEnable()Z"
+        sig = f"{name}({params}){ret}"
         if any(marker in ln for ln in method_lines):
             skipped.append(sig)
             return method_lines
@@ -1599,22 +1609,37 @@ def patch_memory_standard_process_control_smali(smali_text: str) -> Tuple[str, L
             return method_lines
 
         new_lines = list(method_lines)
-        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), "", 1)
+        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params, 1)
         inj_idx += delta
         snippet = [
             f"    {marker}",
-            f"    invoke-static {{}}, {HOOK_CLASS}->isRelaxBgKillEnabled()Z",
+            f"    invoke-static {{}}, {HOOK_CLASS}->{hook_method}()Z",
             "    move-result v0",
-            "    if-eqz v0, :nezha_mspc_orig",
-            "    const/4 v0, 0x0",
-            "    return v0",
-            "    :nezha_mspc_orig",
+            f"    if-eqz v0, {orig_label}",
+            *[f"    {ins}" for ins in ret_insns],
+            f"    {orig_label}",
         ]
         new_lines[inj_idx:inj_idx] = snippet
         applied.append(sig)
         return new_lines
 
     return _patch_smali_methods(smali_text, transform), applied, skipped
+
+
+def patch_memory_standard_process_control_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
+    """
+    Rule #17 (part 1): Patch com/android/server/am/MemoryStandardProcessControl.isEnable()Z
+    to return false when NezhaHooks.isRelaxBgKillEnabled() is true.
+    """
+    return _patch_hook_early_return(
+        smali_text,
+        marker_tag="NezhaHooks.relaxMemoryStandardProcessControl",
+        hook_method="isRelaxBgKillEnabled",
+        orig_label=":nezha_mspc_orig",
+        match_return_insns=lambda n, p, r, f: (
+            ["const/4 v0, 0x0", "return v0"] if (n == "isEnable" and p == "" and r == "Z") else None
+        ),
+    )
 
 
 def patch_process_killer_idler_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
@@ -1622,46 +1647,17 @@ def patch_process_killer_idler_smali(smali_text: str) -> Tuple[str, List[str], L
     Rule #17 (part 2): Patch com/android/server/am/ProcessKillerIdler.onStartJob(JobParameters)Z
     to return false when NezhaHooks.isRelaxBgKillEnabled() is true.
     """
-    applied: List[str] = []
-    skipped: List[str] = []
-    marker = f"{MARKER_PREFIX} NezhaHooks.relaxProcessKillerIdler"
-
-    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
-        flags = set(m.group("access").split())
-        if "abstract" in flags or "native" in flags:
-            return method_lines
-        if (
-            m.group("name") != "onStartJob"
-            or m.group("params") != "Landroid/app/job/JobParameters;"
-            or m.group("ret") != "Z"
-        ):
-            return method_lines
-
-        sig = "onStartJob(Landroid/app/job/JobParameters;)Z"
-        if any(marker in ln for ln in method_lines):
-            skipped.append(sig)
-            return method_lines
-        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
-        if reg_idx is None:
-            return method_lines
-
-        new_lines = list(method_lines)
-        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), m.group("params"), 1)
-        inj_idx += delta
-        snippet = [
-            f"    {marker}",
-            f"    invoke-static {{}}, {HOOK_CLASS}->isRelaxBgKillEnabled()Z",
-            "    move-result v0",
-            "    if-eqz v0, :nezha_pki_orig",
-            "    const/4 v0, 0x0",
-            "    return v0",
-            "    :nezha_pki_orig",
-        ]
-        new_lines[inj_idx:inj_idx] = snippet
-        applied.append(sig)
-        return new_lines
-
-    return _patch_smali_methods(smali_text, transform), applied, skipped
+    return _patch_hook_early_return(
+        smali_text,
+        marker_tag="NezhaHooks.relaxProcessKillerIdler",
+        hook_method="isRelaxBgKillEnabled",
+        orig_label=":nezha_pki_orig",
+        match_return_insns=lambda n, p, r, f: (
+            ["const/4 v0, 0x0", "return v0"]
+            if (n == "onStartJob" and p == "Landroid/app/job/JobParameters;" and r == "Z")
+            else None
+        ),
+    )
 
 
 def patch_auto_brightness_fast_rate_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
@@ -1671,46 +1667,17 @@ def patch_auto_brightness_fast_rate_smali(smali_text: str) -> Tuple[str, List[st
     Preserves p0..p3 and uses local v0 via _ensure_min_locals.
     NEVER touches dropAmbientLuxIfNeeded() so pocket rejection remains intact.
     """
-    applied: List[str] = []
-    skipped: List[str] = []
-    marker = f"{MARKER_PREFIX} NezhaHooks.fastAutoBrightness"
-
-    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
-        flags = set(m.group("access").split())
-        if "abstract" in flags or "native" in flags:
-            return method_lines
-        if (
-            m.group("name") != "shouldUseFastRate"
-            or m.group("params") != "FFI"
-            or m.group("ret") != "Z"
-        ):
-            return method_lines
-
-        sig = "shouldUseFastRate(FFI)Z"
-        if any(marker in ln for ln in method_lines):
-            skipped.append(sig)
-            return method_lines
-        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
-        if reg_idx is None:
-            return method_lines
-
-        new_lines = list(method_lines)
-        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), "FFI", 1)
-        inj_idx += delta
-        snippet = [
-            f"    {marker}",
-            f"    invoke-static {{}}, {HOOK_CLASS}->shouldUseFastAutoBrightness()Z",
-            "    move-result v0",
-            "    if-eqz v0, :nezha_fast_ab_orig",
-            "    const/4 v0, 0x1",
-            "    return v0",
-            "    :nezha_fast_ab_orig",
-        ]
-        new_lines[inj_idx:inj_idx] = snippet
-        applied.append(sig)
-        return new_lines
-
-    return _patch_smali_methods(smali_text, transform), applied, skipped
+    return _patch_hook_early_return(
+        smali_text,
+        marker_tag="NezhaHooks.fastAutoBrightness",
+        hook_method="shouldUseFastAutoBrightness",
+        orig_label=":nezha_fast_ab_orig",
+        match_return_insns=lambda n, p, r, f: (
+            ["const/4 v0, 0x1", "return v0"]
+            if (n == "shouldUseFastRate" and p == "FFI" and r == "Z")
+            else None
+        ),
+    )
 
 
 def patch_view_configuration_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
@@ -1820,59 +1787,20 @@ def patch_app_behavior_service_smali(smali_text: str) -> Tuple[str, List[str], L
     redundant synchronous app-launch behavior recording when isAospDirectLaunchEnabled() is true.
     Leaves Android AppOpsManager & PermissionController completely untouched.
     """
-    applied: List[str] = []
-    skipped: List[str] = []
-    marker = f"{MARKER_PREFIX} NezhaHooks.aospDirectLaunchBehavior"
+    def _match(n: str, p: str, r: str, f: set) -> Optional[List[str]]:
+        if n == "canRecordBehavior" and r == "Z":
+            return ["const/4 v0, 0x0", "return v0"]
+        if n in ("recordAppBehavior", "recordAppBehaviorAsync") and r == "V":
+            return ["return-void"]
+        return None
 
-    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
-        flags = set(m.group("access").split())
-        if "abstract" in flags or "native" in flags:
-            return method_lines
-        name = m.group("name")
-        params = m.group("params")
-        ret = m.group("ret")
-
-        is_can_record = (name == "canRecordBehavior" and ret == "Z")
-        is_record_void = (name in ("recordAppBehavior", "recordAppBehaviorAsync") and ret == "V")
-        if not (is_can_record or is_record_void):
-            return method_lines
-
-        sig = f"{name}({params}){ret}"
-        if any(marker in ln for ln in method_lines):
-            skipped.append(sig)
-            return method_lines
-        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
-        if reg_idx is None:
-            return method_lines
-
-        new_lines = list(method_lines)
-        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params, 1)
-        inj_idx += delta
-        label = ":nezha_orig_app_behavior"
-        if is_can_record:
-            snippet = [
-                f"    {marker}",
-                f"    invoke-static {{}}, {HOOK_CLASS}->isAospDirectLaunchEnabled()Z",
-                "    move-result v0",
-                f"    if-eqz v0, {label}",
-                "    const/4 v0, 0x0",
-                "    return v0",
-                f"    {label}",
-            ]
-        else:
-            snippet = [
-                f"    {marker}",
-                f"    invoke-static {{}}, {HOOK_CLASS}->isAospDirectLaunchEnabled()Z",
-                "    move-result v0",
-                f"    if-eqz v0, {label}",
-                "    return-void",
-                f"    {label}",
-            ]
-        new_lines[inj_idx:inj_idx] = snippet
-        applied.append(sig)
-        return new_lines
-
-    return _patch_smali_methods(smali_text, transform), applied, skipped
+    return _patch_hook_early_return(
+        smali_text,
+        marker_tag="NezhaHooks.aospDirectLaunchBehavior",
+        hook_method="isAospDirectLaunchEnabled",
+        orig_label=":nezha_orig_app_behavior",
+        match_return_insns=_match,
+    )
 
 
 def patch_wake_path_checker_smali(smali_text: str) -> Tuple[str, List[str], List[str]]:
@@ -1881,44 +1809,15 @@ def patch_wake_path_checker_smali(smali_text: str) -> Tuple[str, List[str], List
     telemetry recording on every Activity/Service launch when isAospDirectLaunchEnabled() is true.
     Does NOT weaken background auto-start blocking.
     """
-    applied: List[str] = []
-    skipped: List[str] = []
-    marker = f"{MARKER_PREFIX} NezhaHooks.aospDirectLaunchWakePath"
-
-    def transform(m: re.Match, method_lines: List[str]) -> List[str]:
-        flags = set(m.group("access").split())
-        if "abstract" in flags or "native" in flags:
-            return method_lines
-        name = m.group("name")
-        params = m.group("params")
-        ret = m.group("ret")
-        if name != "recordWakePathCall" or ret != "V":
-            return method_lines
-
-        sig = f"{name}({params})V"
-        if any(marker in ln for ln in method_lines):
-            skipped.append(sig)
-            return method_lines
-        inj_idx, reg_idx, reg_kind = _find_injection_index(method_lines)
-        if reg_idx is None:
-            return method_lines
-
-        new_lines = list(method_lines)
-        delta = _ensure_min_locals(new_lines, reg_idx, reg_kind, m.group("access"), params, 1)
-        inj_idx += delta
-        snippet = [
-            f"    {marker}",
-            f"    invoke-static {{}}, {HOOK_CLASS}->isAospDirectLaunchEnabled()Z",
-            "    move-result v0",
-            "    if-eqz v0, :nezha_orig_wakepath_rec",
-            "    return-void",
-            "    :nezha_orig_wakepath_rec",
-        ]
-        new_lines[inj_idx:inj_idx] = snippet
-        applied.append(sig)
-        return new_lines
-
-    return _patch_smali_methods(smali_text, transform), applied, skipped
+    return _patch_hook_early_return(
+        smali_text,
+        marker_tag="NezhaHooks.aospDirectLaunchWakePath",
+        hook_method="isAospDirectLaunchEnabled",
+        orig_label=":nezha_orig_wakepath_rec",
+        match_return_insns=lambda n, p, r, f: (
+            ["return-void"] if (n == "recordWakePathCall" and r == "V") else None
+        ),
+    )
 
 
 def _dex_may_contain_targets(

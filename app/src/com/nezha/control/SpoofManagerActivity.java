@@ -66,41 +66,41 @@ public class SpoofManagerActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(UiKit.COLOR_BG_PAGE);
+        root.setBackgroundColor(UiTheme.COLOR_BG_PAGE);
         root.setFitsSystemWindows(true);
 
-        root.addView(UiKit.makeTopBar(this, "自訂 App 機型模擬管理", this::finish));
+        root.addView(UiTheme.makeTopBar(this, "自訂 App 機型模擬管理", this::finish));
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.VERTICAL);
-        int p = UiKit.dp(this, 14);
-        top.setPadding(p, p, p, UiKit.dp(this, 8));
+        int p = UiTheme.dp(this, 14);
+        top.setPadding(p, p, p, UiTheme.dp(this, 8));
 
         // Quick-Action Card: Google Photos Dual Mode + Safe Pixel Experience One-Click
-        LinearLayout quickCard = UiKit.makeCard(this);
-        quickCard.addView(UiKit.makeSectionHeader(this, "Google 相簿雙模式與安全版 Pixel 體驗"));
+        LinearLayout quickCard = UiTheme.makeCard(this);
+        quickCard.addView(UiTheme.makeSectionHeader(this, "Google 相簿雙模式與安全版 Pixel 體驗"));
 
         mQuickStatusTv = new TextView(this);
         mQuickStatusTv.setText("正在檢查 Google 相簿模擬狀態與 nezha_pixel_experience.xml...");
-        mQuickStatusTv.setTextColor(UiKit.COLOR_CYAN);
+        mQuickStatusTv.setTextColor(UiTheme.COLOR_ACCENT);
         mQuickStatusTv.setTextSize(11.5f);
-        mQuickStatusTv.setPadding(0, 0, 0, UiKit.dp(this, 8));
+        mQuickStatusTv.setPadding(0, 0, 0, UiTheme.dp(this, 8));
         quickCard.addView(mQuickStatusTv);
 
         LinearLayout quickBtnRow = new LinearLayout(this);
         quickBtnRow.setOrientation(LinearLayout.HORIZONTAL);
 
-        mPhotosDualBtn = UiKit.makePillButton(this, "📸 相簿：切換 Pixel XL", UiKit.COLOR_BLUE, Color.WHITE);
+        mPhotosDualBtn = UiTheme.makePillButton(this, "📸 相簿：切換 Pixel XL", UiTheme.COLOR_ACCENT, Color.WHITE);
         mPhotosDualBtn.setTextSize(11.5f);
         LinearLayout.LayoutParams qb1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         mPhotosDualBtn.setLayoutParams(qb1);
         mPhotosDualBtn.setOnClickListener(v -> togglePhotosDualModeAsync());
         quickBtnRow.addView(mPhotosDualBtn);
 
-        Button pixelExpBtn = UiKit.makePillButton(this, "✨ Pixel 體驗一鍵套用", UiKit.COLOR_GREEN, Color.WHITE);
+        Button pixelExpBtn = UiTheme.makePillButton(this, "✨ Pixel 體驗一鍵套用", UiTheme.COLOR_GREEN, Color.WHITE);
         pixelExpBtn.setTextSize(11.5f);
         LinearLayout.LayoutParams qb2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        qb2.leftMargin = UiKit.dp(this, 8);
+        qb2.leftMargin = UiTheme.dp(this, 8);
         pixelExpBtn.setLayoutParams(qb2);
         pixelExpBtn.setOnClickListener(v -> applyPixelExperienceOneClickAsync());
         quickBtnRow.addView(pixelExpBtn);
@@ -110,11 +110,11 @@ public class SpoofManagerActivity extends Activity {
 
         EditText searchEt = new EditText(this);
         searchEt.setHint("搜尋第三方 App 名稱或套件名...");
-        searchEt.setHintTextColor(UiKit.COLOR_TEXT_SECONDARY);
-        searchEt.setTextColor(UiKit.COLOR_TEXT_PRIMARY);
+        searchEt.setHintTextColor(UiTheme.COLOR_TEXT_SECONDARY);
+        searchEt.setTextColor(UiTheme.COLOR_TEXT_PRIMARY);
         searchEt.setSingleLine(true);
-        searchEt.setBackground(UiKit.roundedRect(this, UiKit.COLOR_BG_ELEVATED, 10, UiKit.COLOR_BORDER));
-        searchEt.setPadding(UiKit.dp(this, 12), UiKit.dp(this, 10), UiKit.dp(this, 12), UiKit.dp(this, 10));
+        searchEt.setBackground(UiTheme.roundedRect(this, UiTheme.COLOR_BG_ELEVATED, 10, UiTheme.COLOR_BORDER));
+        searchEt.setPadding(UiTheme.dp(this, 12), UiTheme.dp(this, 10), UiTheme.dp(this, 12), UiTheme.dp(this, 10));
         searchEt.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -127,9 +127,9 @@ public class SpoofManagerActivity extends Activity {
 
         mStatusTv = new TextView(this);
         mStatusTv.setText("載入已安裝 App 與機型模擬設定...");
-        mStatusTv.setTextColor(UiKit.COLOR_CYAN);
+        mStatusTv.setTextColor(UiTheme.COLOR_ACCENT);
         mStatusTv.setTextSize(12f);
-        mStatusTv.setPadding(0, UiKit.dp(this, 8), 0, 0);
+        mStatusTv.setPadding(0, UiTheme.dp(this, 8), 0, 0);
         top.addView(mStatusTv);
         root.addView(top);
 
@@ -245,21 +245,21 @@ public class SpoofManagerActivity extends Activity {
 
             LinearLayout card = new LinearLayout(this);
             card.setOrientation(LinearLayout.VERTICAL);
-            card.setBackground(UiKit.roundedRect(
-                    this, UiKit.COLOR_BG_CARD, 12,
-                    active ? UiKit.COLOR_BLUE : UiKit.COLOR_BORDER
+            card.setBackground(UiTheme.roundedRect(
+                    this, UiTheme.COLOR_BG_CARD, 12,
+                    active ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_BORDER
             ));
-            int pad = UiKit.dp(this, 12);
-            card.setPadding(pad, UiKit.dp(this, 10), pad, UiKit.dp(this, 10));
+            int pad = UiTheme.dp(this, 12);
+            card.setPadding(pad, UiTheme.dp(this, 10), pad, UiTheme.dp(this, 10));
             LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             );
-            cLp.bottomMargin = UiKit.dp(this, 8);
+            cLp.bottomMargin = UiTheme.dp(this, 8);
             card.setLayoutParams(cLp);
 
             TextView titleTv = new TextView(this);
             titleTv.setText(active ? ("● " + app.label) : app.label);
-            titleTv.setTextColor(active ? UiKit.COLOR_CYAN : UiKit.COLOR_TEXT_PRIMARY);
+            titleTv.setTextColor(active ? UiTheme.COLOR_ACCENT : UiTheme.COLOR_TEXT_PRIMARY);
             titleTv.setTextSize(14f);
             titleTv.setTypeface(Typeface.DEFAULT_BOLD);
             card.addView(titleTv);
@@ -270,34 +270,34 @@ public class SpoofManagerActivity extends Activity {
                 detail += "\n已模擬：" + entry.optString("MODEL", "") + " (" + entry.optString("DEVICE", "") + ")";
             }
             pkgTv.setText(detail);
-            pkgTv.setTextColor(UiKit.COLOR_TEXT_SECONDARY);
+            pkgTv.setTextColor(UiTheme.COLOR_TEXT_SECONDARY);
             pkgTv.setTextSize(11.5f);
-            pkgTv.setPadding(0, UiKit.dp(this, 2), 0, UiKit.dp(this, 8));
+            pkgTv.setPadding(0, UiTheme.dp(this, 2), 0, UiTheme.dp(this, 8));
             card.addView(pkgTv);
 
             LinearLayout btnRow = new LinearLayout(this);
             btnRow.setOrientation(LinearLayout.HORIZONTAL);
             btnRow.setGravity(Gravity.END);
 
-            Button pickBtn = UiKit.makePillButton(this, active ? "變更機型" : "設定模擬", UiKit.COLOR_BLUE, Color.WHITE);
+            Button pickBtn = UiTheme.makePillButton(this, active ? "變更機型" : "設定模擬", UiTheme.COLOR_ACCENT, Color.WHITE);
             pickBtn.setOnClickListener(v -> showPresetChooserDialog(app, entry));
             btnRow.addView(pickBtn);
 
             if (active) {
-                Button stopBtn = UiKit.makePillButton(this, "強停生效", UiKit.COLOR_GREEN, Color.WHITE);
+                Button stopBtn = UiTheme.makePillButton(this, "強停生效", UiTheme.COLOR_GREEN, Color.WHITE);
                 LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 );
-                sLp.leftMargin = UiKit.dp(this, 6);
+                sLp.leftMargin = UiTheme.dp(this, 6);
                 stopBtn.setLayoutParams(sLp);
                 stopBtn.setOnClickListener(v -> forceStopAsync(app));
                 btnRow.addView(stopBtn);
 
-                Button clearBtn = UiKit.makePillButton(this, "關閉", UiKit.COLOR_RED, Color.WHITE);
+                Button clearBtn = UiTheme.makePillButton(this, "關閉", UiTheme.COLOR_RED, Color.WHITE);
                 LinearLayout.LayoutParams clLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 );
-                clLp.leftMargin = UiKit.dp(this, 6);
+                clLp.leftMargin = UiTheme.dp(this, 6);
                 clearBtn.setLayoutParams(clLp);
                 clearBtn.setOnClickListener(v -> applyProfileAsync(app, SpoofHelper.PRESET_PIXEL_XL, false));
                 btnRow.addView(clearBtn);
@@ -342,7 +342,7 @@ public class SpoofManagerActivity extends Activity {
     private void showCustomProfileDialog(AppRow app, JSONObject existing) {
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        int p = UiKit.dp(this, 16);
+        int p = UiTheme.dp(this, 16);
         form.setPadding(p, p, p, p);
 
         EditText etBrand = makeField(form, "BRAND", existing != null ? existing.optString("BRAND", "google") : "google");
